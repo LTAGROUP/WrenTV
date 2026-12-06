@@ -61,3 +61,27 @@ func TestDecideHDROnSDRDisplay(t *testing.T) {
 		t.Fatalf("HLG: want a remux, got %+v", d)
 	}
 }
+
+// An hev1/dvhe MP4 is remuxed to hvc1: AVPlayer plays its audio but no video.
+func TestDecideHev1MP4(t *testing.T) {
+	mac := ClientCaps{Engines: []string{"avplayer", "mpv"}, NativeVideo: []string{"h264", "hevc"},
+		NativeAudio: []string{"aac", "ac3", "eac3"}, NativeContainers: []string{"mp4", "mov"}, DolbyVision: true, HDR: true}
+	for _, tag := range []string{"hev1", "dvhe"} {
+		info := &Info{
+			Container: "mp4",
+			Video:     []Stream{{Codec: "hevc", CodecTag: tag, BitDepth: 10, PixFmt: "yuv420p10le", HDR: "DV+HDR10", DVProfile: 8, DVCompat: 1}},
+			Audio:     []Stream{{Codec: "eac3", Default: true, TypeIdx: 0}},
+		}
+		if d := Decide(info, mac, -1); d.Engine != "avplayer" || d.Method != MethodRemux || !d.VideoCopy || !d.AudioCopy {
+			t.Fatalf("%s: want a stream-copy remux, got %+v", tag, d)
+		}
+	}
+	hvc1 := &Info{
+		Container: "mp4",
+		Video:     []Stream{{Codec: "hevc", CodecTag: "hvc1", BitDepth: 10, PixFmt: "yuv420p10le"}},
+		Audio:     []Stream{{Codec: "eac3", Default: true}},
+	}
+	if d := Decide(hvc1, mac, -1); d.Method != MethodDirect {
+		t.Fatalf("hvc1: want direct play, got %+v", d)
+	}
+}

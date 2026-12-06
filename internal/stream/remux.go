@@ -160,8 +160,9 @@ type remuxer struct {
 	sem chan struct{} // for prefetches; what the player asks for doesn't wait
 	tag string
 
-	mu  sync.Mutex
-	pre map[segRef]*prefetchJob // queued or running
+	mu   sync.Mutex
+	pre  map[segRef]*prefetchJob // queued or running
+	keys map[int]keyInfo         // probed keyframes, by the segment they open
 }
 
 type prefetchJob struct{ cancel context.CancelFunc }
@@ -175,7 +176,7 @@ type segRef struct {
 const ahead = 3
 
 func newRemuxer(s *Session) *remuxer {
-	r := &remuxer{s: s, sem: make(chan struct{}, 4), pre: map[segRef]*prefetchJob{}}
+	r := &remuxer{s: s, sem: make(chan struct{}, 4), pre: map[segRef]*prefetchJob{}, keys: map[int]keyInfo{}}
 	if v := s.Info.PrimaryVideo(); v != nil {
 		r.tag = "hvc1"
 		switch {
@@ -283,12 +284,33 @@ func (r *remuxer) produce(ctx context.Context, track string, n int) error {
 	seg := s.plan[n]
 	last := n == len(s.plan)-1
 	args := []string{"-nostdin", "-hide_banner", "-v", "error", "-y", "-copyts"}
+	var fix func([]byte) error // patches the output before it's split
 
 	switch track {
 	case "v":
 		v := s.Info.PrimaryVideo()
 		if v == nil {
 			return errors.New("no video stream")
+		}
+		var key keyInfo
+		var frames int
+		if v.FrameRate > 0 {
+			// Constant frame rate: cut by an exact frame count, with decode times
+			// generated on the input side (see retime.go).
+			var err error
+			if key, err = r.keyframe(ctx, n); err != nil {
+				return err
+			}
+			num, den := frameDur(v.FrameRate)
+			if !last {
+				next, err := r.keyframe(ctx, n+1)
+				if err != nil {
+					return err
+				}
+				frames = segmentFrames(key.pts, next.pts, num, den, key.leading, next.leading)
+			}
+			args = append(args, "-bsf:v", dtsFilter(key.leading, num, den))
+			fix = func(b []byte) error { return retime(b, key.pts+tsOffset) }
 		}
 		if seg.start > 0 {
 			args = append(args, "-ss", fmtTS(seg.start+seekNudge))
@@ -303,8 +325,8 @@ func (r *remuxer) produce(ctx context.Context, track string, n int) error {
 		if !last {
 			// Stop exactly before the next keyframe. -to compares DTS and overshoots
 			// with B-frames, so use a frame count when the rate is constant.
-			if v.FrameRate > 0 {
-				args = append(args, "-frames:v", strconv.Itoa(int(math.Round((seg.end-seg.start)*v.FrameRate))))
+			if frames > 0 {
+				args = append(args, "-frames:v", strconv.Itoa(frames))
 			} else {
 				args = append(args, "-to", fmtTS(seg.end))
 			}
@@ -320,7 +342,7 @@ func (r *remuxer) produce(ctx context.Context, track string, n int) error {
 				os.Remove(out)
 				return err
 			}
-			return splitFragment(out, filepath.Join(r.trackDir(track), "init.mp4"), filepath.Join(r.trackDir(track), strconv.Itoa(n)+".m4s"))
+			return splitFragment(out, filepath.Join(r.trackDir(track), "init.mp4"), filepath.Join(r.trackDir(track), strconv.Itoa(n)+".m4s"), nil)
 		}
 		if seg.start > 0 {
 			args = append(args, "-ss", fmtTS(seg.start))
@@ -366,7 +388,7 @@ func (r *remuxer) produce(ctx context.Context, track string, n int) error {
 		os.Remove(out)
 		return fmt.Errorf("ffmpeg remux %s segment %d: %v: %s", track, n, err, strings.TrimSpace(stderr.String()))
 	}
-	return splitFragment(out, filepath.Join(r.trackDir(track), "init.mp4"), filepath.Join(r.trackDir(track), strconv.Itoa(n)+".m4s"))
+	return splitFragment(out, filepath.Join(r.trackDir(track), "init.mp4"), filepath.Join(r.trackDir(track), strconv.Itoa(n)+".m4s"), fix)
 }
 
 // inputArgs opens the source for one segment. A network read that stalls
@@ -447,11 +469,17 @@ func (r *remuxer) encodeAAC(ctx context.Context, a *media.Stream, n int, out str
 
 // splitFragment separates ftyp+moov (init) from the moof/mdat media data.
 // The init is kept only the first time (all segments share codec config).
-func splitFragment(src, initPath, segPath string) error {
+// fix, if set, patches the whole output first.
+func splitFragment(src, initPath, segPath string, fix func([]byte) error) error {
 	b, err := os.ReadFile(src)
 	os.Remove(src)
 	if err != nil {
 		return err
+	}
+	if fix != nil {
+		if err := fix(b); err != nil {
+			return err
+		}
 	}
 	var initEnd int
 	off := 0

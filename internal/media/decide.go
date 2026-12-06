@@ -111,7 +111,7 @@ func Decide(info *Info, caps ClientCaps, audioIdx int) Decision {
 			if audio != nil {
 				d.AudioCodec = audio.Codec
 			}
-			if !strip && slices.Contains(caps.NativeContainers, info.Container) && (audio == nil || audio.TypeIdx == defaultAudio(info.Audio).TypeIdx) {
+			if !strip && slices.Contains(caps.NativeContainers, info.Container) && !inBandParams(video) && (audio == nil || audio.TypeIdx == defaultAudio(info.Audio).TypeIdx) {
 				d.Method = MethodDirect
 				d.Reasons = append(d.Reasons, "native container and codecs")
 			} else {
@@ -193,6 +193,14 @@ func nativeVideo(v *Stream, caps ClientCaps) (bool, string) {
 		return false, "chroma " + v.PixFmt
 	}
 	return true, ""
+}
+
+// inBandParams reports an HEVC track tagged hev1 (or dvhe for Dolby Vision),
+// which keeps its parameter sets in the stream instead of the sample entry.
+// AVFoundation won't decode it: the file plays as audio only. The remux
+// writes it as hvc1, which every player takes.
+func inBandParams(v *Stream) bool {
+	return v != nil && v.Codec == "hevc" && (v.CodecTag == "hev1" || v.CodecTag == "dvhe")
 }
 
 func hdrLabel(v *Stream) string {
