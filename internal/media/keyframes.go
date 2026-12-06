@@ -15,11 +15,14 @@ import (
 )
 
 // Keyframes returns sorted video keyframe timestamps (seconds). For Matroska
-// it reads the Cues index (a few small reads); otherwise it falls back to
-// scanning packets with ffprobe.
+// it reads the Cues index and for MP4 the sample tables (a few small reads);
+// otherwise it falls back to scanning packets with ffprobe.
 func Keyframes(ctx context.Context, ffprobe, input string, r io.ReaderAt, size int64) ([]float64, error) {
 	if r != nil {
 		if kf, err := MatroskaCues(r, size); err == nil && len(kf) > 1 {
+			return kf, nil
+		}
+		if kf, err := MP4Keyframes(r, size); err == nil && len(kf) > 1 {
 			return kf, nil
 		}
 	}
