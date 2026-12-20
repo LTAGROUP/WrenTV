@@ -1,5 +1,5 @@
 // Server management: dashboard, libraries, users/sharing, downloads, settings.
-import { api, account, state, saveSession, isSupabase, usingAccount } from './api.js';
+import { api, account, state, saveServerToken, isSupabase, usingAccount } from './api.js';
 import { esc, $, $$, el, toast, modal, confirmDialog, fmtSize, timeAgo } from './ui.js';
 import { setTitle, refreshLibraries, render, isAdmin } from './app.js';
 
@@ -248,7 +248,7 @@ async function viewLocalUsers(alongsideAccounts = false) {
           const saved = await api('/api/users/' + u.id, { method: 'PATCH', body: patch });
           // Changing your own password signs you out everywhere else; this
           // browser gets a fresh sign-in.
-          if (saved?.token && state.session?.token) saveSession({ token: saved.token });
+          if (saved?.token) saveServerToken(saved.token);
         } else {
           await api('/api/users', { method: 'POST', body: { username: v.username, password: v.password, displayName: v.displayName, isAdmin: !!isAdminBox?.checked, libraryIds, limits } });
         }
@@ -274,7 +274,7 @@ async function signOutUser(u) {
   if (!u) return;
   if (!(await confirmDialog(`Sign ${u.displayName || 'this person'} out everywhere?`, 'Every device signed in to this server with a password or a TV code has to sign in again.', 'Sign out'))) return;
   const r = await api(`/api/users/${u.id}/signout`, { method: 'POST' });
-  if (r?.token && state.session?.token) saveSession({ token: r.token });
+  if (r?.token) saveServerToken(r.token);
   toast('Signed out on every device.');
 }
 

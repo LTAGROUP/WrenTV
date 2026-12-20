@@ -19,7 +19,17 @@ export const state = {
 
 export function saveSession(s) {
   state.session = s;
+  if (!s) LS.set(SERVER_TOKEN, null);
   LS.set('wrentv.session', s);
+}
+
+// The token this server gave the signed-in Wren TV account: {server, user, token}.
+const SERVER_TOKEN = 'wrentv.serverToken';
+
+// Keeps a fresh token the server answered with (after signing out everywhere).
+export function saveServerToken(token) {
+  if (state.session?.token) return saveSession({ token });
+  LS.set(SERVER_TOKEN, { server: state.server.serverId, user: state.session?.user?.id, token });
 }
 
 export const isSupabase = () => state.server?.authMode === 'supabase';
@@ -78,7 +88,6 @@ let refreshing = null;
 async function accessToken() {
   const s = state.session;
   if (!s) return '';
-  if (s.token) return s.token;
   if (s.expires_at - 60 > Date.now() / 1000) return s.access_token;
   refreshing ??= supaFetch('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: s.refresh_token }, auth: false })
     .then(acceptSession)
@@ -87,18 +96,72 @@ async function accessToken() {
   await refreshing;
   return state.session.access_token;
 }
-export { accessToken };
 
 // ---------- Wren TV server ----------
 
+// Requests carry a token only this server accepts, as in every other app, never
+// the account's own token: the account service issues a ticket for this server,
+// good once and for two minutes, which the server trades for its own token.
+let exchanging = null;
+
+async function serverToken() {
+  const s = state.session;
+  if (!s) return '';
+  if (s.token) return s.token; // local account
+  const user = s.user?.id;
+  const server = state.server?.serverId;
+  if (!server || state.server.setupRequired) return '';
+  const saved = LS.get(SERVER_TOKEN);
+  if (saved?.token && saved.server === server && saved.user === user) return saved.token;
+  exchanging ??= exchange(server, user).finally(() => { exchanging = null; });
+  return exchanging;
+}
+
+async function exchange(server, user) {
+  let ticket;
+  try {
+    ticket = await account.rpc('issue_server_ticket', { p_server_id: server });
+  } catch (e) {
+    if (/have access/i.test(e.message)) throw new ApiError(403, e.message);
+    throw e;
+  }
+  const res = await fetch('/api/auth/exchange', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket, device: 'Web' }),
+  });
+  const d = await res.json().catch(() => null);
+  if (!res.ok || !d?.token) throw new ApiError(res.ok ? 502 : res.status, d?.error || res.statusText);
+  // Signed out, or in as someone else, while this was under way.
+  if (state.session?.user?.id !== user) throw new ApiError(401, 'Sign in first.');
+  saveServerToken(d.token);
+  return d.token;
+}
+
+// One the server no longer takes (signed out elsewhere) is replaced once.
+async function serverFetch(path, opts = {}) {
+  for (let retried = false; ; retried = true) {
+    const tok = await serverToken();
+    const res = await fetch(path, { ...opts, headers: { ...opts.headers, ...(tok ? { Authorization: 'Bearer ' + tok } : {}) } });
+    if (res.status !== 401 || retried || !tok || state.session?.token) return res;
+    if (LS.get(SERVER_TOKEN)?.token === tok) LS.set(SERVER_TOKEN, null);
+  }
+}
+
+// Claiming is the one request that needs the account's own token: the server
+// registers itself with the account service as the person claiming it.
+export async function claimServer(claimCode) {
+  const res = await fetch('/api/setup/claim', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (await accessToken()) }, body: JSON.stringify({ claimCode }),
+  });
+  const d = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(res.status, d?.error || res.statusText);
+}
+
 export async function api(path, { method = 'GET', body, form } = {}) {
   const headers = {};
-  const tok = await accessToken().catch(() => '');
-  if (tok) headers.Authorization = 'Bearer ' + tok;
   let payload;
   if (form) payload = form;
   else if (body !== undefined) { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
-  const res = await fetch(path, { method, headers, body: payload });
+  const res = await serverFetch(path, { method, headers, body: payload });
   if (res.status === 204) return null;
   const text = await res.text();
   let data = null;
@@ -106,10 +169,6 @@ export async function api(path, { method = 'GET', body, form } = {}) {
   if (!res.ok) throw new ApiError(res.status, data?.error || res.statusText);
   return data;
 }
-api.raw = async (path, opts) => {
-  const tok = await accessToken().catch(() => '');
-  return fetch(path, { ...opts, headers: { ...(opts?.headers || {}), Authorization: 'Bearer ' + tok } });
-};
 
 // Server-sent events (streams found, library changes), read with fetch so
 // the sign-in goes in a header. Reconnects until the returned stop is called.
@@ -119,7 +178,7 @@ export function listenEvents(onEvent) {
     while (!stopped) {
       ctrl = new AbortController();
       try {
-        const res = await api.raw('/api/events', { signal: ctrl.signal, headers: { Accept: 'text/event-stream' } });
+        const res = await serverFetch('/api/events', { signal: ctrl.signal, headers: { Accept: 'text/event-stream' } });
         if (res.status === 401 || res.status === 403) return;
         if (!res.ok || !res.body) throw new Error('events');
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();

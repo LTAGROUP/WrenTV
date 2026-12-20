@@ -1,4 +1,4 @@
-import { api, account, local, state, saveSession, isSupabase, usingAccount, img, ApiError, listenEvents } from './api.js';
+import { api, account, claimServer, local, state, saveSession, isSupabase, usingAccount, img, ApiError, listenEvents } from './api.js';
 import { esc, $, $$, el, toast, icons, fmtRuntime, fmtDuration, fmtSize } from './ui.js';
 import { openPlayer } from './player.js';
 import * as manage from './manage.js';
@@ -271,7 +271,7 @@ function viewClaim() {
     <p class="switch muted">Not you? <a data-out>Sign out</a></p>`);
   $('[data-out]', app).onclick = signOut;
   bindForm(async (v) => {
-    await api('/api/setup/claim', { method: 'POST', body: { claimCode: v.code.trim() } });
+    await claimServer(v.code.trim());
     state.server = await api('/api/server');
     toast('Server claimed. Welcome to Wren TV!');
     go('/manage/libraries');

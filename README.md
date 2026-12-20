@@ -144,8 +144,6 @@ server_name: Wren TV
 listen: ":32500"
 public_url: ""                 # externally reachable URL
 integration_key: wtv_…         # generated; for backend services (X-WrenTV-Key)
-auth:
-  mode: supabase               # supabase (Wren TV accounts) | local (local accounts work in both)
 remote_access:                 # automatic HTTPS addresses (Wren TV accounts only)
   enabled: true
   upnp: true                   # forward a port with UPnP / NAT-PMP
