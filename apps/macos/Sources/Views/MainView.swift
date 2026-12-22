@@ -16,55 +16,7 @@ struct MainView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $selection) {
-                Section {
-                    Label("Home", systemImage: "house").tag(SidebarItem.home)
-                    Label("Watchlist", systemImage: "bookmark").tag(SidebarItem.watchlist)
-                    if state.server?.liveTv == true {
-                        Label("Live TV", systemImage: "antenna.radiowaves.left.and.right").tag(SidebarItem.liveTV)
-                    }
-                    if state.canStream {
-                        // Everything plays, so there are no libraries to pick from:
-                        // just movies and shows.
-                        Label("Movies", systemImage: "film").tag(SidebarItem.movies)
-                        Label("TV Shows", systemImage: "tv").tag(SidebarItem.shows)
-                        Label("Collections", systemImage: "square.stack").tag(SidebarItem.collections)
-                    } else {
-                        Label("Collections", systemImage: "square.stack").tag(SidebarItem.collections)
-                    }
-                    if state.canStream || state.libraries.contains(where: { $0.type == "shows" }) {
-                        Label("Calendar", systemImage: "calendar").tag(SidebarItem.calendar)
-                    }
-                }
-                if !state.canStream {
-                    Section("Libraries") {
-                        ForEach(state.libraries) { lib in
-                            Label(lib.name, systemImage: lib.symbol).tag(SidebarItem.library(lib.id))
-                        }
-                    }
-                }
-                Section("This Mac") {
-                    Label("Layouts", systemImage: "rectangle.3.group").tag(SidebarItem.layouts)
-                    if !state.downloads.items.isEmpty || state.limits?.canDownload == true {
-                        Label("Downloads", systemImage: "arrow.down.circle")
-                            .badge(state.downloads.items.filter(\.active).count)
-                            .tag(SidebarItem.downloads)
-                    }
-                }
-                if state.isAdmin {
-                    Section("Server") {
-                        Label("Stats", systemImage: "chart.bar").tag(SidebarItem.stats)
-                        Label("Libraries", systemImage: "folder").tag(SidebarItem.manageLibraries)
-                        Label("Users", systemImage: "person.2").tag(SidebarItem.users)
-                        if state.server?.streaming == true {
-                            Label("Server Downloads", systemImage: "externaldrive.badge.plus").tag(SidebarItem.serverDownloads)
-                        }
-                        Label("Settings", systemImage: "gearshape").tag(SidebarItem.settings)
-                    }
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 210)
-            .safeAreaInset(edge: .bottom) {
+            Sidebar(groups: groups, selection: $selection) {
                 HStack {
                     Image(systemName: "person.crop.circle")
                     Text(state.user?.displayName ?? "").lineLimit(1)
@@ -82,9 +34,10 @@ struct MainView: View {
                         .help("Sign Out")
                 }
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.wrenCream.opacity(0.62))
                 .padding(12)
             }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
             NavigationStack(path: $path) {
                 content
@@ -109,6 +62,46 @@ struct MainView: View {
             search = ""
         }
         .onChange(of: search) { if !search.isEmpty { path = NavigationPath() } }
+    }
+
+    private var groups: [SidebarGroup] {
+        typealias Row = SidebarGroup.Row
+        var main = [Row(item: .home, title: "Home", symbol: "house"), Row(item: .watchlist, title: "Watchlist", symbol: "bookmark")]
+        if state.server?.liveTv == true {
+            main.append(Row(item: .liveTV, title: "Live TV", symbol: "antenna.radiowaves.left.and.right"))
+        }
+        if state.canStream {
+            // Everything plays, so there are no libraries to pick from: just
+            // movies and shows.
+            main.append(Row(item: .movies, title: "Movies", symbol: "film"))
+            main.append(Row(item: .shows, title: "TV Shows", symbol: "tv"))
+        }
+        main.append(Row(item: .collections, title: "Collections", symbol: "square.stack"))
+        if state.canStream || state.libraries.contains(where: { $0.type == "shows" }) {
+            main.append(Row(item: .calendar, title: "Calendar", symbol: "calendar"))
+        }
+        var out = [SidebarGroup(id: "main", rows: main)]
+        if !state.canStream && !state.libraries.isEmpty {
+            out.append(SidebarGroup(id: "libraries", title: "Libraries",
+                                    rows: state.libraries.map { Row(item: .library($0.id), title: $0.name, symbol: $0.symbol) }))
+        }
+        var mac = [Row(item: .layouts, title: "Layouts", symbol: "rectangle.3.group")]
+        if !state.downloads.items.isEmpty || state.limits?.canDownload == true {
+            mac.append(Row(item: .downloads, title: "Downloads", symbol: "arrow.down.circle",
+                           badge: state.downloads.items.filter(\.active).count))
+        }
+        out.append(SidebarGroup(id: "mac", title: "This Mac", rows: mac))
+        if state.isAdmin {
+            var server = [Row(item: .stats, title: "Stats", symbol: "chart.bar"),
+                          Row(item: .manageLibraries, title: "Libraries", symbol: "folder"),
+                          Row(item: .users, title: "Users", symbol: "person.2")]
+            if state.server?.streaming == true {
+                server.append(Row(item: .serverDownloads, title: "Server Downloads", symbol: "externaldrive.badge.plus"))
+            }
+            server.append(Row(item: .settings, title: "Settings", symbol: "gearshape"))
+            out.append(SidebarGroup(id: "server", title: "Server", rows: server))
+        }
+        return out
     }
 
     @ViewBuilder

@@ -264,6 +264,7 @@ private fun hubColor(hex: String?): Color? =
 private val HubCard.kindLabel: String get() = when (kind) {
     "genre" -> "GENRE"
     "service" -> "STREAMING SERVICE"
+    "channel" -> "TV CHANNEL"
     else -> "HUB"
 }
 

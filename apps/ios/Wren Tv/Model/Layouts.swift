@@ -4,7 +4,7 @@ import Foundation
 struct HubCard: Codable, Hashable, Identifiable {
     var id: String
     var name: String
-    var kind: String // genre | service | custom
+    var kind: String // genre | service | channel | custom
     var tagline: String?
     var backdropPath: String?
     var logoPath: String?
@@ -15,6 +15,7 @@ struct HubCard: Codable, Hashable, Identifiable {
         switch kind {
         case "genre": "Genre"
         case "service": "Streaming service"
+        case "channel": "TV channel"
         default: "Hub"
         }
     }

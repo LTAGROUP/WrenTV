@@ -1009,7 +1009,7 @@ public sealed class HubCard
     /// "#rrggbb" behind a service's logo.
     public string? Color { get; set; }
 
-    public string KindLabel => Kind switch { "genre" => "Genre", "service" => "Streaming service", _ => "Hub" };
+    public string KindLabel => Kind switch { "genre" => "Genre", "service" => "Streaming service", "channel" => "TV channel", _ => "Hub" };
 }
 
 /// One row of a page or hub, resolved by the server.

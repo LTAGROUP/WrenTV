@@ -165,6 +165,7 @@ fun HubScreen(id: String, name: String) {
 private fun hubLabel(kind: String) = when (kind) {
     "genre" -> "Genre"
     "service" -> "Streaming service"
+    "channel" -> "TV channel"
     else -> "Hub"
 }
 

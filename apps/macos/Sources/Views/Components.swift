@@ -489,6 +489,8 @@ func formatClock(_ seconds: Double) -> String {
 extension Color {
     /// The Wren palette.
     static let wrenEmber = Color(red: 0xE0 / 255, green: 0x4A / 255, blue: 0x2A / 255)
+    /// The sidebar, a shade under the pages.
+    static let wrenPanel = Color(red: 0x0E / 255, green: 0x0C / 255, blue: 0x11 / 255)
     static let wrenInk = Color(red: 0x1C / 255, green: 0x1A / 255, blue: 0x21 / 255)
     static let wrenCream = Color(red: 0xF7 / 255, green: 0xF1 / 255, blue: 0xE8 / 255)
 }

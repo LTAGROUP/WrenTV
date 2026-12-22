@@ -6,7 +6,7 @@
 #
 #   scripts/release.sh [output dir]
 #
-# Needs: Homebrew mpv (it gets copied into the app), a "Developer ID
+# Needs: libmpv from scripts/fetch_libs.sh (run here if build/libs is missing), a "Developer ID
 # Application" certificate in the keychain, notarytool credentials saved
 # under the profile below (xcrun notarytool store-credentials wrentv-notary),
 # and the Sparkle update key in the keychain (generate_keys --account wrentv).
@@ -20,12 +20,18 @@ REPO="https://github.com/LTAGROUP/WrenTV"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+[ -d build/libs ] || scripts/fetch_libs.sh
+
 xcodebuild -project WrenTV.xcodeproj -scheme WrenTV -configuration Release \
-  -destination 'platform=macOS,arch=arm64' -derivedDataPath "$WORK/dd" -quiet build
+  -destination 'generic/platform=macOS' ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+  MPV_PREFIX="$PWD/build/libs" -derivedDataPath "$WORK/dd" -quiet build
 APP="$WORK/Wren TV.app"
 cp -R "$WORK/dd/Build/Products/Release/Wren TV.app" "$APP"
 
-python3 scripts/bundle_dylibs.py "$APP" 2> >(grep -v 'invalidate the code signature' >&2)
+find build/libs/lib -type f -name '*.dylib' -exec cp {} "$APP/Contents/Frameworks/" \;
+# The app looked in build/libs while linking; it mustn't on anyone's Mac.
+install_name_tool -delete_rpath "$PWD/build/libs/lib" "$APP/Contents/MacOS/Wren TV"
+python3 scripts/check_app.py "$APP"
 
 # Inside out: libraries and Sparkle's helpers first, then the app with the
 # hardened runtime.
