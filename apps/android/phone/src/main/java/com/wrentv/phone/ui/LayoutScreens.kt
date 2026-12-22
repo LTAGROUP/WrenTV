@@ -96,7 +96,10 @@ private const val PageRows = 6
 @Composable
 fun LayoutPageScreen(scope: String, title: String, root: Boolean, browseAll: Route? = null, fallback: @Composable () -> Unit) {
     val state = LocalAppState.current
-    var page by remember(scope) { mutableStateOf<LayoutPage?>(null) }
+    val nav = LocalNavigator.current
+    // Starts from the rows it had, so coming back lands where it was scrolled to.
+    var page by remember(scope) { mutableStateOf(nav.pages[scope]) }
+    LaunchedEffect(page) { page?.let { nav.pages[scope] = it } }
     var error by remember(scope) { mutableStateOf<String?>(null) }
     var unsupported by remember(scope) { mutableStateOf(false) }
     val list = rememberLazyListState()

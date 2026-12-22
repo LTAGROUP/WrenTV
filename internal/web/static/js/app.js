@@ -14,10 +14,21 @@ let libraries = [];
 // ---------------------------------------------------------------- routing
 
 export function go(path, replace = false) {
+  popped = false;
   if (location.pathname + location.search !== path) history[replace ? 'replaceState' : 'pushState'](null, '', path);
   render();
 }
-window.addEventListener('popstate', render);
+window.addEventListener('popstate', () => { popped = true; render(); });
+
+// Searching sets the page you were on aside, still loaded, so going back
+// from the results puts it right back where you had scrolled to.
+let popped = false; // the last navigation was Back or Forward
+let shown = '';     // the path of the page that has finished loading
+let under = null;   // { path, title, nodes, y } of the page under the results
+const isSearch = (path) => /^\/search$/.test(path.split('?')[0]);
+// Live pages keep their own timers and streams, so they start afresh.
+const keeps = (path) => !/\/(live|manage)(\/|\?|$)/.test(path);
+
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a[href^="/"]');
   if (!a || e.metaKey || e.ctrlKey || e.shiftKey || a.target) return;
@@ -417,7 +428,14 @@ async function shell(view, seq) {
     $('#search-form').onsubmit = (e) => {
       e.preventDefault();
       const q = new FormData(e.target).get('q').trim();
-      if (q) go('/search?q=' + encodeURIComponent(q));
+      if (!q) return;
+      e.target.querySelector('input').blur(); // puts a phone's keyboard away
+      // Searching again replaces the results, so Back still leaves them.
+      go('/search?q=' + encodeURIComponent(q), isSearch(location.pathname));
+    };
+    // Emptying the box leaves the results.
+    $('#search-form input').oninput = (e) => {
+      if (!e.target.value && isSearch(location.pathname) && under) history.back();
     };
   }
   for (const a of $$('.nav[data-path]')) {
@@ -428,6 +446,27 @@ async function shell(view, seq) {
   }
   const page = $('#page');
   ambient.route(location.pathname);
+  const path = location.pathname + location.search;
+  if (isSearch(path)) {
+    // Coming back from a result, the page under the results is still the first one.
+    if (!popped && shown && !isSearch(shown) && keeps(shown)) {
+      under = { path: shown, title: $('#page-title').textContent, nodes: [...page.childNodes], y: window.scrollY };
+    }
+  } else {
+    $('#search-form input').value = '';
+    if (under?.path === path) {
+      const back = under;
+      under = null;
+      if (popped) {
+        page.replaceChildren(...back.nodes);
+        setTitle(back.title);
+        window.scrollTo(0, back.y);
+        shown = path;
+        return;
+      }
+    }
+  }
+  shown = '';
   page.innerHTML = '<div class="center" style="min-height:50vh"><div class="spinner"></div></div>';
   window.scrollTo(0, 0);
   try {
@@ -435,6 +474,7 @@ async function shell(view, seq) {
     if (seq !== renderSeq) return;
     if (typeof out === 'string') page.innerHTML = out;
     else if (out instanceof Node) page.replaceChildren(out);
+    shown = path;
   } catch (e) {
     if (seq !== renderSeq) return;
     if (e instanceof ApiError && e.status === 401) { saveSession(null); state.user = null; return render(); }

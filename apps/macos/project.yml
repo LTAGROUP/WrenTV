@@ -11,8 +11,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.6.13"
-    CURRENT_PROJECT_VERSION: "20"
+    MARKETING_VERSION: "1.6.14"
+    CURRENT_PROJECT_VERSION: "21"
 targets:
   WrenTV:
     type: application

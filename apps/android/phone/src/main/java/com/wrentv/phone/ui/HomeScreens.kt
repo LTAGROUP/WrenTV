@@ -1,7 +1,9 @@
 package com.wrentv.phone.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,11 +20,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -36,35 +42,41 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wrentv.tv.data.DiscoverHome
 import com.wrentv.tv.data.HomeResponse
 import com.wrentv.tv.data.Item
-import com.wrentv.tv.data.WrenCollection
 import com.wrentv.tv.data.TitleView
 import com.wrentv.tv.data.TrendingResponse
+import com.wrentv.tv.data.WrenCollection
 import com.wrentv.tv.data.WrenTVException
 import com.wrentv.tv.ui.playTarget
 import kotlinx.coroutines.CancellationException
@@ -80,20 +92,6 @@ fun HomeScreen() {
     Box(Modifier.fillMaxSize()) {
         if (state.canStream && !unsupported) DiscoverHomeScreen { unsupported = true } else LibraryHomeScreen()
         HomeSearchBar()
-    }
-}
-
-/** The search bar floating at the top of Home; opens the search page. */
-@Composable
-fun HomeSearchBar() {
-    val nav = LocalNavigator.current
-    Row(
-        Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().height(46.dp)
-            .clip(CircleShape).background(Color(0xCC1C1A21)).clickable { nav.push(Route.Search) }.padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(Icons.Rounded.Search, null, tint = Wren.secondary)
-        Text("Movies and shows", color = Wren.secondary)
     }
 }
 
@@ -317,21 +315,37 @@ private fun featured(home: HomeResponse): List<Item> {
     return (0 until minOf(6, pool.size)).map { pool[(start + it * 3) % pool.size] }.distinctBy { it.id }
 }
 
-/** Library matches first, then TMDB's (playable when the server streams). */
+/**
+ * The search bar floating at the top of a tab's page. Typing shows the
+ * results over the page, which stays as it was underneath, and Back returns
+ * to it. Library matches come first, then TMDB's (playable when the server
+ * streams).
+ */
 @Composable
-fun SearchScreen() {
+fun HomeSearchBar() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    var query by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    // Kept while a result is open, so Back from it shows the results again.
+    var query by rememberSaveable { mutableStateOf("") }
+    var seenReselect by rememberSaveable { mutableIntStateOf(nav.reselected) }
+    var focused by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<Item>>(emptyList()) }
     var more by remember { mutableStateOf<List<TitleView>>(emptyList()) }
     var collections by remember { mutableStateOf<List<WrenCollection>>(emptyList()) }
     var searched by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    fun close() {
+        query = ""
+        focusManager.clearFocus()
+    }
+    LaunchedEffect(nav.reselected) {
+        if (nav.reselected != seenReselect) close()
+        seenReselect = nav.reselected
+    }
     LaunchedEffect(query) {
         val q = query.trim()
-        if (q.length < 2) { results = emptyList(); more = emptyList(); collections = emptyList(); return@LaunchedEffect }
+        if (q.length < 2) { results = emptyList(); more = emptyList(); collections = emptyList(); searched = ""; return@LaunchedEffect }
         delay(300)
         val api = state.api ?: return@LaunchedEffect
         val found = runCatching { api.search(q) }.getOrNull().orEmpty()
@@ -344,55 +358,66 @@ fun SearchScreen() {
         state.rememberSearch(q)
     }
     val m = metrics()
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-            TextField(
-                query, { query = it }, Modifier.weight(1f).focusRequester(focus), singleLine = true,
-                placeholder = { Text("Movies and shows") },
-                leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Rounded.Close, "Clear") } },
-                shape = CircleShape,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Wren.surfaceHigh, unfocusedContainerColor = Wren.surfaceHigh,
-                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = Color.White,
-                ),
-            )
+    val q = query.trim()
+    val open = focused || query.isNotEmpty()
+    BackHandler(open && nav.playing == null && nav.live == null) { close() }
+    Box(Modifier.fillMaxSize()) {
+        // One letter finds nothing, so the page stays until there are two.
+        if (q.length >= 2) {
+            // Takes the touches too, or they'd reach the page underneath.
+            Box(Modifier.fillMaxSize().background(Wren.background).pointerInput(Unit) {}.statusBarsPadding()) {
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                    androidx.compose.foundation.lazy.grid.GridCells.Adaptive(m.gridMin), Modifier.fillMaxSize().padding(top = 62.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(m.gutter),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    val full = { s: androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope -> androidx.compose.foundation.lazy.grid.GridItemSpan(s.maxLineSpan) }
+                    if (collections.isNotEmpty()) {
+                        item("colls", span = full) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Collections", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) { items(collections, { it.id }) { CollectionTile(it) } }
+                            }
+                        }
+                        if (results.isNotEmpty() || more.isNotEmpty()) item(span = full) { Text("Titles", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+                    }
+                    if (results.isNotEmpty() && more.isNotEmpty() && !state.canStream) item(span = full) { Text("On This Server", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+                    results.forEach { item -> item(item.id) { PosterCard(item) } }
+                    if (more.isNotEmpty() && !state.canStream) item(span = full) { Text("Not on This Server", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+                    more.forEach { t -> item(t.id) { TitleCard(t) } }
+                    if (searched == q && results.isEmpty() && more.isEmpty() && collections.isEmpty()) item(span = full) { EmptyState(Icons.Rounded.Search, "No results for “$q”", "Check the spelling or try a new search.") }
+                }
+            }
+        } else if (open) {
+            Box(Modifier.fillMaxSize().background(Color(0x59000000)).pointerInput(Unit) { detectTapGestures { close() } })
         }
-        val q = query.trim()
-        if (q.isEmpty()) {
-            val recent = state.recentSearches
-            if (recent.isEmpty()) EmptyState(Icons.Rounded.Search, "Search Wren TV", "Find movies and shows by title.")
-            else LazyColumn(Modifier.fillMaxSize()) {
-                item { Text("Recent", Modifier.padding(horizontal = m.gutter, vertical = 8.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
-                items(recent) { r ->
-                    Row(Modifier.fillMaxWidth().clickable { query = r }.padding(horizontal = m.gutter, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().height(46.dp).clip(CircleShape).background(if (open) Wren.surfaceHigh else Color(0xCC1C1A21))
+                    .clickable(interactionSource = null, indication = null) { focus.requestFocus() }.padding(horizontal = if (open) 2.dp else 16.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (open) 2.dp else 10.dp),
+            ) {
+                if (open) IconButton({ close() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Close search") }
+                else Icon(Icons.Rounded.Search, null, tint = Wren.secondary)
+                Box(Modifier.weight(1f)) {
+                    if (query.isEmpty()) Text("Movies and shows", color = Wren.secondary)
+                    BasicTextField(
+                        query, { query = it }, Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused },
+                        singleLine = true, textStyle = LocalTextStyle.current.copy(color = Color.White), cursorBrush = SolidColor(Color.White),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                    )
+                }
+                if (query.isNotEmpty()) IconButton({ query = ""; focus.requestFocus() }) { Icon(Icons.Rounded.Close, "Clear") }
+            }
+            val recent = if (focused && query.isEmpty()) state.recentSearches.take(5) else emptyList()
+            if (recent.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Wren.surfaceHigh).padding(vertical = 6.dp)) {
+                recent.forEach { r ->
+                    Row(Modifier.fillMaxWidth().clickable { query = r; focusManager.clearFocus() }.padding(horizontal = 16.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Icon(Icons.Rounded.History, null, tint = Wren.secondary)
                         Text(r)
                     }
                 }
-            }
-        } else {
-            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                androidx.compose.foundation.lazy.grid.GridCells.Adaptive(m.gridMin), Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(m.gutter),
-                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                val full = { s: androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope -> androidx.compose.foundation.lazy.grid.GridItemSpan(s.maxLineSpan) }
-                if (collections.isNotEmpty()) {
-                    item("colls", span = full) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Collections", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) { items(collections, { it.id }) { CollectionTile(it) } }
-                        }
-                    }
-                    if (results.isNotEmpty() || more.isNotEmpty()) item(span = full) { Text("Titles", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
-                }
-                if (results.isNotEmpty() && more.isNotEmpty() && !state.canStream) item(span = full) { Text("On This Server", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
-                results.forEach { item -> item(item.id) { PosterCard(item) } }
-                if (more.isNotEmpty() && !state.canStream) item(span = full) { Text("Not on This Server", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
-                more.forEach { t -> item(t.id) { TitleCard(t) } }
-                if (searched == q && results.isEmpty() && more.isEmpty() && collections.isEmpty()) item(span = full) { EmptyState(Icons.Rounded.Search, "No results for “$q”", "Check the spelling or try a new search.") }
             }
         }
     }

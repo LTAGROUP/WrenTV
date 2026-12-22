@@ -1,12 +1,14 @@
 package com.wrentv.phone.ui
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.wrentv.tv.data.AppState
 import com.wrentv.tv.data.Item
+import com.wrentv.tv.data.LayoutPage
 import com.wrentv.tv.data.Library
 import com.wrentv.tv.ui.PlayTarget
 
@@ -26,7 +28,6 @@ sealed interface Route {
     data object LiveTv : Route
     data object Preferences : Route
     data object LinkTv : Route
-    data object Search : Route
     /** A library's layout page; its Browse All is [LibraryItems]. */
     data class LibraryPage(val library: Library) : Route
     /** Movies' or TV Shows' whole catalog. */
@@ -49,6 +50,12 @@ class Navigator {
     private val stacks = mutableStateMapOf<Tab, List<Route>>()
     var playing by mutableStateOf<PlayTarget?>(null)
     var live by mutableStateOf<LiveTarget?>(null)
+    /** Counts taps on the tab already open, which also close its search. */
+    var reselected by mutableIntStateOf(0)
+        private set
+
+    /** The rows each layout page last showed, by scope. */
+    val pages = HashMap<String, LayoutPage>()
 
     fun stack(t: Tab = tab): List<Route> = stacks[t].orEmpty()
 
@@ -64,11 +71,15 @@ class Navigator {
 
     /** Tapping the selected tab again goes back to its root. */
     fun select(t: Tab) {
-        if (t == tab) stacks[t] = emptyList() else tab = t
+        if (t == tab) {
+            stacks[t] = emptyList()
+            reselected++
+        } else tab = t
     }
 
     fun reset() {
         stacks.clear()
+        pages.clear()
         tab = Tab.Home
         playing = null
         live = null

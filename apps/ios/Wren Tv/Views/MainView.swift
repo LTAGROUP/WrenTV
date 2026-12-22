@@ -102,7 +102,6 @@ extension View {
             .navigationDestination(for: StreamTitleRoute.self) { StreamTitleView(route: $0) }
             .navigationDestination(for: PersonRoute.self) { PersonView(route: $0) }
             .navigationDestination(for: StudioRoute.self) { StudioView(route: $0) }
-            .navigationDestination(for: SearchRoute.self) { _ in SearchTab() }
             .navigationDestination(for: HubRoute.self) { HubView(route: $0) }
             .navigationDestination(for: LayoutEditorRoute.self) { LayoutEditorView(route: $0) }
             .navigationDestination(for: CatalogRoute.self) { CatalogView(type: $0.type) }
@@ -221,29 +220,86 @@ struct MoreView: View {
     }
 }
 
-/// Opens the search page.
-struct SearchRoute: Hashable {}
+/// The search bar floating over the top of a tab's page. Typing shows the
+/// results over the page, which stays as it was underneath; the arrow goes
+/// back to it.
+private struct InPlaceSearch: ViewModifier {
+    @State private var query = ""
+    @FocusState private var focused: Bool
 
-/// The search bar floating over the top of the home page. Tapping it opens
-/// the search page with the keyboard up.
-private struct HomeSearchBar: View {
-    var body: some View {
-        NavigationLink(value: SearchRoute()) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                Text("Search movies and shows")
-                Spacer(minLength: 0)
+    private var text: String { query.trimmingCharacters(in: .whitespaces) }
+    /// One letter finds nothing, so the page stays until there are two.
+    private var showsResults: Bool { text.count >= 2 }
+    private var open: Bool { focused || !query.isEmpty }
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityHidden(showsResults)
+            .overlay {
+                if showsResults {
+                    SearchView(query: text)
+                        .safeAreaPadding(.top, 54)
+                        .scrollDismissesKeyboard(.immediately)
+                        .background(Color(.systemBackground).ignoresSafeArea())
+                        .overlay(alignment: .leading) { backEdge }
+                } else if open {
+                    Color.black.opacity(0.35)
+                        .ignoresSafeArea()
+                        .onTapGesture(perform: close)
+                }
             }
-            .font(.body)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 14)
-            .frame(maxWidth: 560, minHeight: 42)
-            .searchCapsuleBackground()
-            .contentShape(Capsule())
+            .overlay(alignment: .top) { bar }
+            .animation(.easeOut(duration: 0.18), value: showsResults)
+            .animation(.easeOut(duration: 0.18), value: open)
+    }
+
+    private var bar: some View {
+        HStack(spacing: 8) {
+            if open {
+                Button(action: close) {
+                    Image(systemName: "chevron.backward").fontWeight(.semibold).frame(width: 28, height: 42).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Close Search")
+            } else {
+                Image(systemName: "magnifyingglass")
+            }
+            TextField("Search movies and shows", text: $query)
+                .focused($focused)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .foregroundStyle(.primary)
+            if !query.isEmpty {
+                Button { query = ""; focused = true } label: {
+                    Image(systemName: "xmark.circle.fill").frame(width: 28, height: 42).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Clear")
+            }
         }
         .buttonStyle(.plain)
+        .font(.body)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 14)
+        .frame(maxWidth: 560, minHeight: 42)
+        .searchCapsuleBackground()
+        .contentShape(Capsule())
+        .onTapGesture { focused = true }
         .padding(.horizontal, 16)
         .padding(.top, 4)
+    }
+
+    /// Swiping in from the left edge goes back, as it does on a pushed page.
+    private var backEdge: some View {
+        Color.clear
+            .frame(width: 16)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 12).onEnded { if $0.translation.width > 60 { close() } })
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+    }
+
+    private func close() {
+        query = ""
+        focused = false
     }
 }
 
@@ -260,28 +316,7 @@ private extension View {
 
 extension View {
     func homeSearchBar() -> some View {
-        overlay(alignment: .top) { HomeSearchBar() }
-    }
-}
-
-/// The search page: library matches first, then everything else TMDB knows.
-struct SearchTab: View {
-    @State private var query = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        Group {
-            if query.isEmpty {
-                ContentUnavailableView("Search Wren TV", systemImage: "magnifyingglass",
-                                       description: Text("Find movies and shows by title."))
-            } else {
-                SearchView(query: query)
-            }
-        }
-        .navigationTitle("Search")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies and shows")
-        .searchFocused($focused)
-        .onAppear { if query.isEmpty { focused = true } }
+        modifier(InPlaceSearch())
     }
 }
 

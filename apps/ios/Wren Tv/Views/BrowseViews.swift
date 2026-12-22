@@ -331,7 +331,8 @@ struct CollectionShelfView: View {
     }
 }
 
-/// Results for the search field at the top of every page.
+/// Results for the search bar at the top of a page: library matches first,
+/// then everything else TMDB knows.
 struct SearchView: View {
     @Environment(AppState.self) private var state
     @Environment(\.metrics) private var m
@@ -386,7 +387,6 @@ struct SearchView: View {
                 ContentUnavailableView.search(text: query)
             }
         }
-        .navigationTitle("Search")
         .task(id: query) {
             guard query.count >= 2 else { results = []; more = []; collections = []; return }
             try? await Task.sleep(for: .milliseconds(300))
