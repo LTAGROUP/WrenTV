@@ -117,7 +117,7 @@ export async function viewHub(id) {
   const page = await api(`/api/hubs/${encodeURIComponent(id)}`);
   const h = page.hub;
   setTitle(h.name);
-  const kind = h.kind === 'genre' ? 'Genre' : h.kind === 'service' ? 'Streaming service' : 'Hub';
+  const kind = h.kind === 'genre' ? 'Genre' : h.kind === 'service' ? 'Streaming service' : h.kind === 'channel' ? 'TV channel' : 'Hub';
   const node = el(`<div class="discover"><section class="feature hub-head">${h.backdropPath ? `<div class="bg" style="background-image:url('${img(h.backdropPath, 'w1280')}')"></div>` : ''}
     <div class="content"><div class="eyebrow">${kind}</div><h1>${esc(h.name)}</h1>${h.tagline ? `<p class="overview">${esc(h.tagline)}</p>` : ''}</div></section>
     ${layoutRows(page.rows || []) || '<div class="empty"><h2>Nothing here yet</h2><p>None of this hub\'s shelves found any titles.</p></div>'}</div>`);

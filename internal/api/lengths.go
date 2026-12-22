@@ -50,6 +50,21 @@ func agreedLength(lengths []float64) float64 {
 	return l[(len(l)-1)/2]
 }
 
+// couldBe reports whether a length is anywhere near the title's own running
+// time. A mislabelled file (a sample, a fake) is far too short, and mustn't
+// have a say in how long the real versions should run. Listed episode
+// lengths are looser (they often count the ads), so those get more room.
+func couldBe(it *db.Item, length float64) bool {
+	if it == nil || it.RuntimeMin <= 0 || length <= 0 {
+		return true
+	}
+	least := 0.6
+	if it.Kind != "movie" {
+		least = 0.4
+	}
+	return length >= least*float64(it.RuntimeMin*60)
+}
+
 func offLength(length, agreed float64) bool {
 	return length > 0 && agreed > 0 && (length-agreed > lengthSlack || agreed-length > lengthSlack)
 }
@@ -90,13 +105,23 @@ func (s *Server) checkLengths(ctx context.Context, it *db.Item, files []*db.Medi
 		wg.Wait()
 	}
 	lengths := make([]float64, len(files))
+	var votes []float64
 	for i, f := range files {
 		lengths[i] = fileLength(f)
+		if couldBe(it, lengths[i]) {
+			votes = append(votes, lengths[i])
+		}
 	}
-	agreed := agreedLength(lengths)
+	agreed := agreedLength(votes)
 	dropped := map[string]bool{}
 	for i, f := range files {
-		if f.StreamID != "" && offLength(lengths[i], agreed) {
+		if f.StreamID == "" {
+			continue
+		}
+		if !couldBe(it, lengths[i]) {
+			s.Streaming.Reject(f.StreamID, fmt.Sprintf("runs %s, the title %d min", clock(lengths[i]), it.RuntimeMin))
+			dropped[f.StreamID] = true
+		} else if offLength(lengths[i], agreed) {
 			s.Streaming.Reject(f.StreamID, fmt.Sprintf("runs %s, the other versions %s", clock(lengths[i]), clock(agreed)))
 			dropped[f.StreamID] = true
 		}

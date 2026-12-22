@@ -1,6 +1,10 @@
 package api
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/LTAGROUP/wrentv/internal/db"
+)
 
 func TestAgreedLength(t *testing.T) {
 	ep := 42*60 + 17.0
@@ -23,6 +27,29 @@ func TestAgreedLength(t *testing.T) {
 			if offLength(l, a) != c.off[i] {
 				t.Errorf("%v: %v off = %v", c.lengths, l, !c.off[i])
 			}
+		}
+	}
+}
+
+// A fake file posted under a film's name is far too short to be it, and
+// mustn't count when the real versions are compared.
+func TestCouldBe(t *testing.T) {
+	film := &db.Item{Kind: "movie", RuntimeMin: 110}
+	episode := &db.Item{Kind: "episode", RuntimeMin: 60}
+	for _, c := range []struct {
+		it     *db.Item
+		length float64
+		want   bool
+	}{
+		{film, 6698, true},
+		{film, 24*60 + 22, false},
+		{film, 0, true}, // not measured yet
+		{&db.Item{Kind: "movie"}, 100, true},
+		{episode, 42 * 60, true},
+		{episode, 5 * 60, false},
+	} {
+		if got := couldBe(c.it, c.length); got != c.want {
+			t.Errorf("%s of %d min, %v s: %v", c.it.Kind, c.it.RuntimeMin, c.length, got)
 		}
 	}
 }

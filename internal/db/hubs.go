@@ -20,23 +20,24 @@ type ShelfDef struct {
 	// "collection" (a collection's titles, by CollectionID).
 	Source    string `json:"source"`
 	MediaType string `json:"mediaType,omitempty"` // "movie" or "show"
-	// Sort is "popular", "top_rated" or "new" for discover, and a library
+	// Sort is "popular", "top_rated", "new" or "airing" for discover, and a library
 	// sort ("added", "rating", "title", "year") for library shelves.
 	Sort         string          `json:"sort,omitempty"`
 	Chart        string          `json:"chart,omitempty"`
 	GenreIDs     []int           `json:"genreIds,omitempty"`  // TMDB genres (any of)
 	Providers    []int           `json:"providers,omitempty"` // TMDB watch providers (any of)
+	Networks     []int           `json:"networks,omitempty"`  // TMDB TV networks (any of)
 	Rules        CollectionRules `json:"rules,omitempty"`
 	CollectionID string          `json:"collectionId,omitempty"`
 	Ranked       bool            `json:"ranked,omitempty"`
 }
 
-// Hub is a destination with its own shelves: a genre, a streaming service
+// Hub is a destination with its own shelves: a genre, a streaming service, a TV channel
 // or anything an admin puts together.
 type Hub struct {
 	ID           string     `json:"id"`
 	Name         string     `json:"name"`
-	Kind         string     `json:"kind"` // "genre", "service" or "custom"
+	Kind         string     `json:"kind"` // "genre", "service", "channel" or "custom"
 	Tagline      string     `json:"tagline"`
 	BackdropPath string     `json:"backdropPath,omitempty"`
 	LogoPath     string     `json:"logoPath,omitempty"`
@@ -287,6 +288,42 @@ var serviceSeeds = []struct {
 	{"peacock", "Peacock", "#3a3a3a", 386},
 }
 
+// channelSeeds are starter TV channel hubs, by TMDB network.
+var channelSeeds = []struct {
+	id, name, color string
+	network         int
+}{
+	{"hgtv", "HGTV", "#0a7d8c", 210},
+	{"discovery", "Discovery", "#1b4fa0", 64},
+	{"food-network", "Food Network", "#c8202f", 143},
+	{"tlc", "TLC", "#b3123f", 84},
+	{"history", "History", "#8a6a1f", 65},
+	{"ae", "A&E", "#2f3b52", 129},
+	{"national-geographic", "National Geographic", "#a88400", 43},
+	{"animal-planet", "Animal Planet", "#0b6fb8", 91},
+	{"travel-channel", "Travel Channel", "#1f7a63", 209},
+	{"investigation-discovery", "Investigation Discovery", "#8c1d1d", 244},
+	{"bravo", "Bravo", "#1d5fa8", 74},
+	{"hallmark", "Hallmark Channel", "#5b2a86", 384},
+	{"lifetime", "Lifetime", "#a3214f", 34},
+	{"amc", "AMC", "#3a3a3a", 174},
+	{"fx", "FX", "#2b2b2b", 88},
+	{"usa", "USA Network", "#24508f", 30},
+	{"tnt", "TNT", "#a07d1c", 41},
+	{"tbs", "TBS", "#4b2a9a", 68},
+	{"syfy", "Syfy", "#5a2d91", 77},
+	{"comedy-central", "Comedy Central", "#a88a00", 47},
+	{"cartoon-network", "Cartoon Network", "#3a3a3a", 56},
+	{"nickelodeon", "Nickelodeon", "#d9600a", 13},
+	{"disney-channel", "Disney Channel", "#1266b0", 54},
+	{"abc", "ABC", "#2b2b2b", 2},
+	{"cbs", "CBS", "#14459c", 16},
+	{"nbc", "NBC", "#4a3a8c", 6},
+	{"fox", "FOX", "#1b3f77", 19},
+	{"cw", "The CW", "#0d7a44", 71},
+	{"pbs", "PBS", "#2638c4", 14},
+}
+
 func genreShelves(g genreSeed) []ShelfDef {
 	shelves := []ShelfDef{{ID: "popular-movies", Title: "Popular " + g.name + " Movies", Source: "discover", MediaType: "movie", Sort: "popular", GenreIDs: []int{g.movie}}}
 	if g.show > 0 {
@@ -311,10 +348,21 @@ func serviceShelves(name string, provider int) []ShelfDef {
 	}
 }
 
+func channelShelves(name string, network int) []ShelfDef {
+	n := []int{network}
+	return []ShelfDef{
+		{ID: "popular-shows", Title: "Popular on " + name, Source: "discover", MediaType: "show", Sort: "popular", Networks: n},
+		{ID: "airing-shows", Title: "New Episodes", Source: "discover", MediaType: "show", Sort: "airing", Networks: n},
+		{ID: "new-shows", Title: "New Series", Source: "discover", MediaType: "show", Sort: "new", Networks: n},
+		{ID: "top-shows", Title: "Top Rated Series", Source: "discover", MediaType: "show", Sort: "top_rated", Networks: n, Ranked: true},
+	}
+}
+
 // Seeded category IDs, used by the built-in home layout.
 const (
 	GenresCategoryID   = "genres"
 	ServicesCategoryID = "streaming-services"
+	ChannelsCategoryID = "tv-channels"
 )
 
 // seedHubsSQL inserts the starter genre and streaming-service hubs and
@@ -340,5 +388,33 @@ func seedHubsSQL() string {
 		hubCategoryCols, q(GenresCategoryID), js(genres))
 	fmt.Fprintf(&b, "INSERT INTO hub_categories (%s) VALUES (%s,'Streaming Services','logos',%s,strftime('%%s','now'),strftime('%%s','now'));\n",
 		hubCategoryCols, q(ServicesCategoryID), js(services))
+	return b.String()
+}
+
+// seedChannelsSQL inserts the starter TV channel hubs and their category,
+// and puts the row right after the streaming services on pages whose layout
+// was saved before it existed (hidden where that row is hidden).
+func seedChannelsSQL() string {
+	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	js := func(v any) string { b, _ := json.Marshal(v); return q(string(b)) }
+	var b strings.Builder
+	var channels []string
+	for _, c := range channelSeeds {
+		id := "channel-" + c.id
+		channels = append(channels, id)
+		fmt.Fprintf(&b, "INSERT OR IGNORE INTO hubs (%s) VALUES (%s,%s,'channel',%s,'','',%s,%s,strftime('%%s','now'),strftime('%%s','now'));\n",
+			hubCols, q(id), q(c.name), q("Shows from "+c.name+"."), q(c.color), js(channelShelves(c.name, c.network)))
+	}
+	fmt.Fprintf(&b, "INSERT OR IGNORE INTO hub_categories (%s) VALUES (%s,'TV Channels','logos',%s,strftime('%%s','now'),strftime('%%s','now'));\n",
+		hubCategoryCols, q(ChannelsCategoryID), js(channels))
+	for _, hidden := range []bool{false, true} {
+		one := func(ref string) string {
+			e, _ := json.Marshal(LayoutEntry{Type: "category", Ref: ref, Hidden: hidden})
+			return string(e)
+		}
+		services := one(ServicesCategoryID)
+		fmt.Fprintf(&b, "UPDATE layouts SET entries=REPLACE(entries,%s,%s) WHERE entries NOT LIKE '%%\"%s\"%%';\n",
+			q(services), q(services+","+one(ChannelsCategoryID)), ChannelsCategoryID)
+	}
 	return b.String()
 }

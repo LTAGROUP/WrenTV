@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -53,6 +54,9 @@ func (c *Cache) ServeTMDB(w http.ResponseWriter, r *http.Request, size, path str
 		_, err, _ := c.sf.Do(local, func() (any, error) {
 			if _, err := os.Stat(local); err == nil {
 				return nil, nil
+			}
+			if logo, ok := strings.CutPrefix(path, iconPrefix); ok {
+				return nil, c.makeIcon("/"+logo, local)
 			}
 			return nil, c.fetch(imageBase+size+path, local)
 		})

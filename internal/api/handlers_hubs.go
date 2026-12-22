@@ -265,7 +265,7 @@ func (s *Server) handleHub(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"hub": s.cardOf(ctx, r, h), "rows": rows, "shelves": h.Shelves})
 }
 
-var hubKinds = map[string]bool{"genre": true, "service": true, "custom": true}
+var hubKinds = map[string]bool{"genre": true, "service": true, "channel": true, "custom": true}
 var shelfSources = map[string]bool{"discover": true, "chart": true, "library": true, "collection": true}
 
 func validHub(h *db.Hub) string {

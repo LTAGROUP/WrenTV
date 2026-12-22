@@ -484,7 +484,13 @@ func planFromKeyframes(kf []float64, duration, target float64) []segment {
 	if start < 0.5 {
 		start = 0
 	}
-	for _, t := range kf[1:] {
+	for i, t := range kf[1:] {
+		// Reads aim a little past a keyframe (seekNudge). With another one
+		// inside that margin (a scene cut a frame or two later) they'd land
+		// on it instead, and the segment could never be made.
+		if next := i + 2; next < len(kf) && kf[next]-t <= seekNudge+0.01 {
+			continue
+		}
 		if t-start >= target && (duration == 0 || duration-t > 1) {
 			plan = append(plan, segment{start, t})
 			start = t

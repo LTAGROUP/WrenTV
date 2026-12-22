@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/images"
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
 )
 
@@ -222,7 +223,7 @@ func (s *Server) builtinLayout(r *http.Request, sc *pageScope) []db.LayoutEntry 
 	}
 	switch {
 	case sc.home() && streaming:
-		add(shelf("continue", "watchlist", "trending"), cols, shelf("recentlyWatched", "because"), category(db.ServicesCategoryID),
+		add(shelf("continue", "watchlist", "trending"), cols, shelf("recentlyWatched", "because"), category(db.ServicesCategoryID), category(db.ChannelsCategoryID),
 			shelf("chart:popular:movie", "chart:popular:tv"), category(db.GenresCategoryID),
 			shelf("chart:now_playing:movie", "chart:airing:tv", "chart:top_rated:movie", "chart:top_rated:tv"))
 	case sc.home():
@@ -533,7 +534,7 @@ func (s *Server) resolveShelf(ctx context.Context, r *http.Request, sh db.ShelfD
 		if sh.Source == "chart" {
 			ts, err = s.TMDB.Chart(ctx, sh.Chart, tmdbType(sh.MediaType), 1)
 		} else {
-			ts, _, err = s.TMDB.DiscoverWith(ctx, tmdbType(sh.MediaType), tmdb.DiscoverQuery{Sort: sh.Sort, Genres: sh.GenreIDs, Providers: sh.Providers})
+			ts, _, err = s.TMDB.DiscoverWith(ctx, tmdbType(sh.MediaType), tmdb.DiscoverQuery{Sort: sh.Sort, Genres: sh.GenreIDs, Providers: sh.Providers, Networks: sh.Networks})
 		}
 		if err != nil {
 			slog.Debug("hub shelf", "shelf", sh.ID, "err", err)
@@ -838,6 +839,9 @@ func (s *Server) baseCard(ctx context.Context, h *db.Hub) *hubCard {
 	if c.LogoPath == "" && h.Kind == "service" {
 		c.LogoPath = s.providerLogo(ctx, h)
 	}
+	if c.LogoPath == "" && h.Kind == "channel" {
+		c.LogoPath = s.channelLogo(ctx, h)
+	}
 	return c
 }
 
@@ -950,6 +954,24 @@ func (s *Server) providerLogo(ctx context.Context, h *db.Hub) string {
 	for _, p := range s.TMDB.ServiceProviders(ctx, []int{id}) {
 		if p.LogoPath != "" {
 			return p.LogoPath
+		}
+	}
+	return ""
+}
+
+// channelLogo is a TV channel's logo as a square icon, the shape every app's
+// service tiles expect (see images.IconPath).
+func (s *Server) channelLogo(ctx context.Context, h *db.Hub) string {
+	if !s.TMDB.Enabled() {
+		return ""
+	}
+	for _, sh := range h.Shelves {
+		if len(sh.Networks) > 0 {
+			logo, err := s.TMDB.NetworkLogo(ctx, sh.Networks[0])
+			if err != nil {
+				slog.Debug("channel logo", "hub", h.ID, "err", err)
+			}
+			return images.IconPath(logo)
 		}
 	}
 	return ""

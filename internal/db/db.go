@@ -526,6 +526,8 @@ var migrations = []string{
 		source_kind = COALESCE((SELECT s.kind FROM media_files f JOIN streams s ON s.id=f.stream_id WHERE f.id=play_history.file_id), ''),
 		source_provider = COALESCE((SELECT s.provider FROM media_files f JOIN streams s ON s.id=f.stream_id WHERE f.id=play_history.file_id), ''),
 		source_addon = COALESCE((SELECT s.addon FROM media_files f JOIN streams s ON s.id=f.stream_id WHERE f.id=play_history.file_id), '');`,
+	// TV channel hubs (HGTV, Discovery), as a row like the streaming services'.
+	seedChannelsSQL(),
 }
 
 // fkOff lists migrations (1-based) that rebuild tables. They run with

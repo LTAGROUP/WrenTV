@@ -150,7 +150,9 @@ type DiscoverQuery struct {
 	Providers []int
 	// Companies are production companies (studios); any of them.
 	Companies []int
-	Page      int
+	// Networks are the TV channels a show airs on; any of them (shows only).
+	Networks []int
+	Page     int
 }
 
 func joinInts(v []int, sep string) string {
@@ -177,15 +179,30 @@ func (c *Client) DiscoverWith(ctx context.Context, mediaType string, q DiscoverQ
 		if len(q.Companies) > 0 {
 			params.Set("vote_count.gte", "100")
 		}
+		if len(q.Networks) > 0 {
+			params.Set("vote_count.gte", "10")
+		}
 	case "new":
 		params.Set("sort_by", date+".desc")
 		params.Set(date+".lte", time.Now().Format("2006-01-02"))
 		params.Set("vote_count.gte", "20")
+		if len(q.Networks) > 0 {
+			// Few people rate a channel's everyday shows.
+			params.Set("vote_count.gte", "1")
+		}
+	case "airing":
+		// Shows with an episode out in the last two weeks.
+		params.Set("sort_by", "popularity.desc")
+		params.Set("air_date.gte", time.Now().AddDate(0, 0, -14).Format("2006-01-02"))
+		params.Set("air_date.lte", time.Now().Format("2006-01-02"))
 	default:
 		params.Set("sort_by", "popularity.desc")
 	}
 	if len(q.Genres) > 0 {
 		params.Set("with_genres", joinInts(q.Genres, "|"))
+	}
+	if len(q.Networks) > 0 {
+		params.Set("with_networks", joinInts(q.Networks, "|"))
 	}
 	if len(q.Companies) > 0 {
 		params.Set("with_companies", joinInts(q.Companies, "|"))
@@ -216,6 +233,15 @@ func (c *Client) Region() string {
 		return strings.ToUpper(c.language[i+1:])
 	}
 	return "US"
+}
+
+// NetworkLogo is the logo of a TV channel, or "" when TMDB has none.
+func (c *Client) NetworkLogo(ctx context.Context, id int) (string, error) {
+	var r struct {
+		LogoPath string `json:"logo_path"`
+	}
+	err := c.get(ctx, fmt.Sprintf("/network/%d", id), nil, 30*24*time.Hour, &r)
+	return r.LogoPath, err
 }
 
 // WatchProvider is a streaming service TMDB tracks.
