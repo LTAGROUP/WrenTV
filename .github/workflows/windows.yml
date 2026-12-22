@@ -29,12 +29,12 @@ concurrency:
 env:
   # libmpv from shinchiro/mpv-winbuild-cmake, pinned by name and checksum.
   # Those releases are pruned over time: bump both together when it 404s.
-  MPV_TAG: '20261007'
-  MPV_ASSET: 'mpv-dev-x86_64-20261007-git-eb0ee10315.7z'
-  MPV_SHA256: '3fd93055d437310ad094d3f80c9b04f9a56e8b138bcb7d9c5cf01870abbfe5a5'
+  MPV_TAG: '20261210'
+  MPV_ASSET: 'mpv-dev-x86_64-20261210-git-afd386480c.7z'
+  MPV_SHA256: '9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5'
   # Windows on ARM (Surface Pro X, Copilot+ PCs) runs its own build.
-  MPV_ARM64_ASSET: 'mpv-dev-aarch64-20261007-git-eb0ee10315.7z'
-  MPV_ARM64_SHA256: 'afd7a1b93c99252960f8baf7b63f0135891f7a513edf7256bf680da418021ab5'
+  MPV_ARM64_ASSET: 'mpv-dev-aarch64-20261210-git-afd386480c.7z'
+  MPV_ARM64_SHA256: '2d6c2be4386b90a7f93340df0382272b16769849e1002a055a85dbc7a31786d9'
 
 jobs:
   build:
