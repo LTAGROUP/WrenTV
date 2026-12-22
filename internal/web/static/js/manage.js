@@ -295,7 +295,7 @@ async function viewSharing() {
   const prof = (id) => profiles.find((p) => p.id === id) || {};
 
   const node = el(`<div><div class="page-head"><h1>Sharing</h1>${owner ? '<button class="btn primary" data-invite>Share server</button>' : ''}</div>
-    <p class="muted" style="margin-top:-8px">People sign in with their own Wren TV account. Invite them by email; access starts once they accept the invite in Wren TV.</p>
+    <p class="muted" style="margin-top:-8px">People sign in with their own Wren TV account. Invite them by email; they get a link to sign in or create an account, and access starts once they accept.</p>
     <div class="panel table-wrap"><h2>People with access</h2><table class="table"><tr><th>Name</th><th>Email</th><th>Libraries</th><th>Limits</th><th></th></tr>
       <tr><td><b>${esc(state.user.displayName || 'You')}</b></td><td>${esc(state.session?.user?.email || '')}</td><td>Owner · all libraries</td><td></td><td></td></tr>
       ${shares.map((s) => `<tr><td>${esc(prof(s.user_id).display_name || '—')}</td><td>${esc(prof(s.user_id).email || '')}</td><td>${access(s.library_ids)}</td>
@@ -305,21 +305,40 @@ async function viewSharing() {
     <p class="small muted">Defaults for everyone are in <a href="/manage/settings#users" style="color:var(--accent)">Settings → Users</a>.</p>
     ${invites.length ? `<div class="panel"><h2>Pending invites</h2><table class="table"><tr><th>Email</th><th>Libraries</th><th>Sent</th><th></th></tr>
       ${invites.map((i) => `<tr><td>${esc(i.email)}</td><td>${access(i.library_ids)}</td><td>${new Date(i.created_at).toLocaleDateString()}</td>
-        <td style="text-align:right"><button class="btn small danger" data-cancel="${i.id}">Cancel</button></td></tr>`).join('')}</table></div>` : ''}
+        <td style="text-align:right;white-space:nowrap"><button class="btn small" data-resend="${i.id}">Resend email</button><button class="btn small danger" data-cancel="${i.id}">Cancel</button></td></tr>`).join('')}</table></div>` : ''}
   </div>`);
 
   $('[data-invite]', node) && ($('[data-invite]', node).onclick = async () => {
+    let created;
     const p = modal('Share server', `<div class="field"><label>Email</label><input name="email" type="email" required placeholder="friend@example.com"></div>
       <div class="field"><label>Libraries</label>${libraryChecks(libs, [], true)}</div>`, {
       ok: 'Send invite',
       onOk: async (f) => {
         const email = String(new FormData(f).get('email')).trim().toLowerCase();
-        await account.insert('share_invites', { server_id: sid, email, library_ids: readLibraryChecks(f) });
+        [created] = await account.insert('share_invites', { server_id: sid, email, library_ids: readLibraryChecks(f) });
       },
     });
     bindLibraryChecks();
-    if (await p) { toast('Invite saved. They can accept it in Wren TV or at watch.wrentv.com.'); render(); }
+    if (!(await p)) return;
+    // The invite stands even when its email doesn't go out.
+    try {
+      await account.fn('invite-email', { inviteId: created.id });
+      toast(`Invite sent to ${created.email}.`);
+    } catch (e) {
+      toast(`Invite saved, but not emailed. ${e.message} They can still accept it at watch.wrentv.com.`, 8000);
+    }
+    render();
   });
+  for (const b of $$('[data-resend]', node)) b.onclick = async () => {
+    b.disabled = true;
+    try {
+      await account.fn('invite-email', { inviteId: b.dataset.resend });
+      toast('Invite email sent.');
+    } catch (e) {
+      toast(e.message, 6000);
+    }
+    b.disabled = false;
+  };
   for (const b of $$('[data-signout]', node)) b.onclick = () => signOutUser(serverUsers.find((x) => x.id === b.dataset.signout));
   for (const b of $$('[data-edit]', node)) b.onclick = async () => {
     const s = shares.find((x) => x.user_id === b.dataset.edit);
