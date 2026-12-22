@@ -2,7 +2,7 @@
 
 # The Go build runs on the builder's own architecture and cross-compiles, so
 # the arm64 image doesn't compile under emulation.
-FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
