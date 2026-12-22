@@ -6,7 +6,7 @@
 #
 #   scripts/release.sh [output dir]
 #
-# Needs: libmpv from scripts/fetch_libs.sh (run here if build/libs is missing), a "Developer ID
+# Needs: xcodegen, libmpv from scripts/fetch_libs.sh (run here if build/libs is missing), a "Developer ID
 # Application" certificate in the keychain, notarytool credentials saved
 # under the profile below (xcrun notarytool store-credentials wrentv-notary),
 # and the Sparkle update key in the keychain (generate_keys --account wrentv).
@@ -21,6 +21,9 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 [ -d build/libs ] || scripts/fetch_libs.sh
+
+# The project is generated, so a new version in project.yml needs this.
+xcodegen generate --quiet
 
 xcodebuild -project WrenTV.xcodeproj -scheme WrenTV -configuration Release \
   -destination 'generic/platform=macOS' ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
