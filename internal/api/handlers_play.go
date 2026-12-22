@@ -716,7 +716,7 @@ func versionLabel(f *db.MediaFile) string {
 func (s *Server) recordPlay(r *http.Request, it *db.Item, f *db.MediaFile, sess *stream.Session, dec media.Decision, info *media.Info) {
 	ctx := r.Context()
 	p := principal(r)
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	s.act().started(sess.ID, ip, clientName(r))
 	out := fileHeight(f)
 	if d := sess.Delivery(); d.OutHeight > 0 && !dec.VideoCopy {

@@ -7,13 +7,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/LTAGROUP/wrentv/internal/redact"
 )
 
 // throttle caps throughput with one or more token buckets (bytes/second).
@@ -274,17 +275,7 @@ func sameSize(a, b int64) bool {
 
 // redactURL drops a request error's URL down to its host: debrid links
 // carry the account's download token.
-func redactURL(err error) error {
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		host := ue.URL
-		if u, perr := url.Parse(ue.URL); perr == nil {
-			host = u.Host
-		}
-		return fmt.Errorf("%s %s: %w", ue.Op, host, ue.Err)
-	}
-	return err
-}
+func redactURL(err error) error { return redact.URL(err) }
 
 // check reads the first byte, refreshing the link once if it fails.
 func (s *debridSource) check(ctx context.Context) error {

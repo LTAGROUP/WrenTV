@@ -11,6 +11,9 @@ import (
 // username from one address, per address, and per username from anywhere;
 // past a few, the next try has to wait, longer each time, up to 15 minutes.
 // A correct password clears the count for that username from that address.
+//
+// Server tickets are counted per address alone, under a key of their own: a
+// count shared by everyone would let one stranger hold up all account sign-ins.
 const (
 	throttlePairFree = 5  // wrong tries for one username from one address before waiting
 	throttleWideFree = 20 // wrong tries from one address, or for one username from anywhere
@@ -53,13 +56,25 @@ func throttleKeys(username, ip string) []throttleKey {
 	}
 }
 
+func ticketKeys(ip string) []throttleKey {
+	return []throttleKey{{"ticket:" + ip, throttleWideFree}}
+}
+
 // wait is how long this sign-in must still wait, or 0.
 func (t *loginThrottle) wait(username, ip string) time.Duration {
+	return t.waitFor(throttleKeys(username, ip))
+}
+
+// ticketWait and ticketFailed do the same as wait and failed for server tickets.
+func (t *loginThrottle) ticketWait(ip string) time.Duration { return t.waitFor(ticketKeys(ip)) }
+func (t *loginThrottle) ticketFailed(ip string)             { t.fail(ticketKeys(ip)) }
+
+func (t *loginThrottle) waitFor(keys []throttleKey) time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
 	var w time.Duration
-	for _, k := range throttleKeys(username, ip) {
+	for _, k := range keys {
 		if a := t.m[k.key]; a != nil && a.until.After(now) {
 			w = max(w, a.until.Sub(now))
 		}
@@ -68,7 +83,9 @@ func (t *loginThrottle) wait(username, ip string) time.Duration {
 }
 
 // failed counts a wrong password.
-func (t *loginThrottle) failed(username, ip string) {
+func (t *loginThrottle) failed(username, ip string) { t.fail(throttleKeys(username, ip)) }
+
+func (t *loginThrottle) fail(keys []throttleKey) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
@@ -82,7 +99,7 @@ func (t *loginThrottle) failed(username, ip string) {
 			t.m = map[string]*attempts{}
 		}
 	}
-	for _, k := range throttleKeys(username, ip) {
+	for _, k := range keys {
 		a := t.m[k.key]
 		if a == nil || now.Sub(a.last) > throttleForget {
 			a = &attempts{}

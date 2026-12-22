@@ -119,7 +119,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	th := s.loginThrottle()
 	if wait := th.wait(req.Username, ip); wait > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
@@ -166,9 +166,9 @@ func (s *Server) handleExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	// A wrong ticket costs a call to the account service: slow guessing down
 	// the same way as wrong passwords.
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	th := s.loginThrottle()
-	if wait := th.wait("ticket", ip); wait > 0 {
+	if wait := th.ticketWait(ip); wait > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		writeErr(w, http.StatusTooManyRequests, waitMessage(wait))
 		return
@@ -176,7 +176,7 @@ func (s *Server) handleExchange(w http.ResponseWriter, r *http.Request) {
 	p, err := s.Supa.Redeem(r.Context(), strings.TrimSpace(req.Ticket))
 	switch {
 	case errors.Is(err, auth.ErrBadTicket):
-		th.failed("ticket", ip)
+		th.ticketFailed(ip)
 		writeErr(w, http.StatusUnauthorized, "that sign-in has expired; try again")
 		return
 	case errors.Is(err, auth.ErrUnclaimed):

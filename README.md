@@ -143,11 +143,13 @@ curl -X POST localhost:32500/api/libraries -H "Authorization: Bearer $TOKEN" \
 server_name: Wren TV
 listen: ":32500"
 public_url: ""                 # externally reachable URL
+trusted_proxies: []            # reverse proxies whose X-Forwarded-For is believed; empty = any on a private network
 integration_key: wtv_…         # generated; for backend services (X-WrenTV-Key)
 remote_access:                 # automatic HTTPS addresses (Wren TV accounts only)
   enabled: true
   upnp: true                   # forward a port with UPnP / NAT-PMP
   public_port: 0               # a port you forwarded by hand (replaces UPnP)
+  allow_http: false            # true lets devices outside your network connect without HTTPS
 metadata:
   tmdb_api_key: ""
   language: en-US
@@ -292,6 +294,9 @@ and gets a wildcard Let's Encrypt certificate for `*.<id>.wrentv.net` with a DNS
 stored in `<data>/certs/direct/` and renewed automatically. HTTP and HTTPS share the listen port. The addresses are
 published in the heartbeat (`local_urls` and `remote_url`), so the web player at watch.wrentv.com and the apps can
 use them. Video always goes straight from the server to the viewer.
+
+From outside its own network, a claimed server with remote access on only accepts HTTPS (`remote_access.allow_http`
+turns that off). Reverse proxies on a private network, or listed in `trusted_proxies`, may use HTTP.
 
 Behind CGNAT (an internet provider sharing one public IP between customers) the server is only reachable at home;
 the settings page says so. Some routers block DNS answers that point to LAN addresses ("DNS rebinding protection"):

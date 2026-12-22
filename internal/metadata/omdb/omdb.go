@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/singleflight"
+
+	"github.com/LTAGROUP/wrentv/internal/redact"
 )
 
 // base is the OMDb API; WRENTV_OMDB_URL points it at a proxy or a test server.
@@ -73,7 +75,7 @@ func (c *Client) ByIMDB(ctx context.Context, imdbID string) (*Ratings, error) {
 			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 			resp, err := c.http.Do(req)
 			if err != nil {
-				return nil, err
+				return nil, redact.URL(err) // the address holds the API key
 			}
 			defer resp.Body.Close()
 			b, _ := io.ReadAll(resp.Body)

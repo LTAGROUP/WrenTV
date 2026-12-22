@@ -102,6 +102,9 @@ func (s *Service) Play(ctx context.Context, userID, channelID string, wantHLS bo
 		c = &cc
 		kind = "" // the addon may send another kind of stream next time
 	}
+	if !webURL(c.URL) {
+		return nil, errors.New("this channel's address isn't a web address")
+	}
 	if kind == "" {
 		kind = s.probe(ctx, c)
 	}

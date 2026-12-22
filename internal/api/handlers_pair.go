@@ -99,7 +99,7 @@ func (s *Server) handleCreatePair(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "too many sign-in codes waiting; try again in a few minutes")
 		return
 	}
-	ip, mine := clientIP(r), 0
+	ip, mine := s.clientIP(r), 0
 	for _, x := range p.m {
 		if x.ip == ip {
 			mine++

@@ -18,6 +18,8 @@ import (
 
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
+
+	"github.com/LTAGROUP/wrentv/internal/redact"
 )
 
 // base is the TMDB API; WRENTV_TMDB_URL points it at a proxy or a test server.
@@ -146,7 +148,7 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, maxAge
 					return nil, ctx.Err()
 				}
 				if attempt == 3 {
-					return nil, err
+					return nil, redact.URL(err) // the address holds the API key
 				}
 				if err := pause(ctx, time.Duration(attempt+1)*500*time.Millisecond); err != nil {
 					return nil, err

@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"net"
 	"net/http"
 	"net/netip"
 	"sort"
@@ -184,26 +183,6 @@ func (a *activity) stoppedFor(userID, itemID string) (string, bool) {
 		return "", false
 	}
 	return n.msg, true
-}
-
-// clientIP is the viewer's address. Behind a reverse proxy on the same
-// network the proxy's X-Forwarded-For names the viewer; it is only used for
-// display, never to grant access.
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	if a, err := netip.ParseAddr(host); err == nil && (a.IsLoopback() || a.IsPrivate()) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			if fa, err := netip.ParseAddr(strings.TrimSpace(first)); err == nil {
-				return fa.Unmap().String()
-			}
-		}
-		return a.Unmap().String()
-	}
-	return host
 }
 
 // isLocal says whether an address is on the server's own network.

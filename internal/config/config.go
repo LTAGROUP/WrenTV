@@ -52,6 +52,7 @@ func (c *Config) Update(fn func(next *Config) error) error {
 	mu.Lock()
 	c.ServerName, c.PublicURL = next.ServerName, next.PublicURL
 	c.Auth.Supabase = next.Auth.Supabase
+	c.TrustedProxies = next.TrustedProxies
 	c.RemoteAccess, c.Metadata = next.RemoteAccess, next.Metadata
 	c.Transcode.HWAccel = next.Transcode.HWAccel
 	c.Streaming, c.LiveTV, c.Users = next.Streaming, next.LiveTV, next.Users
@@ -90,6 +91,10 @@ type Config struct {
 	// LocalURLs overrides the LAN addresses advertised to apps (detected from
 	// network interfaces by default, which inside Docker are container IPs).
 	LocalURLs []string `yaml:"local_urls,omitempty"`
+	// TrustedProxies are the reverse proxies (addresses or CIDR ranges) whose
+	// X-Forwarded-For header is believed. Empty, any proxy on this machine or a
+	// private network is.
+	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
 	// IntegrationKey authenticates backend services (e.g. a Riven-like source
 	// manager) calling the integration API. Generated on first run.
 	IntegrationKey string `yaml:"integration_key"`
@@ -250,6 +255,9 @@ type RemoteAccessConfig struct {
 	// PublicPort is a port the owner forwarded by hand to this server's
 	// listen port. Set, it replaces automatic port mapping.
 	PublicPort int `yaml:"public_port,omitempty"`
+	// AllowHTTP lets devices outside the local network connect without
+	// HTTPS, which shows passwords and sign-ins to anyone in between.
+	AllowHTTP bool `yaml:"allow_http,omitempty"`
 	// API and ACMEDirectory override the address service and the certificate
 	// authority (for testing, e.g. Let's Encrypt staging).
 	API           string `yaml:"api,omitempty"`

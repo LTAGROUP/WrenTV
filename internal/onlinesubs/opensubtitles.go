@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/config"
+	"github.com/LTAGROUP/wrentv/internal/redact"
 )
 
 // openSubtitlesBase is the REST API. Tests point it elsewhere and keep the
@@ -202,12 +203,12 @@ func (o *openSubtitles) download(ctx context.Context, id string, _ Query) ([]byt
 func get(ctx context.Context, c *http.Client, u, ua string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, err
+		return nil, redact.URL(err)
 	}
 	req.Header.Set("User-Agent", ua)
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, redact.URL(err) // SubDL's address holds the API key
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

@@ -38,6 +38,8 @@ func (m *remuxer) start(x *Session) {
 		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin",
 			"-user_agent", ua(x.userAgent),
 			"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+			// A stream can name others; keep ffmpeg to the web, never local files.
+			"-protocol_whitelist", "http,https,httpproxy,tcp,tls,crypto",
 			"-i", x.upstream,
 			"-map", "0:v:0?", "-map", "0:a:0?",
 			"-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ac", "2",

@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/LTAGROUP/wrentv/internal/auth"
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/media"
 )
@@ -45,12 +46,19 @@ func (s *Server) handleLibraries(w http.ResponseWriter, r *http.Request) {
 	if libs == nil {
 		libs = []*db.Library{}
 	}
-	if !principal(r).IsAdmin() {
-		for _, l := range libs {
-			l.Paths = nil // don't reveal server paths to shared users
-		}
-	}
+	hidePaths(principal(r), libs)
 	writeJSON(w, 200, libs)
+}
+
+// hidePaths takes the server's folder paths out of libraries sent to anyone
+// but an admin.
+func hidePaths(p *auth.Principal, libs []*db.Library) {
+	if p.IsAdmin() {
+		return
+	}
+	for _, l := range libs {
+		l.Paths = nil
+	}
 }
 
 func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
@@ -217,6 +225,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	hidePaths(p, libs)
 	ctx := r.Context()
 	cont := s.continueWatching(ctx, r, ids)
 

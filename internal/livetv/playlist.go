@@ -84,7 +84,9 @@ func ParseM3U(r io.Reader, source string) (*Playlist, error) {
 				cur = &Channel{}
 			}
 			cur.URL = line
-			if !isVOD(line) {
+			// Only web addresses: anything else (file://, say) would have
+			// ffmpeg open whatever the playlist's author names.
+			if webURL(line) && !isVOD(line) {
 				if cur.Name == "" {
 					cur.Name = path.Base(strings.SplitN(line, "?", 2)[0])
 				}
@@ -102,6 +104,12 @@ func ParseM3U(r io.Reader, source string) (*Playlist, error) {
 		}
 	}
 	return pl, sc.Err()
+}
+
+// webURL says whether s is an http or https address.
+func webURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 func parseExtinf(line string) *Channel {

@@ -99,7 +99,8 @@ func (s *Server) Router() http.Handler {
 	// No RealIP middleware: client-supplied X-Real-IP must never make a
 	// proxied request look like loopback (/internal is loopback-only).
 	r.Use(middleware.Recoverer, cors)
-	r.Use(requestLog)
+	r.Use(requestLog, s.requireHTTPS)
+	s.checkProxies()
 
 	r.Get("/api/health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	r.Get("/api/server", s.handleServerInfo)
