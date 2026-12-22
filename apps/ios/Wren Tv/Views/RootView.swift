@@ -145,9 +145,10 @@ struct ConnectView: View {
             Button("Sign Out") { state.signOut() }.buttonStyle(.borderless)
         }
         .font(.callout)
+        InviteList()
         Text("Your servers").font(.headline).padding(.top, 4)
         if let servers = state.accountServers {
-            if servers.isEmpty {
+            if servers.isEmpty && state.accountInvites.isEmpty {
                 Text("No servers yet. Install Wren TV on a computer and claim it with this account, or ask a server's owner to share it with \(state.accountEmail ?? "this email").")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -270,6 +271,7 @@ struct ConnectView: View {
             Label(email, systemImage: "person.crop.circle").foregroundStyle(.secondary)
         }
         Text(issue).fixedSize(horizontal: false, vertical: true)
+        InviteList()
         HStack {
             Button("Check Again") {
                 busy = true
@@ -346,5 +348,50 @@ private struct OpenDownloadsButton: View {
         }
         .buttonStyle(.borderless)
         .padding(.bottom, 24)
+    }
+}
+
+/// Servers other people want to share with the account. Nothing is added
+/// until an invite is accepted.
+private struct InviteList: View {
+    @Environment(AppState.self) private var state
+    @State private var answering: String?
+    @State private var error: String?
+
+    var body: some View {
+        if !state.accountInvites.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Invites").font(.headline)
+                Text("Only accept servers from people you know.").font(.caption).foregroundStyle(.secondary)
+                ForEach(state.accountInvites) { i in
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(i.server_name).font(.headline).lineLimit(1)
+                            Text("From \(i.from)").font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        HStack {
+                            Button("Accept") { answer(i, true) }.buttonStyle(.borderedProminent)
+                            Button("Decline") { answer(i, false) }.buttonStyle(.bordered)
+                            if answering == i.id { ProgressView().controlSize(.small) }
+                        }
+                        .disabled(answering != nil)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        }
+        if let error { Text(error).font(.callout).foregroundStyle(.red) }
+    }
+
+    private func answer(_ i: ServerInvite, _ accept: Bool) {
+        answering = i.id
+        error = nil
+        Task {
+            defer { answering = nil }
+            do { try await state.answer(i, accept: accept) } catch { self.error = error.localizedDescription }
+        }
     }
 }

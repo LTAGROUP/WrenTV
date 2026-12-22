@@ -132,6 +132,7 @@ private fun AccessIssue(message: String) {
     var busy by remember { mutableStateOf(false) }
     Text("No access yet", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
     Text(message, color = Wren.secondary)
+    Invites()
     Button({ busy = true; scope.launch { runCatching { state.retryAccess() }; busy = false } }, Modifier.fillMaxWidth(), enabled = !busy) {
         Text(if (busy) "Checking…" else "Check Again")
     }
@@ -245,9 +246,10 @@ private fun ServerPicker(useAddress: () -> Unit) {
     }
     state.accountEmail?.let { Text("Signed in as $it", color = Wren.secondary) }
     (error ?: state.accountServersError)?.let { Text(it, color = Wren.ember) }
+    Invites()
     when {
         servers == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
-        servers.isEmpty() -> Text(
+        servers.isEmpty() -> if (state.accountInvites.isEmpty()) Text(
             "No servers yet. Install Wren TV on a computer at home and sign in there with this account, or ask a friend to share theirs with this email address.",
             color = Wren.secondary,
         )
@@ -259,6 +261,41 @@ private fun ServerPicker(useAddress: () -> Unit) {
     }
     TextButton(useAddress, Modifier.fillMaxWidth()) { Text("Use an address") }
     TextButton({ state.signOut() }, Modifier.fillMaxWidth()) { Text("Sign Out") }
+}
+
+/** Servers other people want to share with the account. Nothing is added until an invite is accepted. */
+@Composable
+private fun Invites() {
+    val state = LocalAppState.current
+    var answering by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun answer(i: com.wrentv.tv.data.ServerInvite, accept: Boolean) {
+        answering = i.id
+        error = null
+        // The app's own scope: accepting can open the server, and this screen goes with it.
+        state.scope.launch {
+            try { state.answer(i, accept) } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Couldn't answer the invite" }
+            answering = null
+        }
+    }
+    if (state.accountInvites.isNotEmpty()) {
+        Text("INVITES", color = Wren.secondary, style = MaterialTheme.typography.labelMedium)
+        Text("Only accept servers from people you know.", color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
+        state.accountInvites.forEach { i ->
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Wren.surface).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(i.server_name, fontWeight = FontWeight.SemiBold)
+                Text("From ${i.from}", color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button({ answer(i, true) }, enabled = answering == null) { Text(if (answering == i.id) "Working…" else "Accept") }
+                    TextButton({ answer(i, false) }, enabled = answering == null) { Text("Decline") }
+                }
+            }
+        }
+    }
+    error?.let { Text(it, color = Wren.ember) }
 }
 
 private suspend fun open(state: com.wrentv.tv.data.AppState, s: AccountServer, fail: (String) -> Unit) {

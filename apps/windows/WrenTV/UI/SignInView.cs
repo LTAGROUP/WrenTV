@@ -167,6 +167,7 @@ sealed class SignInView : Grid
         var form = Ui.Column(12);
         var err = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false };
         form.Children.Add(Heading("Choose a server", $"Signed in as {State.AccountEmail}."));
+        AddInvites(form, err);
         if (State.AccountServers is not { } servers)
         {
             form.Children.Add(State.AccountServersError is { } e
@@ -175,7 +176,7 @@ sealed class SignInView : Grid
         }
         else if (servers.Count == 0)
         {
-            form.Children.Add(Ui.Secondary("No servers yet. Install Wren TV Server and sign in to it with this account, or ask a friend to share theirs with this email address.", 14, 6));
+            if (State.AccountInvites.Count == 0) form.Children.Add(Ui.Secondary("No servers yet. Install Wren TV Server and sign in to it with this account, or ask a friend to share theirs with this email address.", 14, 6));
         }
         else
         {
@@ -223,6 +224,24 @@ sealed class SignInView : Grid
         form.Children.Add(actions);
         form.Children.Add(Link("Connect to a server by address", () => { mode = Mode.Address; Render(); }));
         return form;
+    }
+
+    // Servers other people want to share with the account. Nothing is added
+    // until an invite is accepted.
+    void AddInvites(StackPanel form, InfoBar err)
+    {
+        if (State.AccountInvites.Count == 0) return;
+        form.Children.Add(Ui.Text("Invites", 15, FontWeights.SemiBold));
+        form.Children.Add(Ui.Secondary("Only accept servers from people you know."));
+        foreach (var i in State.AccountInvites)
+        {
+            var buttons = Ui.Row(8,
+                Ui.Button("Accept", () => Run(form, err, () => State.Answer(i, true)), accent: true),
+                Ui.Button("Decline", () => Run(form, err, () => State.Answer(i, false))));
+            var card = Ui.Column(8, Ui.Text(i.ServerName, 15, FontWeights.SemiBold), Ui.Secondary($"From {i.From}"), buttons);
+            card.Margin = new Thickness(0, 0, 0, 8);
+            form.Children.Add(card);
+        }
     }
 
     // A server by address
@@ -323,6 +342,7 @@ sealed class SignInView : Grid
         var err = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false };
         var form = Ui.Column(14);
         form.Children.Add(Heading("No access yet", issue));
+        AddInvites(form, err);
         form.Children.Add(err);
         form.Children.Add(Wide(Ui.Button("Try Again", () => Run(form, err, State.RetryAccess), accent: true)));
         var row = Ui.Row(8, Ui.Button("Other Servers", State.SwitchServer), Ui.Button("Sign Out", State.SignOut));

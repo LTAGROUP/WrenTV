@@ -22,6 +22,8 @@ public sealed class AppState
     public AccountSession? Account { get; private set; }
     public List<AccountServer>? AccountServers { get; private set; }
     public string? AccountServersError { get; private set; }
+    /// Servers others want to share with this account, until answered.
+    public List<ServerInvite> AccountInvites { get; private set; } = [];
     readonly AccountClient accountClient = new(SupabaseInfo.WrenTV);
 
     /// Sign-in state changed: rebuild the window.
@@ -124,7 +126,7 @@ public sealed class AppState
         AccountEmail = session.Email;
         await LoadAccountServers();
         // One server: go straight to it.
-        if (AccountServers is [var only])
+        if (AccountInvites.Count == 0 && AccountServers is [var only])
         {
             try { await Open(only); } catch { }
         }
@@ -132,7 +134,24 @@ public sealed class AppState
         return true;
     }
 
-    /// Lists the servers the account owns or has been shared, accepting any waiting invites first.
+    /// Accepts or declines an invite, then shows the servers as they are now.
+    public async Task Answer(ServerInvite invite, bool accept)
+    {
+        if (Account is not { } session) return;
+        if (session.ExpiresAt - 60 < DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+        {
+            session = await accountClient.Refresh(session);
+            Account = session;
+            Store.SetSession(accountClient.StoreKey, session);
+        }
+        var found = await accountClient.AnswerInvite(invite.Id, accept, session);
+        await LoadAccountServers();
+        if (accept && !found) throw new WrenTVException("That invite is no longer available.");
+        // Waiting on this server's owner: it may be the one just accepted.
+        if (accept && AccessIssue != null) await RetryAccess();
+    }
+
+    /// Lists the servers the account owns or has been shared, and the invites waiting for an answer.
     public async Task LoadAccountServers()
     {
         if (Account is not { } session) return;
@@ -153,7 +172,7 @@ public sealed class AppState
                 return;
             }
         }
-        await accountClient.AcceptInvites(session);
+        AccountInvites = await accountClient.Invites(session);
         try
         {
             AccountServers = await accountClient.Servers(session);
@@ -270,7 +289,7 @@ public sealed class AppState
         if (ServerUrl is not { } url || Server?.UsesAccounts != true) return;
         var client = accountClient;
         if (Store.Session(client.StoreKey) is not { } session) return;
-        await client.AcceptInvites(session);
+        AccountInvites = await client.Invites(session);
         try { Server = await new WrenTVApi(url).ServerInfo(); } catch { }
         await ServerSignIn(url, Server?.ServerId, session);
         Notify();
@@ -401,6 +420,7 @@ public sealed class AppState
         Store.SetSession(accountClient.StoreKey, null);
         Account = null;
         AccountServers = null;
+        AccountInvites = [];
         AccountEmail = null;
         AccessIssue = null;
     }

@@ -165,6 +165,9 @@ class AppState(context: Context) {
     var accountServers by mutableStateOf<List<AccountServer>?>(null)
         private set
     var accountServersError by mutableStateOf<String?>(null)
+
+    /** Servers others want to share with this account, until answered. */
+    var accountInvites by mutableStateOf<List<ServerInvite>>(emptyList())
         private set
     private val accounts = AccountClient(WrenAccounts)
 
@@ -251,8 +254,8 @@ class AppState(context: Context) {
     }
 
     /**
-     * Lists the servers the account owns or has been shared, accepting any waiting invites first.
-     * With [open], goes straight to the server when there's only one, or only one online.
+     * Lists the servers the account owns or has been shared, and the invites waiting for an answer.
+     * With [open], goes straight to the server when there's only one, or only one online, and no invite to answer.
      */
     suspend fun loadAccountServers(open: Boolean = false) {
         var session = account ?: return
@@ -268,7 +271,7 @@ class AppState(context: Context) {
             account = fresh
             store.setSession(accounts.storeKey, fresh)
         }
-        accounts.acceptInvites(session)
+        accountInvites = accounts.invites(session)
         val servers = try {
             accounts.servers(session).also { accountServersError = null }
         } catch (e: CancellationException) {
@@ -278,7 +281,7 @@ class AppState(context: Context) {
             return
         }
         accountServers = servers
-        if (!open) return
+        if (!open || accountInvites.isNotEmpty()) return
         val pick = servers.singleOrNull() ?: servers.filter { it.online }.singleOrNull() ?: return
         try {
             open(pick)
@@ -287,6 +290,21 @@ class AppState(context: Context) {
         } catch (e: Exception) {
             accountServersError = e.message
         }
+    }
+
+    /** Accepts or declines an invite, then shows the servers as they are now. */
+    suspend fun answer(invite: ServerInvite, accept: Boolean) {
+        var session = account ?: return
+        if (session.expiresAt - 60 < System.currentTimeMillis() / 1000.0) {
+            session = accounts.refresh(session)
+            account = session
+            store.setSession(accounts.storeKey, session)
+        }
+        val found = accounts.answerInvite(invite.id, accept, session)
+        loadAccountServers()
+        if (accept && !found) throw WrenTVException("That invite is no longer available.")
+        // Waiting on this server's owner: it may be the one just accepted.
+        if (accept && accessIssue != null) retryAccess()
     }
 
     /** Connects to one of the account's servers at whichever published address answers (home network first, then remote). */
@@ -430,7 +448,7 @@ class AppState(context: Context) {
         if (server?.usesAccounts != true) return
         val client = accounts
         val session = store.session(client.storeKey) ?: return
-        client.acceptInvites(session)
+        accountInvites = client.invites(session)
         server = runCatching { WrenTVApi(url).serverInfo() }.getOrNull() ?: server
         serverSignIn(url, server?.serverId, session)
     }
@@ -529,6 +547,7 @@ class AppState(context: Context) {
         store.setSession(accounts.storeKey, null)
         account = null
         accountServers = null
+        accountInvites = emptyList()
         listOfNotNull(server?.serverId, store.serverId).filter { it.isNotEmpty() }.forEach { store.setToken(serverTokenKey(it), null) }
         accountEmail = null
         accessIssue = null

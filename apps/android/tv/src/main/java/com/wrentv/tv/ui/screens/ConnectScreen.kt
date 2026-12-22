@@ -191,6 +191,7 @@ private fun ServerPicker(useAddress: () -> Unit) {
         PillButton("Sign Out", { state.signOut() })
     }
     Spacer(Modifier.height(20.dp))
+    Invites()
     Text("Your servers", style = MaterialTheme.typography.headlineSmall, color = Wren.text)
     Spacer(Modifier.height(12.dp))
     val servers = state.accountServers
@@ -233,6 +234,46 @@ private fun ServerPicker(useAddress: () -> Unit) {
         WatchDownloads()
     }
     if (servers.isNullOrEmpty()) LaunchedEffect(servers) { awaitFrame(); runCatching { first.requestFocus() } }
+}
+
+/** Servers other people want to share with the account. Nothing is added until an invite is accepted. */
+@Composable
+private fun Invites() {
+    val state = LocalAppState.current
+    var answering by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun answer(i: com.wrentv.tv.data.ServerInvite, accept: Boolean) {
+        if (answering != null) return
+        answering = i.id
+        error = null
+        state.scope.launch {
+            try {
+                state.answer(i, accept)
+            } catch (e: Exception) {
+                error = e.message
+            } finally {
+                answering = null
+            }
+        }
+    }
+    if (state.accountInvites.isNotEmpty()) {
+        Text("Invites", style = MaterialTheme.typography.headlineSmall, color = Wren.text)
+        Spacer(Modifier.height(6.dp))
+        Text("Only accept servers from people you know.", style = MaterialTheme.typography.bodyLarge, color = Wren.secondary)
+        state.accountInvites.forEach { i ->
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.width(720.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(i.server_name, style = MaterialTheme.typography.titleMedium, color = Wren.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("From ${i.from}", style = MaterialTheme.typography.bodyLarge, color = Wren.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                PillButton(if (answering == i.id) "Working…" else "Accept", { answer(i, true) })
+                PillButton("Decline", { answer(i, false) })
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+    error?.let { Text(it, color = Wren.bad, style = MaterialTheme.typography.bodyLarge); Spacer(Modifier.height(14.dp)) }
 }
 
 /** Opened one of the account's servers: connecting, or why it can't be used yet. */

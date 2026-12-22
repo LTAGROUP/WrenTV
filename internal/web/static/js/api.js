@@ -60,13 +60,11 @@ function acceptSession(d) {
 export const account = {
   async signIn(email, password) {
     acceptSession(await supaFetch('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password }, auth: false }));
-    await account.rpc('accept_invites').catch(() => {});
   },
   async signUp(email, password, displayName) {
     const d = await supaFetch('/auth/v1/signup', { method: 'POST', body: { email, password, data: { display_name: displayName } }, auth: false });
     if (d?.access_token) {
       acceptSession(d);
-      await account.rpc('accept_invites').catch(() => {});
       return true;
     }
     return false; // email confirmation required
@@ -76,6 +74,9 @@ export const account = {
     saveSession(null);
   },
   rpc(fn, args = {}) { return supaFetch('/rest/v1/rpc/' + fn, { method: 'POST', body: args }); },
+  // Servers shared with this email that haven't been accepted or declined yet.
+  invites() { return account.rpc('my_invites').catch(() => []); },
+  answerInvite(id, accept) { return account.rpc('answer_invite', { p_invite_id: id, p_accept: accept }); },
   // Edge functions (link-device approves a TV's account sign-in code).
   fn(name, body = {}) { return supaFetch('/functions/v1/' + name, { method: 'POST', body }); },
   select(table, query) { return supaFetch(`/rest/v1/${table}?${query}`); },

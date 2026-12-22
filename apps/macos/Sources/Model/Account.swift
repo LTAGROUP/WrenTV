@@ -110,7 +110,6 @@ struct AccountClient: Sendable {
     func signIn(email: String, password: String) async throws -> AccountSession {
         let data = try await request("/auth/v1/token?grant_type=password", body: ["email": email, "password": password])
         guard let s = try session(from: data, email: email) else { throw WrenTVError(message: "Sign-in failed") }
-        await acceptInvites(s)
         return s
     }
 
@@ -118,7 +117,6 @@ struct AccountClient: Sendable {
     func signUp(email: String, password: String, name: String) async throws -> AccountSession? {
         let data = try await request("/auth/v1/signup", body: ["email": email, "password": password, "data": ["display_name": name]])
         guard let s = try session(from: data, email: email) else { return nil }
-        await acceptInvites(s)
         return s
     }
 
@@ -214,7 +212,6 @@ struct AccountClient: Sendable {
         guard let hash = p.token_hash else { return nil }
         let verified = try await request("/auth/v1/verify", body: ["type": "magiclink", "token_hash": hash])
         guard let s = try session(from: verified, email: "") else { throw WrenTVError(message: "Sign-in failed") }
-        await acceptInvites(s)
         return s
     }
 
@@ -231,10 +228,30 @@ struct AccountClient: Sendable {
         return ticket
     }
 
-    /// Turns pending share invites for this email into access.
-    func acceptInvites(_ s: AccountSession) async {
-        _ = try? await request("/rest/v1/rpc/accept_invites", body: [:], bearer: s.accessToken)
+    /// Servers other people want to share with this account, waiting for an
+    /// answer. Empty when they can't be loaded: the server list still works.
+    func invites(_ s: AccountSession) async -> [ServerInvite] {
+        guard let data = try? await request("/rest/v1/rpc/my_invites", body: [:], bearer: s.accessToken) else { return [] }
+        return (try? JSONDecoder().decode([ServerInvite].self, from: data)) ?? []
     }
+
+    /// Accepts or declines an invite. Only an accepted one gives access.
+    /// False when it's no longer there.
+    func answerInvite(_ id: String, accept: Bool, _ s: AccountSession) async throws -> Bool {
+        let data = try await request("/rest/v1/rpc/answer_invite", body: ["p_invite_id": id, "p_accept": accept], bearer: s.accessToken)
+        return (try? JSONDecoder().decode(Bool.self, from: data)) ?? false
+    }
+}
+
+/// Someone's offer to share their server with this account.
+struct ServerInvite: Decodable, Identifiable, Hashable, Sendable {
+    var id: String
+    var server_name: String
+    var from_name: String
+    var from_email: String
+
+    /// Who sent it. The email is always there: anyone can pick any name.
+    var from: String { from_name.isEmpty ? from_email : "\(from_name), \(from_email)" }
 }
 
 /// Supplies the bearer token for media-server requests.

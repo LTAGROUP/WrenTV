@@ -70,6 +70,8 @@ final class AppState {
     var account: AccountSession?
     var accountServers: [AccountServer]?
     var accountServersError: String?
+    /// Servers others want to share with this account, until answered.
+    var accountInvites: [ServerInvite] = []
     private let accountClient = AccountClient(.wrenTV)
 
     /// What the full-screen player is showing, if anything.
@@ -137,7 +139,7 @@ final class AppState {
         account = session
         accountEmail = session.email
         await loadAccountServers()
-        if let servers = accountServers, servers.count == 1 {
+        if accountInvites.isEmpty, let servers = accountServers, servers.count == 1 {
             try? await open(servers[0])
         }
     }
@@ -158,7 +160,7 @@ final class AppState {
         accountEmail = session.email
         await loadAccountServers()
         // One server: go straight to it.
-        if let servers = accountServers, servers.count == 1 {
+        if accountInvites.isEmpty, let servers = accountServers, servers.count == 1 {
             try? await open(servers[0])
         }
         return true
@@ -180,7 +182,7 @@ final class AppState {
         account = session
         accountEmail = session.email
         await loadAccountServers()
-        if let servers = accountServers, servers.count == 1 {
+        if accountInvites.isEmpty, let servers = accountServers, servers.count == 1 {
             try? await open(servers[0])
         }
         return true
@@ -217,8 +219,8 @@ final class AppState {
         #endif
     }
 
-    /// Lists the servers the account owns or has been shared, accepting any
-    /// waiting invites first.
+    /// Lists the servers the account owns or has been shared, and the invites
+    /// waiting for an answer.
     func loadAccountServers() async {
         guard var session = account else { return }
         if session.expiresAt - 60 < Date().timeIntervalSince1970 {
@@ -232,13 +234,28 @@ final class AppState {
             account = fresh
             Keychain.setSession(fresh, for: accountClient.keychainKey)
         }
-        await accountClient.acceptInvites(session)
+        accountInvites = await accountClient.invites(session)
         do {
             accountServers = try await accountClient.servers(session)
             accountServersError = nil
         } catch {
             accountServersError = error.localizedDescription
         }
+    }
+
+    /// Accepts or declines an invite, then shows the servers as they are now.
+    func answer(_ invite: ServerInvite, accept: Bool) async throws {
+        guard var session = account else { return }
+        if session.expiresAt - 60 < Date().timeIntervalSince1970 {
+            session = try await accountClient.refresh(session)
+            account = session
+            Keychain.setSession(session, for: accountClient.keychainKey)
+        }
+        let found = try await accountClient.answerInvite(invite.id, accept: accept, session)
+        await loadAccountServers()
+        if accept, !found { throw WrenTVError(message: "That invite is no longer available.") }
+        // Waiting on this server's owner: it may be the one just accepted.
+        if accept, accessIssue != nil { await retryAccess() }
     }
 
     /// Connects to one of the account's servers at whichever published address
@@ -332,7 +349,7 @@ final class AppState {
         guard let url = serverURL, server?.usesAccounts == true else { return }
         let client = accountClient
         guard let session = Keychain.session(for: client.keychainKey) else { return }
-        await client.acceptInvites(session)
+        accountInvites = await client.invites(session)
         server = (try? await WrenTVAPI(baseURL: url).serverInfo()) ?? server
         await serverSignIn(url: url, serverId: server?.serverId, session: session)
     }
@@ -435,6 +452,7 @@ final class AppState {
         Keychain.setSession(nil, for: accountClient.keychainKey)
         account = nil
         accountServers = nil
+        accountInvites = []
         accountEmail = nil
         accessIssue = nil
     }

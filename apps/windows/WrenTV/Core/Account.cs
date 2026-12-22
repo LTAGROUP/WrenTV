@@ -29,6 +29,18 @@ public sealed class AccountServer
     public List<Uri> Candidates => AddressPicker.Candidates(null, LocalUrls ?? [], PublicUrl, RemoteUrl);
 }
 
+/// Someone's offer to share their server with this account.
+public sealed class ServerInvite
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("server_name")] public string ServerName { get; set; } = "";
+    [JsonPropertyName("from_name")] public string FromName { get; set; } = "";
+    [JsonPropertyName("from_email")] public string FromEmail { get; set; } = "";
+
+    /// Who sent it. The email is always there: anyone can pick any name.
+    [JsonIgnore] public string From => FromName.Length == 0 ? FromEmail : $"{FromName}, {FromEmail}";
+}
+
 /// Talks to the Wren TV account service (Supabase Auth over REST).
 public sealed class AccountClient(SupabaseInfo info)
 {
@@ -94,7 +106,6 @@ public sealed class AccountClient(SupabaseInfo info)
     {
         var text = await Request("/auth/v1/token?grant_type=password", new { email, password });
         var s = SessionFrom(text, email) ?? throw new WrenTVException("Sign-in failed");
-        await AcceptInvites(s);
         return s;
     }
 
@@ -103,7 +114,6 @@ public sealed class AccountClient(SupabaseInfo info)
     {
         var text = await Request("/auth/v1/signup", new { email, password, data = new { display_name = name } });
         var s = SessionFrom(text, email);
-        if (s != null) await AcceptInvites(s);
         return s;
     }
 
@@ -132,11 +142,18 @@ public sealed class AccountClient(SupabaseInfo info)
         return ticket;
     }
 
-    /// Turns pending share invites for this email into access.
-    public async Task AcceptInvites(AccountSession s)
+    /// Servers other people want to share with this account. Empty when they
+    /// can't be loaded: the server list still works.
+    public async Task<List<ServerInvite>> Invites(AccountSession s)
     {
-        try { await Request("/rest/v1/rpc/accept_invites", new { }, s.AccessToken); } catch { }
+        try { return JsonSerializer.Deserialize<List<ServerInvite>>(await Request("/rest/v1/rpc/my_invites", new { }, s.AccessToken)) ?? []; }
+        catch { return []; }
     }
+
+    /// Accepts or declines an invite; only an accepted one gives access.
+    /// False when it's no longer there.
+    public async Task<bool> AnswerInvite(string id, bool accept, AccountSession s) =>
+        (await Request("/rest/v1/rpc/answer_invite", new { p_invite_id = id, p_accept = accept }, s.AccessToken)).Trim() == "true";
 
     async Task<string> Rest(string pathAndQuery, AccountSession s)
     {

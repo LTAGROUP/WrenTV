@@ -248,13 +248,18 @@ func (s *Supabase) principal(ctx context.Context, u *db.User) (*Principal, error
 	return p, nil
 }
 
-// accessFor asks Supabase what this user may do on this server (cached 60s,
-// with stale results used if Supabase is unreachable).
+// accessFor asks Supabase what this user may do on this server (cached 60s, or
+// 5s for no access, with stale results used if Supabase is unreachable).
 func (s *Supabase) accessFor(ctx context.Context, userID string) (string, []string, error) {
 	s.mu.Lock()
 	ca, ok := s.access[userID]
 	s.mu.Unlock()
-	if ok && time.Since(ca.fetched) < 60*time.Second {
+	keep := 60 * time.Second
+	if ca.role == "" {
+		// Someone turned away may be accepting their invite right now.
+		keep = 5 * time.Second
+	}
+	if ok && time.Since(ca.fetched) < keep {
 		return ca.role, ca.libs, nil
 	}
 	var rows []struct {

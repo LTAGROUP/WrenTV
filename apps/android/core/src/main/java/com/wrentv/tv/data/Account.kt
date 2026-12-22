@@ -2,6 +2,7 @@ package com.wrentv.tv.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -88,6 +89,13 @@ data class AccountServer(
     }.getOrDefault(false)
 }
 
+/** Someone's offer to share their server with this account. */
+@Serializable
+data class ServerInvite(val id: String, val server_name: String = "", val from_name: String = "", val from_email: String = "") {
+    /** Who sent it. The email is always there: anyone can pick any name. */
+    val from: String get() = if (from_name.isEmpty()) from_email else "$from_name, $from_email"
+}
+
 /** A sign-in code shown on this TV until a signed-in phone or browser approves it. */
 @Serializable
 data class DeviceLink(val code: String, val device_secret: String, val expires_at: String = "")
@@ -141,7 +149,6 @@ class AccountClient(info: SupabaseInfo) {
     suspend fun signIn(email: String, password: String): AccountSession {
         val text = request("/auth/v1/token?grant_type=password", buildJsonObject { put("email", email); put("password", password) })
         val s = session(text, email) ?: throw WrenTVException("Sign-in failed")
-        acceptInvites(s)
         return s
     }
 
@@ -152,7 +159,6 @@ class AccountClient(info: SupabaseInfo) {
             putJsonObject("data") { put("display_name", name) }
         })
         val s = session(text, email) ?: return null
-        acceptInvites(s)
         return s
     }
 
@@ -217,7 +223,6 @@ class AccountClient(info: SupabaseInfo) {
         val hash = p.token_hash ?: return null
         val s = session(request("/auth/v1/verify", buildJsonObject { put("type", "magiclink"); put("token_hash", hash) }), "")
             ?: throw WrenTVException("Sign-in failed")
-        acceptInvites(s)
         return s
     }
 
@@ -242,10 +247,18 @@ class AccountClient(info: SupabaseInfo) {
             ?: throw WrenTVException("Couldn't sign in to the server")
     }
 
-    /** Turns pending share invites for this email into access. */
-    suspend fun acceptInvites(s: AccountSession) {
-        runCatching { request("/rest/v1/rpc/accept_invites", buildJsonObject {}, s.accessToken) }
+    /** Servers other people want to share with this account. Empty when they can't be loaded: the server list still works. */
+    suspend fun invites(s: AccountSession): List<ServerInvite> = try {
+        json.decodeFromString(request("/rest/v1/rpc/my_invites", buildJsonObject {}, s.accessToken))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyList()
     }
+
+    /** Accepts or declines an invite; only an accepted one gives access. False when it's no longer there. */
+    suspend fun answerInvite(id: String, accept: Boolean, s: AccountSession): Boolean =
+        request("/rest/v1/rpc/answer_invite", buildJsonObject { put("p_invite_id", id); put("p_accept", accept) }, s.accessToken).trim() == "true"
 }
 
 /**

@@ -295,7 +295,7 @@ async function viewSharing() {
   const prof = (id) => profiles.find((p) => p.id === id) || {};
 
   const node = el(`<div><div class="page-head"><h1>Sharing</h1>${owner ? '<button class="btn primary" data-invite>Share server</button>' : ''}</div>
-    <p class="muted" style="margin-top:-8px">People sign in with their own Wren TV account. Invite them by email; access starts the next time they sign in.</p>
+    <p class="muted" style="margin-top:-8px">People sign in with their own Wren TV account. Invite them by email; access starts once they accept the invite in Wren TV.</p>
     <div class="panel table-wrap"><h2>People with access</h2><table class="table"><tr><th>Name</th><th>Email</th><th>Libraries</th><th>Limits</th><th></th></tr>
       <tr><td><b>${esc(state.user.displayName || 'You')}</b></td><td>${esc(state.session?.user?.email || '')}</td><td>Owner · all libraries</td><td></td><td></td></tr>
       ${shares.map((s) => `<tr><td>${esc(prof(s.user_id).display_name || '—')}</td><td>${esc(prof(s.user_id).email || '')}</td><td>${access(s.library_ids)}</td>
@@ -318,7 +318,7 @@ async function viewSharing() {
       },
     });
     bindLibraryChecks();
-    if (await p) { toast('Invite saved. They get access when they sign in to Wren TV.'); render(); }
+    if (await p) { toast('Invite saved. They can accept it in Wren TV or at watch.wrentv.com.'); render(); }
   });
   for (const b of $$('[data-signout]', node)) b.onclick = () => signOutUser(serverUsers.find((x) => x.id === b.dataset.signout));
   for (const b of $$('[data-edit]', node)) b.onclick = async () => {

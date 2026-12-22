@@ -339,12 +339,29 @@ async function viewLink() {
   };
 }
 
-function viewNoAccess() {
+// An invite only gives access once it's accepted, so they're offered here.
+async function viewNoAccess() {
   const email = state.session?.user?.email || '';
+  const invites = await account.invites();
   authCard(`<h2 style="margin-bottom:8px">No access</h2>
-    <p class="muted"><b>${esc(email)}</b> doesn't have access to ${esc(state.server.name)}. Ask the owner to share it with this email address.</p>
+    <p class="muted"><b>${esc(email)}</b> doesn't have access to ${esc(state.server.name)}. ${invites.length ? 'If its owner invited you, accept the invite below' : 'Ask the owner to share it with this email address'}.</p>
+    ${invites.map((i) => `<div class="field" data-invite="${esc(i.id)}"><div><b>${esc(i.server_name)}</b><br><span class="muted">From ${i.from_name ? `${esc(i.from_name)}, ` : ''}${esc(i.from_email)}. Only accept servers from people you know.</span></div>
+      <div class="actions"><button class="btn primary" data-accept>Accept</button><button class="btn" data-decline>Decline</button></div></div>`).join('')}
+    <p class="error" hidden></p>
     <div class="actions"><button class="btn" id="retry">Check again</button><button class="btn ghost" id="out">Sign out</button></div>`);
-  $('#retry').onclick = async () => { await account.rpc('accept_invites').catch(() => {}); render(); };
+  $('#retry').onclick = () => render();
+  for (const row of $$('[data-invite]', app)) for (const b of $$('button', row)) b.onclick = async () => {
+    for (const x of $$('button', row)) x.disabled = true;
+    try {
+      await account.answerInvite(row.dataset.invite, 'accept' in b.dataset);
+      render();
+    } catch (ex) {
+      const err = $('.error', app);
+      err.textContent = ex.message;
+      err.hidden = false;
+      for (const x of $$('button', row)) x.disabled = false;
+    }
+  };
   $('#out').onclick = signOut;
 }
 

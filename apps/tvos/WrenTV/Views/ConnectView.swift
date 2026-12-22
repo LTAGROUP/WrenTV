@@ -236,6 +236,7 @@ private struct ServerPicker: View {
                 Text(state.accountEmail ?? "").font(.headline).foregroundStyle(.secondary).lineLimit(1)
                 Button("Sign Out") { state.signOut() }
             }
+            InviteList()
             Text("Your servers").font(.title2.bold())
             if let servers = state.accountServers, !servers.isEmpty {
                 VStack(spacing: 16) {
@@ -318,6 +319,7 @@ private struct AccessIssueView: View {
         VStack(alignment: .leading, spacing: 24) {
             if let email = state.accountEmail { Text(email).foregroundStyle(.secondary) }
             Text(issue).font(.title3).frame(maxWidth: 1100, alignment: .leading)
+            InviteList()
             HStack(spacing: 24) {
                 Button("Check Again") {
                     busy = true
@@ -506,6 +508,48 @@ private struct LocalForm: View {
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+/// Servers other people want to share with the account. Nothing is added
+/// until an invite is accepted.
+private struct InviteList: View {
+    @Environment(AppState.self) private var state
+    @State private var answering: String?
+    @State private var error: String?
+
+    var body: some View {
+        if !state.accountInvites.isEmpty {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("Invites").font(.title2.bold())
+                Text("Only accept servers from people you know.").font(.callout).foregroundStyle(.secondary)
+                ForEach(state.accountInvites) { i in
+                    HStack(spacing: 24) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(i.server_name).font(.headline).lineLimit(1)
+                            Text("From \(i.from)").font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        Spacer()
+                        if answering == i.id { ProgressView() }
+                        Button("Accept") { answer(i, true) }
+                        Button("Decline") { answer(i, false) }
+                    }
+                    .disabled(answering != nil)
+                    .focusSection()
+                }
+            }
+            .frame(maxWidth: 1100)
+        }
+        if let error { Text(error).foregroundStyle(Color.wrenBad) }
+    }
+
+    private func answer(_ i: ServerInvite, _ accept: Bool) {
+        answering = i.id
+        error = nil
+        Task {
+            defer { answering = nil }
+            do { try await state.answer(i, accept: accept) } catch { self.error = error.localizedDescription }
         }
     }
 }
