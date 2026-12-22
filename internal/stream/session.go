@@ -102,6 +102,9 @@ type segment struct {
 	start, end float64
 }
 
+// maxToneMapWidth caps the output of transcodes that tone-map on the CPU.
+const maxToneMapWidth = 1920
+
 type NewSessionOpts struct {
 	UserID, ItemID, FileID string
 	Src                    Source
@@ -117,6 +120,14 @@ func (m *Manager) Create(o NewSessionOpts) (*Session, error) {
 	dir := filepath.Join(m.cfg.ScratchDir, id)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
+	}
+	// HDR tone mapping runs on the CPU (HDRFilter, DoviFilter): about 1.6x
+	// real time at 4K on a 12th-gen Core i5, which falls behind as soon as
+	// anything else wants the CPU, against about 4x at 1080p. The display is
+	// SDR anyway, and 20 Mbps of H.264 looks better at 1080p than at 4K.
+	if v := o.Info.PrimaryVideo(); o.Decision.Method == media.MethodTranscode && v != nil && v.HDR != "" &&
+		m.cfg.HW.Dovi && v.Width > maxToneMapWidth && (o.MaxWidth <= 0 || o.MaxWidth > maxToneMapWidth) {
+		o.MaxWidth = maxToneMapWidth
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
