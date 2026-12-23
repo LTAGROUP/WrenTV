@@ -157,3 +157,48 @@ func TestChooseFileGuessedHDR(t *testing.T) {
 		t.Errorf("Dolby Vision TV: got %s, want the bigger Dolby Vision stream", got)
 	}
 }
+
+func TestPinnedReleaseNarrowsTheChoice(t *testing.T) {
+	file, a, b := &db.MediaFile{ID: "file"}, &db.MediaFile{ID: "a", StreamID: "sa"}, &db.MediaFile{ID: "b", StreamID: "sb"}
+	all, pins := []*db.MediaFile{file, a, b}, map[string]bool{"sb": true}
+	ids := func(fs []*db.MediaFile) (s string) {
+		for _, f := range fs {
+			s += f.ID + " "
+		}
+		return s
+	}
+	for name, c := range map[string][2]string{
+		"pinned wins":         {ids(preferPinned(all, pins, "")), "b "},
+		"the viewer's choice": {ids(preferPinned(all, pins, "a")), "b a "},
+		"asked for the pin":   {ids(preferPinned(all, pins, "b")), "b "},
+		"pin not found":       {ids(preferPinned(all[:2], pins, "")), "file a "},
+		"no pin":              {ids(preferPinned(all, nil, "")), "file a b "},
+		"only the pin":        {ids(onlyPinned(all, pins)), "b "},
+		"only, not found":     {ids(onlyPinned(all[:2], pins)), ""},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("%s: %q, want %q", name, c[0], c[1])
+		}
+	}
+}
+
+// The kind the owner put first plays over a bigger one of the same quality,
+// but not over a better quality.
+func TestChooseFollowsTheOwnersOrder(t *testing.T) {
+	post := &db.MediaFile{ID: "post", StreamID: "p", Height: 1080, Width: 1920, Size: 10, Probe: ""}
+	torrent := &db.MediaFile{ID: "torrent", StreamID: "t", Height: 1080, Width: 1920, Size: 99, Probe: ""}
+	files := []*db.MediaFile{torrent, post}
+	if f := chooseFile(files, playRequest{Caps: warmCaps, backups: map[string]bool{"t": true}}); f != post {
+		t.Error("Usenet first:", f.ID)
+	}
+	if f := chooseFile(files, playRequest{Caps: warmCaps, backups: map[string]bool{"p": true}}); f != torrent {
+		t.Error("debrid first:", f.ID)
+	}
+	if f := chooseFile(files, playRequest{Caps: warmCaps}); f != torrent {
+		t.Error("best of either:", f.ID)
+	}
+	uhd := &db.MediaFile{ID: "uhd", StreamID: "u", Height: 2160, Width: 3840, Size: 50}
+	if f := chooseFile([]*db.MediaFile{post, uhd}, playRequest{Caps: warmCaps, backups: map[string]bool{"u": true}}); f != uhd {
+		t.Error("a better quality:", f.ID)
+	}
+}

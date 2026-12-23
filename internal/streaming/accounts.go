@@ -3,6 +3,7 @@ package streaming
 import (
 	"context"
 	"encoding/json"
+	"github.com/LTAGROUP/wrentv/internal/redact"
 	"net/http"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ func CheckAccount(ctx context.Context, provider, key string) Account {
 		return a
 	}
 	if err != nil {
-		a.OK, a.Error = false, err.Error()
+		a.OK, a.Error = false, redact.Plain(err)
 	}
 	return a
 }

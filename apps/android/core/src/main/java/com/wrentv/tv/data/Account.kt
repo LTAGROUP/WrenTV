@@ -35,6 +35,11 @@ data class AccountSession(val accessToken: String, val refreshToken: String, val
 class Store(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("wrentv", Context.MODE_PRIVATE)
 
+    init {
+        Client.deviceId = prefs.getString("deviceId", null)
+            ?: java.util.UUID.randomUUID().toString().also { prefs.edit().putString("deviceId", it).apply() }
+    }
+
     var serverUrl: String?
         get() = prefs.getString("serverURL", null)
         set(v) = prefs.edit().putString("serverURL", v).apply()

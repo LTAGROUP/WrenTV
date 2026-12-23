@@ -1,6 +1,9 @@
 {
   "name": "Wren TV",
   "short_name": "Wren TV",
+  "id": "/",
+  "start_url": "/watch",
+  "scope": "/watch",
   "icons": [
     {
       "src": "/icon-192.png",

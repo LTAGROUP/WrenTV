@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Layout says where a video's bytes are: it's the listed runs of the NZB's
@@ -152,7 +154,13 @@ func (f *File) segment(ctx context.Context, k segKey) ([]byte, error) {
 		e := f.start(ctx, k)
 		var hedge <-chan time.Time
 		if ctx.Value(bgKey{}) == nil {
-			e.urgent.Store(true)
+			if !e.urgent.Swap(true) {
+				select {
+				case <-e.done:
+				default:
+					f.pool.wake() // it may be waiting behind the kept connection
+				}
+			}
 			t := time.NewTimer(max(f.hedgeAfter()-time.Since(e.started), 250*time.Millisecond))
 			hedge = t.C
 			defer t.Stop()
@@ -207,15 +215,19 @@ func (f *File) hedge(ctx context.Context, k segKey, e *segEntry) {
 	e.hedged, e.running = true, e.running+1
 	f.hedges++
 	f.mu.Unlock()
-	go func() {
+	safe.Go("usenet hedge", func() {
 		ctx, cancel := context.WithTimeout(abortable(finishing(Urgent(ctx)), e.stop), 2*time.Minute)
 		defer cancel()
-		data, err := f.fetch(ctx, k, false)
-		f.mu.Lock()
-		f.hedges--
-		f.mu.Unlock()
-		f.finish(k, e, data, err)
-	}()
+		data, err := []byte(nil), errCrashed
+		// Settled even if the fetch panics: readers wait on it.
+		defer func() {
+			f.mu.Lock()
+			f.hedges--
+			f.mu.Unlock()
+			f.finish(k, e, data, err)
+		}()
+		data, err = f.fetch(ctx, k, false)
+	})
 }
 
 // finish settles an article with one request's result: the first success
@@ -286,12 +298,13 @@ func (f *File) start(ctx context.Context, k segKey) *segEntry {
 	if ctx.Value(bgKey{}) == nil && ctx.Value(urgentKey{}) == nil {
 		ctx = urgentOnce(ctx, &e.urgent)
 	}
-	go func() {
+	safe.Go("usenet article", func() {
 		ctx, cancel := context.WithTimeout(abortable(finishing(ctx), e.stop), 2*time.Minute)
 		defer cancel()
-		data, err := f.fetch(ctx, k, true)
-		f.finish(k, e, data, err)
-	}()
+		data, err := []byte(nil), errCrashed
+		defer func() { f.finish(k, e, data, err) }()
+		data, err = f.fetch(ctx, k, true)
+	})
 	return e
 }
 

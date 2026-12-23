@@ -37,6 +37,11 @@ func openLink(ctx context.Context, link string) (string, int64, error) {
 	defer resp.Body.Close()
 	_, _ = io.CopyN(io.Discard, resp.Body, 1)
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+		switch resp.StatusCode {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			// Busy or out of reach, which passes: not a bad link.
+			return "", 0, outageError{fmt.Errorf("play link: %s", resp.Status)}
+		}
 		return "", 0, fmt.Errorf("%w: %s", errBadLink, resp.Status)
 	}
 	// An addon's error or "downloading" notice comes back as a page, or as

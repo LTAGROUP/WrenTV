@@ -19,6 +19,7 @@ import (
 
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/library"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 	"github.com/LTAGROUP/wrentv/internal/simkl"
 	"github.com/LTAGROUP/wrentv/internal/trakt"
 	"github.com/LTAGROUP/wrentv/internal/webhook"
@@ -72,7 +73,7 @@ func New(d *db.DB, sk *simkl.Client, hooks *webhook.Sender, server func() webhoo
 // ApplyMarksOn marks titles watched elsewhere once they're added: after a
 // scan or a title being added, a few seconds later so bursts run once.
 func (s *Service) ApplyMarksOn(ctx context.Context, events <-chan library.Event) {
-	go func() {
+	safe.Go("apply watched marks", func() {
 		var t *time.Timer
 		apply := make(chan struct{}, 1)
 		for {
@@ -101,14 +102,14 @@ func (s *Service) ApplyMarksOn(ctx context.Context, events <-chan library.Event)
 				}
 			}
 		}
-	}()
+	})
 }
 
 // Start runs the watchdog that pauses and stops plays that went quiet, and
 // the sync that brings in what linked trackers saw watched elsewhere.
 func (s *Service) Start(ctx context.Context) {
-	go s.syncLoop(ctx)
-	go func() {
+	safe.Loop(ctx, "tracker sync", s.syncLoop)
+	safe.Loop(ctx, "play watchdog", func(ctx context.Context) {
 		t := time.NewTicker(10 * time.Second)
 		defer t.Stop()
 		for {
@@ -119,7 +120,7 @@ func (s *Service) Start(ctx context.Context) {
 				s.sweep()
 			}
 		}
-	}()
+	})
 }
 
 type play struct {
@@ -429,11 +430,11 @@ func (s *Service) enqueue(key string, fn func()) {
 	if q == nil {
 		q = make(chan func(), 32)
 		s.queues[key] = q
-		go func() {
+		safe.Go("tracker updates", func() {
 			for {
 				select {
 				case f := <-q:
-					f()
+					_ = safe.Call("tracker update", func() error { f(); return nil })
 				case <-time.After(time.Minute):
 					s.mu.Lock()
 					if len(q) == 0 {
@@ -444,7 +445,7 @@ func (s *Service) enqueue(key string, fn func()) {
 					s.mu.Unlock()
 				}
 			}
-		}()
+		})
 	}
 	select { // under the lock, so the worker can't retire q meanwhile
 	case q <- fn:

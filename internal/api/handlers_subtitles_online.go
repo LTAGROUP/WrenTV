@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/LTAGROUP/wrentv/internal/config"
 	"io"
 	"log/slog"
 	"math"
@@ -14,13 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/onlinesubs"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 	"github.com/LTAGROUP/wrentv/internal/stream"
 )
 
@@ -104,7 +103,7 @@ func (s *Server) subtitleFile(ctx context.Context, r *http.Request, itemID strin
 	}
 	var f *db.MediaFile
 	if sess != nil {
-		f, _ = s.DB.GetFile(ctx, sess.FileID)
+		f, _ = s.DB.GetFile(ctx, currentFile(sess))
 	}
 	if f == nil {
 		if fs, _ := s.DB.FilesForItem(ctx, itemID); len(fs) > 0 {
@@ -121,8 +120,10 @@ func (s *Server) subtitleFile(ctx context.Context, r *http.Request, itemID strin
 	} else {
 		release = filepath.Base(f.Path)
 	}
-	if sess != nil && sess.FileID == f.ID {
-		hash = fileHash(ctx, f.ID, sess.Src)
+	if sess != nil {
+		if src, _, fileID := sess.Current(); fileID == f.ID {
+			hash = fileHash(ctx, f.ID, src)
+		}
 	}
 	return release, hash
 }
@@ -270,7 +271,7 @@ func (s *Server) serveOnlineSubtitle(w http.ResponseWriter, r *http.Request, ses
 		}
 		raw := filepath.Join(s.onlineSubsDir(), key+".vtt")
 		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
-		synced := filepath.Join(s.onlineSubsDir(), "synced", key+"-"+sess.FileID+syncedSuffix)
+		synced := filepath.Join(s.onlineSubsDir(), "synced", key+"-"+currentFile(sess)+syncedSuffix)
 		if _, err := os.Stat(synced); err == nil {
 			w.Header().Set("Cache-Control", "private, max-age=86400")
 			http.ServeFile(w, r, synced)
@@ -321,12 +322,15 @@ func (s *Server) serveOnlineSubtitle(w http.ResponseWriter, r *http.Request, ses
 // with: one in the same language (matched by its words), else any. Forced
 // tracks are too sparse to go by.
 func syncReference(sess *stream.Session, lang string) (typeIdx int, sameLang, ok bool) {
-	if sess.Info == nil {
+	// The player's track numbers are those of the file it started on, which a
+	// swap to another version doesn't change.
+	info := sess.Original()
+	if info == nil {
 		return 0, false, false
 	}
 	lang = db.NormalizeLang(lang)
 	typeIdx = -1
-	for _, st := range sess.Info.Subtitles {
+	for _, st := range info.Subtitles {
 		if !st.TextBased || st.Forced {
 			continue
 		}
@@ -347,7 +351,7 @@ func (s *Server) syncInBackground(sess *stream.Session, raw string, ref int, sam
 	if _, busy := syncing.LoadOrStore(cache, true); busy {
 		return
 	}
-	go func() {
+	safe.Go("subtitle sync", func() {
 		defer syncing.Delete(cache)
 		b, err := os.ReadFile(raw)
 		if err != nil {
@@ -356,7 +360,7 @@ func (s *Server) syncInBackground(sess *stream.Session, raw string, ref int, sam
 		for {
 			text, complete, done, err := sess.SubtitleText(ref)
 			if err != nil {
-				slog.Debug("subtitle sync: reference track not read", "file", sess.FileID, "err", err)
+				slog.Debug("subtitle sync: reference track not read", "file", currentFile(sess), "err", err)
 				return
 			}
 			if complete {
@@ -366,7 +370,7 @@ func (s *Server) syncInBackground(sess *stream.Session, raw string, ref int, sam
 			}
 			<-done
 		}
-	}()
+	})
 }
 
 // keepSynced saves a fetched subtitle moved onto a file's timing, so the
@@ -386,52 +390,11 @@ func (s *Server) keepSynced(path string, sess *stream.Session, cues []onlinesubs
 	if err := os.WriteFile(path+".tmp", []byte(b.String()), 0o644); err == nil {
 		os.Rename(path+".tmp", path)
 	}
-	slog.Info("synced online subtitle", "file", sess.FileID, "subtitle", filepath.Base(path), "aligned", al.OK(), "stretches", al.String())
+	slog.Info("synced online subtitle", "file", currentFile(sess), "subtitle", filepath.Base(path), "aligned", al.OK(), "stretches", al.String())
 }
 
 // RunOnlineSubtitleSweep deletes fetched subtitle files no item lists any
 // more (their titles were removed), at start and then daily.
-// RunMaintenance keeps the caches from growing without end: once a day it
-// drops cached metadata nothing reads any more, the seek thumbnails of
-// files that are gone, and the least recently used artwork over the cap
-// (20 GB, or WRENTV_IMAGE_CACHE_GB; 0 turns the cap off).
-func (s *Server) RunMaintenance(ctx context.Context) {
-	capGB := 20.0
-	if v, err := strconv.ParseFloat(config.Getenv("IMAGE_CACHE_GB"), 64); err == nil && v >= 0 {
-		capGB = v
-	}
-	t := time.NewTicker(24 * time.Hour)
-	defer t.Stop()
-	// The first pass waits for startup's scan and probing to get going.
-	first := time.NewTimer(10 * time.Minute)
-	defer first.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-first.C:
-		case <-t.C:
-		}
-		if n, err := s.DB.PruneCache(ctx, 180*24*3600); err != nil {
-			slog.Warn("maintenance: metadata cache", "err", err)
-		} else if n > 0 {
-			slog.Info("maintenance: dropped old cached metadata", "rows", n)
-		}
-		if s.Thumbs != nil {
-			if keep, err := s.DB.FileIDs(ctx); err == nil {
-				if n := s.Thumbs.Sweep(keep); n > 0 {
-					slog.Info("maintenance: removed thumbnails of files that are gone", "sets", n)
-				}
-			}
-		}
-		if s.Images != nil {
-			if freed := s.Images.Trim(int64(capGB * (1 << 30))); freed > 0 {
-				slog.Info("maintenance: trimmed the artwork cache", "freedMB", freed>>20)
-			}
-		}
-	}
-}
-
 func (s *Server) RunOnlineSubtitleSweep(ctx context.Context) {
 	t := time.NewTicker(24 * time.Hour)
 	defer t.Stop()

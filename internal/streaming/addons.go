@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Addon is a Stremio addon queried for streams: torrents, or play links
@@ -94,7 +96,7 @@ func addonGuard(name string) *guard {
 	return g
 }
 
-var addonClient = &http.Client{Timeout: 20 * time.Second}
+var addonClient = &http.Client{Timeout: 20 * time.Second, Transport: guarded(http.DefaultTransport.(*http.Transport).Clone())}
 
 // Manifest fetches an addon's manifest and checks that it serves streams.
 func Manifest(ctx context.Context, a Addon) (string, error) {
@@ -138,7 +140,7 @@ func Search(ctx context.Context, addons []Addon, imdbID string, season, episode 
 	}
 	kind, id := "movie", imdbID
 	if season > 0 || episode > 0 {
-		kind, id = "series", fmt.Sprintf("%s:%d:%d", imdbID, season, episode)
+		kind, id = "series", seriesID(imdbID, season, episode)
 	}
 	type result struct {
 		rows []Release
@@ -146,13 +148,13 @@ func Search(ctx context.Context, addons []Addon, imdbID string, season, episode 
 	}
 	ch := make(chan result, len(addons))
 	for _, a := range addons {
-		go func(a Addon) {
-			rows, err := searchAddon(ctx, a, kind, id)
-			ch <- result{rows, err}
-		}(a)
+		safe.Go("addon search", func() {
+			res := result{err: errors.New(a.Name + ": the search crashed")}
+			defer func() { ch <- res }()
+			res.rows, res.err = searchAddon(ctx, a, kind, id)
+		})
 	}
-	byHash := map[string]Release{}
-	var order []string // first seen first, so ties keep the addon's order
+	var rows []Release
 	var errs []string
 	for range addons {
 		r := <-ch
@@ -160,18 +162,39 @@ func Search(ctx context.Context, addons []Addon, imdbID string, season, episode 
 			errs = append(errs, r.err.Error())
 			continue
 		}
-		for _, rel := range r.rows {
-			key := rel.InfoHash
-			if rel.Link != "" {
-				key = "link:" + rel.Link
-			}
-			old, ok := byHash[key]
-			if !ok {
-				order = append(order, key)
-			}
-			if !ok || rel.Link != "" || rel.Seeders > old.Seeders || (old.FileIdx < 0 && rel.FileIdx >= 0) {
-				byHash[key] = rel
-			}
+		rows = append(rows, r.rows...)
+	}
+	out := mergeAddon(rows)
+	if len(out) == 0 && len(errs) > 0 {
+		return nil, errors.New("addons failed: " + strings.Join(errs, "; "))
+	}
+	return out, nil
+}
+
+// addonStatus is an addon answering with an error status.
+type addonStatus struct {
+	status int
+	msg    string
+}
+
+func (e *addonStatus) Error() string { return e.msg }
+
+// mergeAddon offers each torrent once however many addons had it, most
+// seeded first.
+func mergeAddon(rows []Release) []Release {
+	byHash := map[string]Release{}
+	var order []string // first seen first, so ties keep the addon's order
+	for _, rel := range rows {
+		key := rel.InfoHash
+		if rel.Link != "" {
+			key = "link:" + rel.Link
+		}
+		old, ok := byHash[key]
+		if !ok {
+			order = append(order, key)
+		}
+		if !ok || rel.Link != "" || rel.Seeders > old.Seeders || (old.FileIdx < 0 && rel.FileIdx >= 0) {
+			byHash[key] = rel
 		}
 	}
 	out := make([]Release, 0, len(order))
@@ -179,10 +202,12 @@ func Search(ctx context.Context, addons []Addon, imdbID string, season, episode 
 		out = append(out, byHash[k])
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Seeders > out[j].Seeders })
-	if len(out) == 0 && len(errs) > 0 {
-		return nil, errors.New("addons failed: " + strings.Join(errs, "; "))
-	}
-	return out, nil
+	return out
+}
+
+// seriesID is how addons name an episode.
+func seriesID(imdb string, season, episode int) string {
+	return fmt.Sprintf("%s:%d:%d", imdb, season, episode)
 }
 
 type addonStream struct {
@@ -255,7 +280,7 @@ func searchAddon(ctx context.Context, a Addon, kind, id string) ([]Release, erro
 		}
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()
-			return nil, fmt.Errorf("%s: %s", a.Name, resp.Status)
+			return nil, &addonStatus{resp.StatusCode, fmt.Sprintf("%s: %s", a.Name, resp.Status)}
 		}
 		err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&payload)
 		resp.Body.Close()

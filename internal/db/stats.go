@@ -93,7 +93,40 @@ func (d *DB) History(ctx context.Context, f HistoryFilter) ([]HistoryRow, int, e
 		}
 		out = append(out, h)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	rows.Close()
+	d.addOutcomes(ctx, out)
+	return out, total, nil
+}
+
+// addOutcomes fills in how each play went, from the attempts it opened.
+func (d *DB) addOutcomes(ctx context.Context, list []HistoryRow) {
+	if len(list) == 0 {
+		return
+	}
+	at := map[string]int{}
+	args := []any{}
+	for i, h := range list {
+		at[h.ID] = i
+		args = append(args, h.ID)
+	}
+	rows, err := d.QueryContext(ctx, `SELECT h.id, a.outcome, a.error, a.first_frame_ms FROM play_history h
+		JOIN play_attempts a ON a.session_id=h.session_id AND a.session_id<>''
+		WHERE h.id IN (`+placeholders(len(args))+`)`, args...)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, outcome, failure string
+		var frame int64
+		if rows.Scan(&id, &outcome, &failure, &frame) == nil {
+			h := &list[at[id]]
+			h.Outcome, h.Failure, h.FirstFrameMs = outcome, failure, frame
+		}
+	}
 }
 
 // ---------- breakdowns ----------
@@ -301,6 +334,13 @@ type Viewer struct {
 	LastPlayed string  `json:"lastPlayed,omitempty"`
 	LastClient string  `json:"lastClient,omitempty"`
 	LastIP     string  `json:"lastIp,omitempty"`
+	// LastActive is the last play or device seen; the 30-day figures are for
+	// the list; Limits sums up the viewer's rules in words.
+	LastActive int64   `json:"lastActive,omitempty"`
+	Plays30d   int     `json:"plays30d"`
+	Hours30d   float64 `json:"hours30d"`
+	Limits     string  `json:"limits,omitempty"`
+	Initial    string  `json:"initial"`
 }
 
 // Viewers lists every user, most recently active first.
@@ -323,6 +363,16 @@ func (d *DB) Viewers(ctx context.Context) ([]Viewer, error) {
 	for i := range out {
 		_ = d.QueryRowContext(ctx, `SELECT CASE WHEN show_title != '' THEN show_title ELSE title END, client, ip FROM play_history
 			WHERE user_id=? ORDER BY last_seen_at DESC LIMIT 1`, out[i].UserID).Scan(&out[i].LastPlayed, &out[i].LastClient, &out[i].LastIP)
+		v := &out[i]
+		_ = d.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(played_seconds),0)/3600.0 FROM play_history WHERE user_id=? AND started_at>=?`,
+			v.UserID, Now()-30*86400).Scan(&v.Plays30d, &v.Hours30d)
+		var seen int64
+		_ = d.QueryRowContext(ctx, `SELECT COALESCE(MAX(last_seen),0) FROM devices WHERE user_id=?`, v.UserID).Scan(&seen)
+		v.LastActive = max(v.LastSeen, seen)
+		for _, r := range strings.TrimSpace(v.Name) {
+			v.Initial = strings.ToUpper(string(r))
+			break
+		}
 	}
 	return out, rows.Err()
 }

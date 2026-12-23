@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // maxLogoBatch caps one request: a shelf's visible cards and a few past them.
@@ -48,6 +49,7 @@ func (s *Server) handleTitleLogos(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer safe.Recover("title logo")
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			logo := ""
@@ -107,6 +109,7 @@ func (s *Server) handleWarmTitleDetails(w http.ResponseWriter, r *http.Request) 
 		}
 		go func() {
 			defer func() { <-detailWarms }()
+			defer safe.Recover("detail warming")
 			ctx, cancel := context.WithTimeout(tmdb.Prefetch(context.Background()), 20*time.Second)
 			defer cancel()
 			if kind == "movie" {

@@ -41,6 +41,10 @@ type Session struct {
 	cancel    context.CancelFunc
 	last      atomic.Int64 // Unix seconds of the last request
 	open      atomic.Int32 // requests in flight
+
+	svc   *Service
+	cands []candidate  // where the channel's TS stream can be had
+	fails atomic.Int32 // HLS playlists missed in a row
 }
 
 type sessions struct {
@@ -53,16 +57,17 @@ type sessions struct {
 
 var streamClient = &http.Client{
 	// No overall timeout: a TS stream stays open for as long as it's watched.
-	Transport: &http.Transport{
+	Transport: guarded(&http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		ResponseHeaderTimeout: 20 * time.Second,
 		IdleConnTimeout:       60 * time.Second,
 		MaxIdleConnsPerHost:   8,
-	},
+	}),
 }
 
-// Play starts a session on a channel for a user. A user's other sessions
-// make room when the provider's limit is reached (the same TV flipping).
+// Play starts a session on a channel for a user. The limit is on connections
+// to providers, so joining a channel someone is watching costs nothing; a
+// user's other sessions make room when it's reached (the same TV flipping).
 // wantHLS asks for a TS channel to be repackaged as HLS (Apple's players).
 func (s *Service) Play(ctx context.Context, userID, channelID string, wantHLS bool) (*Session, error) {
 	c := s.Channel(channelID)
@@ -76,7 +81,7 @@ func (s *Service) Play(ctx context.Context, userID, channelID string, wantHLS bo
 		ss.byID = map[string]*Session{}
 		ss.kinds = map[string]string{}
 	}
-	if limit > 0 && len(ss.byID) >= limit {
+	for limit > 0 && !ss.watchingLocked(channelID) && ss.channelsLocked() >= limit {
 		var oldest *Session
 		for _, x := range ss.byID {
 			if x.UserID == userID && (oldest == nil || x.last.Load() < oldest.last.Load()) {
@@ -92,8 +97,10 @@ func (s *Service) Play(ctx context.Context, userID, channelID string, wantHLS bo
 	kind := ss.kinds[channelID]
 	ss.mu.Unlock()
 
+	listed, link, agent := c, "", ""
 	if c.stremio {
-		link, agent, err := s.resolveStremio(ctx, c)
+		var err error
+		link, agent, err = s.resolveStremio(ctx, c)
 		if err != nil {
 			return nil, err
 		}
@@ -111,7 +118,10 @@ func (s *Service) Play(ctx context.Context, userID, channelID string, wantHLS bo
 	sctx, cancel := context.WithCancel(context.Background())
 	sess := &Session{
 		ID: randomHex(16), UserID: userID, ChannelID: channelID, Kind: kind, Started: time.Now(),
-		upstream: c.URL, userAgent: c.UserAgent, key: []byte(randomHex(16)), ctx: sctx, cancel: cancel,
+		upstream: c.URL, userAgent: c.UserAgent, key: []byte(randomHex(16)), ctx: sctx, cancel: cancel, svc: s,
+	}
+	if kind == "ts" {
+		sess.cands = s.candidates(listed, link, agent)
 	}
 	if kind == "ts" && wantHLS && s.FFmpeg != "" {
 		sess.remux = &remuxer{ffmpeg: s.FFmpeg, dir: filepath.Join(s.dir, "remux", sess.ID)}
@@ -226,6 +236,24 @@ func (s *Service) Playing() int {
 	return len(ss.byID)
 }
 
+func (ss *sessions) watchingLocked(channelID string) bool {
+	for _, x := range ss.byID {
+		if x.ChannelID == channelID {
+			return true
+		}
+	}
+	return false
+}
+
+// channelsLocked counts the channels being watched: what the providers see.
+func (ss *sessions) channelsLocked() int {
+	seen := map[string]bool{}
+	for _, x := range ss.byID {
+		seen[x.ChannelID] = true
+	}
+	return len(seen)
+}
+
 func (ss *sessions) stopLocked(id string) {
 	if x := ss.byID[id]; x != nil {
 		x.cancel()
@@ -293,49 +321,17 @@ func (x *Session) ServeHTTP(w http.ResponseWriter, r *http.Request, file string)
 	}
 }
 
-// serveTS passes a continuous MPEG-TS stream through.
-func (x *Session) serveTS(ctx context.Context, w http.ResponseWriter) {
-	resp, err := get(ctx, x.upstream, x.userAgent)
-	if err != nil {
-		http.Error(w, "the channel didn't answer", http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		http.Error(w, "the provider answered "+resp.Status, http.StatusBadGateway)
-		return
-	}
-	w.Header().Set("Content-Type", "video/mp2t")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
-	buf := make([]byte, 64<<10)
-	for {
-		n, err := resp.Body.Read(buf)
-		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-			x.last.Store(time.Now().Unix())
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
 // servePlaylist fetches an HLS playlist and points everything in it back
 // through this session, so the player only ever talks to the server.
 func (x *Session) servePlaylist(ctx context.Context, w http.ResponseWriter, target string) {
 	resp, err := get(ctx, target, x.userAgent)
 	if err != nil {
+		x.playlistResult(ctx, false)
 		http.Error(w, "the channel didn't answer", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+	x.playlistResult(ctx, resp.StatusCode < 400)
 	if resp.StatusCode >= 400 {
 		http.Error(w, "the provider answered "+resp.Status, http.StatusBadGateway)
 		return
@@ -351,6 +347,23 @@ func (x *Session) servePlaylist(ctx context.Context, w http.ResponseWriter, targ
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(out)
+}
+
+// playlistResult notes the provider's health from an HLS channel's playlists,
+// which the player asks for every few seconds.
+func (x *Session) playlistResult(ctx context.Context, ok bool) {
+	if x.svc == nil || (!ok && ctx.Err() != nil) {
+		return
+	}
+	c := x.svc.Channel(x.ChannelID)
+	switch {
+	case c == nil:
+	case ok:
+		x.fails.Store(0)
+		x.svc.sourceUp(c.Source)
+	case x.fails.Add(1) == int32(len(retryDelays)):
+		x.svc.sourceDown(c.Source)
+	}
 }
 
 func (x *Session) rewrite(body []byte, base *url.URL) []byte {

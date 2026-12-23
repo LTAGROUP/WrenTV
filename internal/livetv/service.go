@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +18,9 @@ import (
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/config"
+	"github.com/LTAGROUP/wrentv/internal/ops"
+	urlredact "github.com/LTAGROUP/wrentv/internal/redact"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 const (
@@ -64,14 +69,22 @@ type Service struct {
 	kick chan bool // true: refetch even if fresh
 
 	sessions sessions
+	feeds    feeds
 	teams    teams
+
+	guideMap map[string]string // the hand matches the guide was read with
+
+	// Ops records providers that stop answering. May be nil.
+	Ops      *ops.Log
+	healthMu sync.Mutex
+	down     map[string]bool
 }
 
 func New(cfg *config.Config, dataDir string) *Service {
 	return &Service{
 		cfg:    cfg,
 		dir:    filepath.Join(dataDir, "cache", "livetv"),
-		client: &http.Client{Timeout: 5 * time.Minute},
+		client: &http.Client{Timeout: 5 * time.Minute, Transport: guarded(http.DefaultTransport.(*http.Transport).Clone())},
 		byID:   map[string]*Channel{},
 		guide:  Guide{},
 		kick:   make(chan bool, 1),
@@ -91,8 +104,8 @@ func (s *Service) Active() bool {
 
 // Start loads what was cached and keeps playlists and guides fresh.
 func (s *Service) Start(ctx context.Context) {
-	go s.run(ctx)
-	go s.sessions.reap(ctx)
+	safe.Loop(ctx, "live TV refresh", s.run)
+	safe.Loop(ctx, "live TV sessions", s.sessions.reap)
 }
 
 // Refresh fetches playlists and guides now (after a settings change, say).
@@ -211,14 +224,12 @@ func (s *Service) refresh(ctx context.Context, force bool) {
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("guide %d: %v", i+1, err))
 		}
-		f, err := os.Open(file)
-		if err != nil {
+		if _, err := os.Stat(file); err != nil {
 			continue
 		}
-		if err := ParseXMLTV(f, all, now.Add(-guideBehind), now.Add(guideAhead), guide, logos); err != nil {
+		if err := parseGuide(file, all, lc.GuideMap, now.Add(-guideBehind), now.Add(guideAhead), guide, logos); err != nil {
 			errs = append(errs, fmt.Sprintf("guide %d: %v", i+1, err))
 		}
-		f.Close()
 		if fetched.After(guideTime) {
 			guideTime = fetched
 		}
@@ -226,6 +237,7 @@ func (s *Service) refresh(ctx context.Context, force bool) {
 	guide.Tidy()
 	s.mu.Lock()
 	s.guide = guide
+	s.guideMap = lc.GuideMap
 	for _, c := range all {
 		if c.Logo == "" {
 			c.Logo = logos[c.ID]
@@ -242,14 +254,15 @@ func (s *Service) refresh(ctx context.Context, force bool) {
 // number leaves out hidden groups and numbers what's left: the playlist's
 // own numbers where it has them, the next free number otherwise.
 func (s *Service) number() {
+	lc := s.cfg.Snapshot().LiveTV
 	hidden := map[string]bool{}
-	for _, g := range s.cfg.Snapshot().LiveTV.HiddenGroups {
+	for _, g := range lc.HiddenGroups {
 		hidden[g] = true
 	}
 	var vis []*Channel
 	taken := map[string]bool{}
 	for _, c := range s.all {
-		if hidden[groupName(c)] {
+		if hidden[groupName(c)] || slices.Contains(lc.HiddenChannels, c.ID) {
 			continue
 		}
 		vis = append(vis, c)
@@ -271,15 +284,21 @@ func (s *Service) number() {
 		c.Number = strconv.Itoa(n)
 	}
 	sort.SliceStable(vis, func(i, j int) bool { return numLess(vis[i].Number, vis[j].Number) })
+	sortTop(vis, lc)
 	s.visible = vis
 	s.status.Visible = len(vis)
 }
 
-// Regroup applies a change to hidden groups without fetching anything.
+// Regroup applies a change to what's hidden or first without fetching
+// anything. A changed guide match also reads the guide again.
 func (s *Service) Regroup() {
 	s.mu.Lock()
 	s.number()
+	remap := !maps.Equal(s.guideMap, s.cfg.Snapshot().LiveTV.GuideMap)
 	s.mu.Unlock()
+	if remap {
+		s.Refresh(false)
+	}
 }
 
 // fetch saves url to file unless the file is younger than maxAge. It returns
@@ -299,7 +318,7 @@ func (s *Service) fetch(ctx context.Context, url, file, userAgent string, maxAge
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return old, errors.New(redact(err.Error()))
+		return old, urlredact.URL(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
@@ -316,7 +335,7 @@ func (s *Service) fetch(ctx context.Context, url, file, userAgent string, maxAge
 	}
 	if err != nil {
 		os.Remove(tmp)
-		return old, errors.New(redact(err.Error()))
+		return old, urlredact.URL(err)
 	}
 	if err := os.Rename(tmp, file); err != nil {
 		return old, err
@@ -439,7 +458,7 @@ func (s *Service) Check(ctx context.Context, src config.LiveTVSource) (channels 
 	req.Header.Set("User-Agent", ua(src.UserAgent))
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return 0, nil, errors.New(redact(err.Error()))
+		return 0, nil, urlredact.URL(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
@@ -482,24 +501,4 @@ func numLess(a, b string) bool {
 		return false
 	}
 	return a < b
-}
-
-// redact keeps logins in Xtream URLs out of errors shown and logged.
-func redact(s string) string {
-	for _, k := range []string{"password=", "username="} {
-		for i := strings.Index(s, k); i >= 0; {
-			j := i + len(k)
-			end := strings.IndexAny(s[j:], "&\" ")
-			if end < 0 {
-				end = len(s) - j
-			}
-			s = s[:j] + "…" + s[j+end:]
-			next := strings.Index(s[j+1:], k)
-			if next < 0 {
-				break
-			}
-			i = j + 1 + next
-		}
-	}
-	return s
 }

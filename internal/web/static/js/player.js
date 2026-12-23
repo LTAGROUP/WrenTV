@@ -40,6 +40,9 @@ export async function openPlayer(itemId, opts = {}) {
   await p.start();
 }
 
+// Nothing answered, or a proxy in front did for a server that isn't there.
+const unreachable = (e) => !e.status || e.status === 502 || e.status === 504 || e.status >= 520;
+
 class Player {
   constructor(itemId, opts) {
     this.itemId = itemId;
@@ -174,6 +177,19 @@ class Player {
       $('[data-mute]', r).innerHTML = v.muted || v.volume === 0 ? ico.mute : ico.vol;
       $('[data-volume]', r).value = v.muted ? 0 : v.volume;
     });
+    let waiting = 0, sought = 0;
+    v.addEventListener('seeking', () => { sought = performance.now(); });
+    v.addEventListener('playing', () => {
+      if (!this.firstFrameMs) this.firstFrameMs = Math.round(performance.now() - this.pressedAt);
+      if (waiting) this.stallMs += performance.now() - waiting;
+      waiting = 0;
+    });
+    v.addEventListener('waiting', () => {
+      // Waiting after a seek is expected; only a picture that stops counts.
+      if (!this.firstFrameMs || v.seeking || performance.now() - sought < 5000 || waiting) return;
+      waiting = performance.now();
+      this.stalls++;
+    });
     v.addEventListener('ended', () => this.ended());
     v.addEventListener('error', () => this.mediaError());
     v.addEventListener('click', () => this.toggle());
@@ -201,21 +217,34 @@ class Player {
 
   async play(startAt) {
     this.setWait('Starting…');
+    // How long the picture took and what stopped it, for the server's owner.
+    this.pressedAt = performance.now();
+    this.firstFrameMs = this.stalls = this.stallMs = 0;
     const { caps, maxWidth } = this.caps();
     let res;
     // A play started again after a failure gets a fresh link, and the
     // version that broke is skipped; only the first ask says so.
     let retry = this.failed ? { retry: true, failedFileId: this.failed } : {};
     this.failed = undefined;
+    let busy = 0, away = 0;
     for (;;) {
       if (this.closed) return;
       try {
         res = await api(`/api/items/${this.itemId}/play`, { method: 'POST', body: { caps, maxWidth, fileId: this.fileId, audioIndex: this.audioIndex, ...retry } });
       } catch (e) {
-        this.setWait(e.message, true);
+        // Only a request that failed: ApiError is an answer, TypeError no answer.
+        if ((e instanceof ApiError || e instanceof TypeError) && unreachable(e) && away++ < 6 && await this.serverBack()) continue;
+        // Busy: a place may free up in a moment.
+        if ([429, 503].includes(e.status) && busy++ < 5) {
+          this.setWait(e.message);
+          await new Promise((ok) => setTimeout(ok, 5000));
+          continue;
+        }
+        if (!this.closed) this.setWait(e.message, true);
         return;
       }
       retry = {};
+      away = 0;
       if (res.status === 'ready') break;
       this.setWait(res.message || 'Preparing stream…');
       await new Promise((ok) => setTimeout(ok, 4000));
@@ -280,11 +309,24 @@ class Player {
       hls.on(window.Hls.Events.ERROR, (_, data) => {
         if (!data.fatal) return;
         if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-        else if (data.response?.code === 410) {
-          this.setWait('Playback failed: ' + (data.details || data.type), true);
-          this.report(true); // stopped: the progress answer says why
-        } else if (!this.recover()) {
-          this.setWait('Playback failed: ' + (data.details || data.type), true);
+        else if (data.response?.code === 410) this.gone(data.details || data.type);
+        // No answer, or a proxy saying so: the version isn't to blame.
+        // The session carries on once the server is back.
+        else {
+          const code = data.response?.code || 0;
+          const carryOn = () => this.waitOut(() => {
+            if (this.hls !== hls) return;
+            if (hls.levels?.length) hls.startLoad(); else hls.loadSource(url);
+            if (v.readyState >= 3) this.setWait(null);
+            else v.addEventListener('canplay', () => this.setWait(null), { once: true });
+          });
+          const blame = () => {
+            if (!this.recover()) this.setWait('Playback failed: ' + (data.details || data.type), true);
+          };
+          if (unreachable({ status: code })) carryOn();
+          // 503 is a server stopping, or one too busy for this segment.
+          else if (code === 503) this.streamState(url).then((state) => { if (this.hls === hls && !this.closed) (state === 'there' ? blame : carryOn)(); });
+          else blame();
         }
       });
       hls.loadSource(url);
@@ -293,7 +335,7 @@ class Player {
       v.src = url;
       if (startAt) v.addEventListener('loadedmetadata', () => (v.currentTime = startAt), { once: true });
     }
-    v.addEventListener('playing', () => this.setWait(null), { once: true });
+    v.addEventListener('playing', () => { this.place = 0; this.setWait(null); }, { once: true });
     v.addEventListener('canplay', () => this.setWait(null), { once: true });
     v.play().catch(() => this.setWait(null));
     this.selectSubs($('[data-subs]', this.root).value);
@@ -529,21 +571,109 @@ class Player {
     load();
   }
 
-  // recover starts a stream that broke partway again from the same spot,
-  // once every two minutes: the server resolves a fresh link, or plays
-  // another version if this one keeps failing.
+  // gone: the server no longer has this session. Its owner stopped it (the
+  // progress answer says why), or it restarted or has another version ready.
+  async gone(why) {
+    const reported = await this.report(true);
+    if (reported === 'stopped') return;
+    if (reported === 'away') return this.waitOut(() => this.reload());
+    if (!this.recover()) this.setWait('Playback failed: ' + why, true);
+  }
+
+  // broke handles an error on a stream the browser plays by itself (the file, or
+  // Safari's own HLS). A server that stopped answering is waited for; anything
+  // else is the stream's fault.
+  async broke(err) {
+    const { sid, res, video: v } = this;
+    if (!sid || this.breaking === sid) return;
+    this.breaking = sid;
+    try {
+      // The video may say 0 while it's being reloaded: keep the place it had.
+      const at = v.currentTime || this.place || 0;
+      this.place = at;
+      const reported = await this.report(true);
+      if (reported === 'stopped') return;
+      const state = reported === 'away' ? 'away' : await this.streamState(res.url);
+      if (this.closed || this.sid !== sid) return;
+      const why = err.message || 'the stream broke';
+      if (state === 'away') await this.waitOut(() => this.attach(res.url, at));
+      // A network error partway through is the stream breaking, not the browser.
+      else if (at > 0 && (state === 'gone' || err.code === MediaError.MEDIA_ERR_NETWORK)) {
+        if (!this.recover()) this.setWait('Playback failed: ' + why, true);
+      } else {
+        this.setWait(`This browser can't play this stream (${err.message || 'error ' + err.code}). Try a lower quality.`, true);
+      }
+    } finally { if (this.breaking === sid) this.breaking = null; }
+  }
+
+  // streamState asks for a session's stream without reading it: 'there', 'gone',
+  // or 'away' when the server doesn't answer or is stopping. The server brings
+  // back a session saved before a restart here, which can take a while.
+  async streamState(url) {
+    try {
+      const res = await fetch(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store', signal: AbortSignal.timeout(70000) });
+      res.body?.cancel().catch(() => {});
+      if (res.status === 404 || res.status === 410) return 'gone';
+      return res.status === 503 ? 'away' : 'there';
+    } catch { return 'away'; }
+  }
+
+  // waitOut waits for the server, then carries on in the same session with
+  // resume(). Only a session the server no longer has is asked for again, and
+  // neither blames the version.
+  async waitOut(resume) {
+    const { sid, res } = this;
+    if (!sid || this.waitingOut === sid) return;
+    this.waitingOut = sid;
+    const stale = () => this.closed || this.sid !== sid;
+    try {
+      const back = await this.serverBack(res.url);
+      if (stale()) return;
+      if (!back) return this.setWait("Can't reach the server.", true);
+      const state = await this.streamState(res.url);
+      if (stale()) return;
+      if (state !== 'gone') return resume();
+      // It may be gone because the server owner stopped it.
+      if (await this.report(true) === 'stopped' || stale()) return;
+      await this.reload();
+    } finally { if (this.waitingOut === sid) this.waitingOut = null; }
+  }
+
+  // recover starts a stream that broke partway again from the same spot:
+  // the server resolves a fresh link, or plays another version. The server
+  // decides how often a title may switch; this only stops a loop.
   recover() {
     const now = Date.now();
-    if (!this.res?.fileId || now - (this.lastRecover || 0) < 120000) return false;
-    this.lastRecover = now;
+    this.recovered = (this.recovered || []).filter((t) => now - t < 600000);
+    if (!this.res?.fileId || this.recovered.length >= 6 || now - (this.recovered.at(-1) || 0) < 5000) return false;
+    this.recovered.push(now);
     this.failed = this.res.fileId;
     if (!this.pinnedFile) this.fileId = undefined;
     this.reload();
     return true;
   }
 
+  // serverBack waits for a server that stopped answering, such as while it
+  // restarts. What's already loaded keeps playing meanwhile. With a stream's
+  // url it also waits until that is answered for.
+  serverBack(url) {
+    return (this.waitingBack ||= (async () => {
+      try {
+        for (const until = Date.now() + 300000; Date.now() < until && !this.closed;) {
+          if (this.video.readyState < 3 || this.video.error) this.setWait('Waiting for the server…');
+          await new Promise((ok) => setTimeout(ok, 2000));
+          const res = await fetch('/api/server', { signal: AbortSignal.timeout(8000) }).catch(() => null);
+          if (res?.ok && (!url || await this.streamState(url) !== 'away')) return !this.closed;
+        }
+        return false;
+      } finally { this.waitingBack = null; }
+    })());
+  }
+
   async reload() {
-    const at = this.video.currentTime || 0;
+    // Until the picture is back the video says 0: keep the place it had.
+    const at = this.video.currentTime || this.place || 0;
+    this.place = at;
     await this.stopSession();
     await this.play(at);
   }
@@ -561,20 +691,23 @@ class Player {
   mediaError() {
     const err = this.video.error;
     if (!err || this.hls) return;
-    // A network error partway through is the stream breaking, not the browser.
-    if (err.code === MediaError.MEDIA_ERR_NETWORK && this.video.currentTime > 0 && this.recover()) return;
-    this.setWait(`This browser can't play this stream (${err.message || 'error ' + err.code}). Try a lower quality.`, true);
-    this.report(true);
+    this.broke(err);
   }
 
   report(force) {
     const v = this.video;
-    if (!this.sid || !v.currentTime) return;
+    if (!this.sid || !v.currentTime) return Promise.resolve('');
     const now = Date.now();
-    if (!force && now - this.lastReport < 10000) return;
+    if (!force && now - this.lastReport < 10000) return Promise.resolve('');
     this.lastReport = now;
-    api(`/api/items/${this.itemId}/progress`, { method: 'POST', body: { position: v.currentTime, duration: this.dur(), state: v.paused ? 'paused' : 'playing' } })
-      .catch((e) => { if (e instanceof ApiError && e.status === 410) this.stoppedByServer(e.message); });
+    return api(`/api/items/${this.itemId}/progress`, { method: 'POST', body: { position: v.currentTime, duration: this.dur(), state: v.paused ? 'paused' : 'playing',
+      sessionId: this.sid, firstFrameMs: this.firstFrameMs || undefined, stalls: this.stalls || undefined, stallMs: Math.round(this.stallMs) || undefined } })
+      // 'stopped' by the server owner, 'away' when nothing answered, else ''.
+      .then(() => '', (e) => {
+        if (!(e instanceof ApiError && e.status === 410)) return unreachable(e) || e.status === 503 ? 'away' : '';
+        this.stoppedByServer(e.message);
+        return 'stopped';
+      });
   }
 
   // stoppedByServer ends playback the server owner stopped, saying why.

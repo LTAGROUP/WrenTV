@@ -12,6 +12,7 @@ import (
 	"github.com/LTAGROUP/wrentv/internal/auth"
 	"github.com/LTAGROUP/wrentv/internal/config"
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +99,7 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.DB.UpdateUserProfile(r.Context(), u.ID, u.DisplayName, u.Email, true)
-	go s.heartbeat()
+	safe.Go("account heartbeat", s.heartbeat)
 	if s.Direct != nil {
 		s.Direct.Refresh()
 	}
@@ -332,6 +333,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		s.forgetUserSessions(r.Context(), u.ID)
 		// Whoever changed their own password stays signed in on this device.
 		if u.ID == principal(r).User.ID {
 			if tok := s.reissue(r, u); tok != "" {
@@ -375,6 +377,7 @@ func (s *Server) handleRevokeMine(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.forgetUserSessions(r.Context(), u.ID)
 	writeJSON(w, 200, map[string]any{"token": s.reissue(r, u)})
 }
 
@@ -389,6 +392,7 @@ func (s *Server) handleRevokeUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.forgetUserSessions(r.Context(), u.ID)
 	out := map[string]any{}
 	if u.ID == principal(r).User.ID {
 		out["token"] = s.reissue(r, u)

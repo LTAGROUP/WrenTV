@@ -199,6 +199,8 @@ type Library struct {
 	CreatedAt  int64  `json:"createdAt"`
 	LastScanAt int64  `json:"lastScanAt"`
 	ItemCount  int    `json:"itemCount"`
+	// Scanning is set by the server while the folders are being read.
+	Scanning bool `json:"scanning,omitempty"`
 }
 
 func (d *DB) ListLibraries(ctx context.Context) ([]*Library, error) {
@@ -328,7 +330,11 @@ func scanItem(r interface{ Scan(...any) error }, extra ...any) (*Item, error) {
 }
 
 func (d *DB) GetItem(ctx context.Context, id string) (*Item, error) {
-	return scanItem(d.QueryRowContext(ctx, `SELECT `+itemCols+` FROM items i WHERE i.id=?`, id))
+	it, err := scanItem(d.QueryRowContext(ctx, `SELECT `+itemCols+` FROM items i WHERE i.id=?`, id))
+	if err == nil && !d.itemAllowed(ctx, it) {
+		return nil, ErrNotFound
+	}
+	return it, err
 }
 
 // UpsertTopLevel finds or creates a movie/show by its match key (normalized title+year).
@@ -444,6 +450,7 @@ type ItemQuery struct {
 	Unwatched      bool // needs UserID; shows count as unwatched while any episode is
 	MinHeight      int  // movies with a file at least this tall (shows: any episode)
 	HDR            bool
+	MatchState     string // "unmatched" lists what metadata couldn't be found for
 	CollectionID   string // manual collection members; Sort "custom" keeps their order
 	WatchlistOf    string // this user's watchlist; Sort "watchlist" is newest added first
 }
@@ -492,6 +499,10 @@ func (d *DB) QueryItems(ctx context.Context, q ItemQuery) ([]*Item, int, error) 
 			args = append(args, id)
 		}
 	}
+	if q.MatchState != "" {
+		where = append(where, `i.match_state=?`)
+		args = append(args, q.MatchState)
+	}
 	if q.MinRating > 0 {
 		where = append(where, `i.rating >= ?`)
 		args = append(args, q.MinRating)
@@ -526,6 +537,9 @@ func (d *DB) QueryItems(ctx context.Context, q ItemQuery) ([]*Item, int, error) 
 		for _, c := range q.ContentRatings {
 			args = append(args, c)
 		}
+	}
+	if cond, a := ratingCond(ctx, "i"); cond != "" {
+		where, args = append(where, cond), append(args, a...)
 	}
 	if q.AddedSince > 0 {
 		where = append(where, `i.added_at >= ?`)
@@ -899,11 +913,12 @@ func (d *DB) ContinueWatching(ctx context.Context, userID string, libraryIDs []s
 	for _, l := range libraryIDs {
 		args = append(args, l)
 	}
-	args = append(args, limit)
+	cond, ratingArgs := andRating(ctx, "i")
+	args = append(append(args, ratingArgs...), limit)
 	rows, err := d.QueryContext(ctx, `SELECT `+itemCols+`, w.position, w.duration, w.watched, w.updated_at FROM watch_state w
 		JOIN items i ON i.id=w.item_id
 		WHERE w.user_id=? AND w.watched=0 AND w.position > ? AND i.kind IN ('movie','episode')
-		AND i.library_id IN (`+placeholders(len(libraryIDs))+`)
+		AND i.library_id IN (`+placeholders(len(libraryIDs))+`)`+cond+`
 		ORDER BY w.updated_at DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -926,12 +941,13 @@ func (d *DB) ContinueWatching(ctx context.Context, userID string, libraryIDs []s
 // can be played: one with a file, or one that has aired for a streamed show
 // (its stream is found when it's played).
 func (d *DB) NextEpisode(ctx context.Context, userID, showID string) (*Item, error) {
+	cond, args := andRating(ctx, "i")
 	return scanItem(d.QueryRowContext(ctx, `SELECT `+itemCols+` FROM items i WHERE i.show_id=? AND i.kind='episode' AND i.season_number > 0
 		AND NOT EXISTS (SELECT 1 FROM watch_state w WHERE w.item_id=i.id AND w.user_id=? AND w.watched=1)
 		AND (EXISTS (SELECT 1 FROM media_files f WHERE f.item_id=i.id)
 			OR (i.air_date <> '' AND i.air_date <= date('now')
-				AND EXISTS (SELECT 1 FROM libraries l WHERE l.id=i.library_id AND l.source='stream')))
-		ORDER BY i.season_number, i.episode_number LIMIT 1`, showID, userID))
+				AND EXISTS (SELECT 1 FROM libraries l WHERE l.id=i.library_id AND l.source='stream')))`+cond+`
+		ORDER BY i.season_number, i.episode_number LIMIT 1`, append([]any{showID, userID}, args...)...))
 }
 
 // Watchlisted lists every user's watchlist, newest added first.
@@ -954,9 +970,10 @@ func (d *DB) Watchlisted(ctx context.Context) (users, items []string, err error)
 // FirstUnwatched is a show's first episode the user hasn't watched,
 // whether or not it has a file yet.
 func (d *DB) FirstUnwatched(ctx context.Context, userID, showID string) (*Item, error) {
+	cond, args := andRating(ctx, "i")
 	return scanItem(d.QueryRowContext(ctx, `SELECT `+itemCols+` FROM items i WHERE i.show_id=? AND i.kind='episode' AND i.season_number > 0
-		AND NOT EXISTS (SELECT 1 FROM watch_state w WHERE w.item_id=i.id AND w.user_id=? AND w.watched=1)
-		ORDER BY i.season_number, i.episode_number LIMIT 1`, showID, userID))
+		AND NOT EXISTS (SELECT 1 FROM watch_state w WHERE w.item_id=i.id AND w.user_id=? AND w.watched=1)`+cond+`
+		ORDER BY i.season_number, i.episode_number LIMIT 1`, append([]any{showID, userID}, args...)...))
 }
 
 // SetWatchlist adds an item to (or removes it from) a user's watchlist.

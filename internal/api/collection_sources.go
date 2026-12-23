@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 	"github.com/LTAGROUP/wrentv/internal/simkl"
 	"github.com/LTAGROUP/wrentv/internal/trakt"
 )
@@ -51,17 +53,12 @@ func mdblistTitles(ctx context.Context, ref string) (name string, out []db.Colle
 	if err != nil {
 		return "", nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mdblistBase+p+"/json", nil)
+	body, status, err := fetchSource(ctx, http.MethodGet, mdblistBase+p+"/json", "", nil)
 	if err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("MDBList: %w", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", nil, fmt.Errorf("MDBList: %s (is the list public?)", resp.Status)
+	if status != http.StatusOK {
+		return "", nil, fmt.Errorf("MDBList answered %d (is the list public?)", status)
 	}
 	var rows []struct {
 		ID        int    `json:"id"`
@@ -69,7 +66,7 @@ func mdblistTitles(ctx context.Context, ref string) (name string, out []db.Colle
 		MediaType string `json:"mediatype"`
 		Year      int    `json:"release_year"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
+	if err := json.Unmarshal(body, &rows); err != nil {
 		return "", nil, fmt.Errorf("MDBList: %w", err)
 	}
 	for _, r := range rows {
@@ -215,12 +212,19 @@ func (s *Server) withPosters(ctx context.Context, ts []db.CollectionTitle) {
 		sem <- struct{}{}
 		go func() {
 			defer func() { <-sem; wg.Done() }()
+			defer safe.Recover("collection posters")
+			var genres []tmdb.Genre
 			if t.MediaType == "movie" {
 				if m, err := s.TMDB.Movie(ctx, t.TMDBID); err == nil {
-					t.PosterPath, t.Title = m.PosterPath, firstNonEmpty(m.Title, t.Title)
+					t.PosterPath, t.Title, genres = m.PosterPath, firstNonEmpty(m.Title, t.Title), m.Genres
 				}
 			} else if sh, err := s.TMDB.Show(ctx, t.TMDBID); err == nil {
-				t.PosterPath, t.Title = sh.PosterPath, firstNonEmpty(sh.Name, t.Title)
+				t.PosterPath, t.Title, genres = sh.PosterPath, firstNonEmpty(sh.Name, t.Title), sh.Genres
+			}
+			if len(t.GenreIDs) == 0 {
+				for _, g := range genres {
+					t.GenreIDs = append(t.GenreIDs, g.ID)
+				}
 			}
 		}()
 	}
@@ -233,6 +237,17 @@ func externalRef(ru db.CollectionRules) error {
 	case "mdblist":
 		_, err := mdblistPath(ru.SourceRef)
 		return err
+	case "letterboxd":
+		_, err := letterboxdPath(ru.SourceRef)
+		return err
+	case "anilist":
+		return anilistRef(ru.SourceRef)
+	case "stremio":
+		if strings.Contains(ru.SourceRef, "…") {
+			return nil // the masked form of one already saved
+		}
+		_, err := addonURL(ru.SourceRef)
+		return err
 	case "simkl":
 		if ru.SourceRef == "" {
 			return errors.New("pick a Simkl chart or watchlist")
@@ -241,6 +256,20 @@ func externalRef(ru db.CollectionRules) error {
 		if ru.SourceRef == "" {
 			return errors.New("pick a Trakt chart or the watchlist")
 		}
+	case "person":
+		if ru.SourceID <= 0 {
+			return errors.New("pick a person")
+		}
+		if ru.SourceRef != "directing" && ru.SourceRef != "acting" {
+			return errors.New(`a person source is "directing" or "acting"`)
+		}
+	case "collection", "list":
+		if ru.SourceID <= 0 {
+			return errors.New("a TMDB ID is required")
+		}
+	case "trending", "popular", "top_rated", "now_playing", "upcoming", "airing":
+	default:
+		return errors.New("unknown source")
 	}
 	return nil
 }

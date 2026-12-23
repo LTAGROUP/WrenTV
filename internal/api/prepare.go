@@ -9,6 +9,7 @@ import (
 
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/media"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // playBudget is how long play works on a streamed title before telling
@@ -53,7 +54,7 @@ func (s *Server) prepare(f *db.MediaFile, caps media.ClientCaps) <-chan struct{}
 	done := make(chan struct{})
 	preps.m[f.ID] = done
 	fc := *f
-	go func() {
+	safe.Go("stream prepare", func() {
 		var once sync.Once
 		finish := func() {
 			once.Do(func() {
@@ -90,6 +91,60 @@ func (s *Server) prepare(f *db.MediaFile, caps media.ClientCaps) <-chan struct{}
 			err := ra.ReadAhead(ctx, readAhead)
 			slog.Debug("prepare read ahead", "file", fc.ID, "err", err, "took", time.Since(t).Round(time.Millisecond))
 		}
-	}()
+	})
 	return done
+}
+
+// The next episode is got ready near the end of the current one, so it
+// starts as soon as the viewer (or autoplay) asks.
+const (
+	nextAt       = 0.85
+	nextLeftSec  = 360
+	nextKeptOnce = 3 * time.Hour
+)
+
+// prepareNext finds, probes and indexes the episode after it, once.
+func (s *Server) prepareNext(ctx context.Context, it *db.Item, u *db.User, caps media.ClientCaps) {
+	st := s.pb()
+	key := u.ID + "|" + it.ID
+	st.mu.Lock()
+	if time.Since(st.nextDone[key]) < nextKeptOnce {
+		st.mu.Unlock()
+		return
+	}
+	for k, at := range st.nextDone {
+		if time.Since(at) > nextKeptOnce {
+			delete(st.nextDone, k)
+		}
+	}
+	st.nextDone[key] = time.Now()
+	st.mu.Unlock()
+	// The request's rating limit still applies; its end doesn't.
+	ctx = context.WithoutCancel(ctx)
+	safe.Go("next episode", func() {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+		next, err := s.DB.EpisodeAfter(ctx, it)
+		if err != nil {
+			return
+		}
+		s.communityMarkers(ctx, next)
+		if s.isStreamLibrary(ctx, next.LibraryID) {
+			if !s.limitsFor(u).CanStream {
+				return
+			}
+			if ready, _ := s.Streaming.Ensure(ctx, next, time.Minute); !ready {
+				return
+			}
+		}
+		files, err := s.playableFiles(ctx, next)
+		files = s.firstChoice(ctx, next.ID, files)
+		if err != nil || len(files) == 0 {
+			return
+		}
+		select {
+		case <-s.prepare(chooseFile(files, playRequest{Caps: caps, backups: s.backups(ctx, next.ID)}), caps):
+		case <-ctx.Done():
+		}
+	})
 }

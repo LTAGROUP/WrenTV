@@ -11,10 +11,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/config"
+	"github.com/LTAGROUP/wrentv/internal/redact"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 type Sender struct {
@@ -52,7 +55,7 @@ func (s *Sender) Send(env Envelope) {
 		if h.URL == "" || (len(h.Events) > 0 && !slices.Contains(h.Events, env.Event)) {
 			continue
 		}
-		go s.deliver(h, env.Event, body)
+		safe.Go("webhook", func() { s.deliver(h, env.Event, body) })
 	}
 }
 
@@ -62,11 +65,21 @@ func (s *Sender) deliver(h config.WebhookConfig, event string, body []byte) {
 		time.Sleep(wait)
 		err := s.post(h, event, body)
 		if err == nil {
-			slog.Info("webhook delivered", "event", event, "url", h.URL)
+			slog.Info("webhook delivered", "event", event, "url", host(h.URL))
 			return
 		}
-		slog.Warn("webhook delivery failed", "event", event, "url", h.URL, "attempt", i+1, "err", err)
+		slog.Warn("webhook delivery failed", "event", event, "url", host(h.URL), "attempt", i+1, "err", redact.URL(err))
 	}
+}
+
+// host is as much of a webhook's address as is safe to log: the rest often
+// holds a key.
+func host(address string) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return "(unreadable address)"
+	}
+	return u.Host
 }
 
 func (s *Sender) post(h config.WebhookConfig, event string, body []byte) error {

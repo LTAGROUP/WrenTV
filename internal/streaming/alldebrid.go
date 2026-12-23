@@ -48,7 +48,9 @@ func allDebridErr(v any) error {
 	switch code {
 	case "LINK_DOWN", "MAGNET_INVALID_ID", "MAGNET_LINKS_REMOVED", "LINK_HOST_NOT_SUPPORTED":
 		return fmt.Errorf("%w: alldebrid %s", ErrStale, code)
-	case "MAGNET_MUST_BE_PREMIUM", "AUTH_BAD_APIKEY", "AUTH_BLOCKED":
+	case "AUTH_BAD_APIKEY", "AUTH_BLOCKED":
+		return fmt.Errorf("%w: alldebrid: %s", errKeyRejected, msg)
+	case "MAGNET_MUST_BE_PREMIUM":
 		return fmt.Errorf("alldebrid: %s", msg)
 	}
 	return fmt.Errorf("alldebrid %s: %s", code, msg)

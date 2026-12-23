@@ -86,13 +86,57 @@ func (ix Indexer) get(ctx context.Context, params url.Values) ([]byte, error) {
 	if err != nil {
 		return nil, ix.redact(err)
 	}
-	if err := apiError(b); err != nil {
-		return nil, fmt.Errorf("%s: %w", ix.Name, err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s: %s", ix.Name, resp.Status)
+	if err := ix.refusal(resp, b, ""); err != nil {
+		return nil, err
 	}
 	return b, nil
+}
+
+// StatusError is an indexer refusing a request.
+type StatusError struct {
+	Status     int // HTTP status
+	Code       int // Newznab error code, 0 when it gave none
+	RetryAfter time.Duration
+	msg        string
+}
+
+func (e *StatusError) Error() string { return e.msg }
+
+// BadKey reports whether the indexer refused the account or its key.
+func (e *StatusError) BadKey() bool {
+	return e.Code >= 100 && e.Code < 200 || e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
+}
+
+// Limited reports whether a request or download limit was reached.
+func (e *StatusError) Limited() bool {
+	return e.Code == 500 || e.Code == 501 || e.Status == http.StatusTooManyRequests
+}
+
+// Broken reports whether the indexer itself is failing, rather than not
+// liking this one request.
+func (e *StatusError) Broken() bool { return e.Status >= 500 || e.Code >= 900 }
+
+func (ix Indexer) refusal(resp *http.Response, b []byte, what string) error {
+	e := &StatusError{Status: resp.StatusCode}
+	if v := resp.Header.Get("Retry-After"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			e.RetryAfter = time.Duration(n) * time.Second
+		} else if at, err := http.ParseTime(v); err == nil {
+			e.RetryAfter = time.Until(at)
+		}
+	}
+	if code, err := apiError(b); err != nil {
+		e.Code, e.msg = code, fmt.Sprintf("%s: %s", ix.Name, err)
+	} else if resp.StatusCode != http.StatusOK {
+		e.msg = fmt.Sprintf("%s: %s%s", ix.Name, what, resp.Status)
+	} else {
+		return nil
+	}
+	// Some indexers repeat the key back in their complaint.
+	if ix.APIKey != "" {
+		e.msg = strings.ReplaceAll(e.msg, ix.APIKey, "…")
+	}
+	return e
 }
 
 // redact keeps the API key out of errors.
@@ -109,10 +153,10 @@ func (ix Indexer) redact(err error) error {
 }
 
 // apiError reads Newznab's <error code="…" description="…"/> reply.
-func apiError(b []byte) error {
+func apiError(b []byte) (int, error) {
 	head := b[:min(len(b), 512)]
 	if !strings.Contains(string(head), "<error") {
-		return nil
+		return 0, nil
 	}
 	var e struct {
 		XMLName     xml.Name `xml:"error"`
@@ -120,9 +164,10 @@ func apiError(b []byte) error {
 		Description string   `xml:"description,attr"`
 	}
 	if xml.Unmarshal(b, &e) != nil || e.XMLName.Local != "error" {
-		return nil
+		return 0, nil
 	}
-	return fmt.Errorf("indexer error %s: %s", e.Code, e.Description)
+	code, _ := strconv.Atoi(e.Code)
+	return code, fmt.Errorf("indexer error %s: %s", e.Code, e.Description)
 }
 
 func (ix Indexer) caps(ctx context.Context) (caps, error) {
@@ -315,11 +360,8 @@ func (ix Indexer) FetchNZB(ctx context.Context, link string) ([]byte, error) {
 	if err != nil {
 		return nil, ix.redact(err)
 	}
-	if err := apiError(b); err != nil {
-		return nil, fmt.Errorf("%s: %w", ix.Name, err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s: NZB download: %s", ix.Name, resp.Status)
+	if err := ix.refusal(resp, b, "NZB download: "); err != nil {
+		return nil, err
 	}
 	return b, nil
 }
@@ -331,14 +373,18 @@ func (ix Indexer) Owns(link string) bool {
 	if err1 != nil || err2 != nil {
 		return false
 	}
-	return baseDomain(a.Hostname()) == baseDomain(b.Hostname())
+	// The key is sent there, so it must be the same site: the host itself,
+	// give or take the usual "api." or "www." in front, or one under it, as
+	// some keep their downloads on.
+	site, host := siteHost(a.Hostname()), siteHost(b.Hostname())
+	return site == host || (strings.Contains(site, ".") && strings.HasSuffix(host, "."+site))
 }
 
-// baseDomain is the last two labels: api.nzbgeek.info → nzbgeek.info.
-func baseDomain(host string) string {
-	parts := strings.Split(strings.ToLower(host), ".")
-	if len(parts) <= 2 {
-		return strings.Join(parts, ".")
+// siteHost is a host without a leading "api." or "www.".
+func siteHost(host string) string {
+	host = strings.ToLower(host)
+	if rest, ok := strings.CutPrefix(host, "api."); ok {
+		return rest
 	}
-	return strings.Join(parts[len(parts)-2:], ".")
+	return strings.TrimPrefix(host, "www.")
 }

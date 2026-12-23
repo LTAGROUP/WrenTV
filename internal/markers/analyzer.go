@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/idle"
 )
 
 // Analyzer is the background job that fingerprints seasons and stores the
@@ -16,6 +17,8 @@ type Analyzer struct {
 	DB      *db.DB
 	FFmpeg  string
 	Enabled func() bool
+	// Gate holds analysis while something is playing.
+	Gate *idle.Gate
 
 	mu      sync.Mutex
 	running bool
@@ -28,7 +31,9 @@ const (
 	minIntro      = 15.0
 	maxIntro      = 180.0
 	minCredits    = 15.0
-	comparePeers  = 3 // compare each episode with up to this many neighbours
+	// gateMost bounds the wait for playback to end, so work is late, not lost.
+	gateMost     = 6 * time.Hour
+	comparePeers = 3 // compare each episode with up to this many neighbours
 )
 
 func New(d *db.DB, ffmpeg string, enabled func() bool) *Analyzer {
@@ -133,14 +138,22 @@ func (a *Analyzer) analyzeSeason(ctx context.Context, season []*db.EpisodeFile) 
 		}
 		f := season[i]
 		p := &prints{}
+		if p.err = a.Gate.Wait(ctx, gateMost); p.err != nil {
+			fp[i] = p
+			return p
+		}
 		headLen := math.Min(introWindow, f.Duration/2)
 		p.head, p.err = Extract(ctx, a.FFmpeg, f.Path, 0, headLen)
 		if p.err == nil {
 			tailLen := math.Min(creditsWindow, f.Duration/3)
 			p.tailStart = f.Duration - tailLen
+			if p.err = a.Gate.Wait(ctx, gateMost); p.err != nil {
+				fp[i] = p
+				return p
+			}
 			p.tail, p.err = Extract(ctx, a.FFmpeg, f.Path, p.tailStart, tailLen)
 		}
-		if p.err != nil {
+		if p.err != nil && ctx.Err() == nil {
 			slog.Warn("fingerprint failed", "file", f.Path, "err", p.err)
 		}
 		fp[i] = p

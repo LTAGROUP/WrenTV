@@ -67,12 +67,12 @@ func (tr *throttledReader) Read(p []byte) (int, error) {
 var upstream = &http.Client{
 	// No overall timeout: playback reads stream for hours. Stalls are cut by
 	// the request contexts (players disconnect) and transport timeouts.
-	Transport: &http.Transport{
+	Transport: guarded(&http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		ResponseHeaderTimeout: 30 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
-	},
+	}),
 }
 
 // debridSource plays a stored stream through the server: every byte comes
@@ -84,12 +84,16 @@ type debridSource struct {
 	token    string
 	size     int64
 	name     string
-	t        throttle
-	release  func()
-	once     sync.Once
+	itemID   string
+	// source is the id usage is counted under.
+	source  string
+	t       throttle
+	release func()
+	once    sync.Once
 
-	mu  sync.Mutex
-	url string
+	mu     sync.Mutex
+	closed bool // no cache is joined after Close
+	url    string
 	// served is the size of the file upstream first sent.
 	served int64
 	// chunks keeps what ffmpeg reads (see chunkCache); made on first use.
@@ -115,11 +119,16 @@ func (s *debridSource) Close() error {
 		delete(s.svc.sources, s.token)
 		s.svc.mu.Unlock()
 		s.mu.Lock()
+		s.closed = true
 		if s.stop != nil {
 			s.stop()
 		}
+		shared := s.chunks != nil
 		s.chunks = nil
 		s.mu.Unlock()
+		if shared {
+			s.svc.chunkPool.leave(s)
+		}
 		if s.release != nil {
 			s.release()
 		}
@@ -132,11 +141,9 @@ func (s *debridSource) Close() error {
 func (s *debridSource) cache() *chunkCache {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.chunks == nil && s.served > 0 && s.stop == nil {
+	if s.chunks == nil && s.served > 0 && s.stop == nil && !s.closed {
 		ctx, cancel := context.WithCancel(context.Background())
-		s.chunks, s.stop = newChunkCache(ctx, s.served, s.t, func(ctx context.Context, rng string) (*http.Response, error) {
-			return s.open(ctx, http.MethodGet, rng)
-		}), cancel
+		s.chunks, s.stop = s.svc.chunksFor(ctx, s), cancel
 	}
 	return s.chunks
 }
@@ -181,6 +188,9 @@ func (s *debridSource) link() string {
 
 // refresh asks the provider for a new link after the old one stopped working.
 func (s *debridSource) refresh(ctx context.Context, old string) (string, error) {
+	if purposeOf(ctx) == PurposeBackground {
+		ctx = withPurpose(ctx, PurposePlay)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.url != old {
@@ -224,7 +234,7 @@ func (s *debridSource) open(ctx context.Context, method, rng string) (*http.Resp
 		}
 		if attempt > 0 || ctx.Err() != nil {
 			if err == nil {
-				err = fmt.Errorf("debrid CDN: %s", resp.Status)
+				err = cdnError{resp.StatusCode, resp.Status}
 			}
 			return nil, err
 		}
@@ -287,7 +297,7 @@ func (s *debridSource) check(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("debrid CDN: %s", resp.Status)
+		return cdnError{resp.StatusCode, resp.Status}
 	}
 	_, err = io.ReadFull(resp.Body, make([]byte, 1))
 	return err
@@ -300,7 +310,7 @@ func (s *debridSource) ReadAt(p []byte, off int64) (int, error) {
 	end := min(off+int64(len(p)), s.size) - 1
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	resp, err := s.open(ctx, http.MethodGet, "bytes="+strconv.FormatInt(off, 10)+"-"+strconv.FormatInt(end, 10))
+	resp, err := s.openResuming(ctx, http.MethodGet, "bytes="+strconv.FormatInt(off, 10)+"-"+strconv.FormatInt(end, 10))
 	if err != nil {
 		return 0, err
 	}
@@ -317,7 +327,7 @@ func (s *debridSource) ReadAt(p []byte, off int64) (int, error) {
 
 // ServeHTTP proxies a (Range) request to the CDN, throttled.
 func (s *debridSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	resp, err := s.open(r.Context(), r.Method, r.Header.Get("Range"))
+	resp, err := s.openResuming(r.Context(), r.Method, r.Header.Get("Range"))
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			slog.Warn("debrid stream failed", "stream", s.streamID, "range", r.Header.Get("Range"), "err", redactURL(err))
@@ -339,7 +349,10 @@ func (s *debridSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = io.Copy(w, &throttledReader{ctx: r.Context(), r: resp.Body, t: s.t})
+	n, _ := io.Copy(w, &throttledReader{ctx: r.Context(), r: resp.Body, t: s.t})
+	if s.source != "" {
+		s.svc.health.count(s.source, PurposePlay, 0, 0, 0, n)
+	}
 }
 
 func contentType(name string) string {

@@ -18,10 +18,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/idle"
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 type Scanner struct {
@@ -42,6 +45,9 @@ type Scanner struct {
 
 	matchKick chan struct{}
 	probeKick chan struct{}
+
+	// idle holds the periodic rescans while someone watches.
+	idle atomic.Pointer[idle.Gate]
 
 	// OnProbed, if set, is called after background probing finishes a run
 	// that probed at least one file.
@@ -75,9 +81,15 @@ func kick(ch chan struct{}) {
 
 // Start launches the background matcher and prober.
 func (s *Scanner) Start(ctx context.Context) {
-	go s.matchLoop(ctx)
-	go s.probeLoop(ctx)
+	safe.Loop(ctx, "metadata matching", s.matchLoop)
+	safe.Loop(ctx, "file probing", s.probeLoop)
 }
+
+// SetIdle makes periodic rescans wait while someone is watching.
+func (s *Scanner) SetIdle(g *idle.Gate) { s.idle.Store(g) }
+
+// A rescan held back this long goes ahead: late is better than never.
+const longestScanWait = 2 * time.Hour
 
 type fileStat struct {
 	path  string
@@ -105,6 +117,9 @@ func (s *Scanner) Periodic(ctx context.Context, every time.Duration) {
 				continue
 			}
 			for _, l := range libs {
+				if s.idle.Load().Wait(ctx, longestScanWait) != nil {
+					return
+				}
 				if r, err := s.ScanLibrary(ctx, l); err == nil && (r.Added > 0 || r.Removed > 0) {
 					slog.Info("periodic scan found changes", "library", l.Name, "added", r.Added, "removed", r.Removed)
 				}
@@ -360,6 +375,7 @@ func walkParallel(ctx context.Context, root string) []fileStat {
 	)
 	visit = func(dir string) {
 		defer wg.Done()
+		defer safe.Recover("folder walk")
 		if ctx.Err() != nil {
 			return
 		}

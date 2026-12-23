@@ -3,8 +3,10 @@ package api
 import (
 	"cmp"
 	"context"
+	"math"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -257,6 +259,17 @@ type nowPlaying struct {
 	Tonemap     bool   `json:"tonemap,omitempty"`
 	StripDV     bool   `json:"stripDolbyVision,omitempty"`
 	ChannelLogo string `json:"channelLogo,omitempty"`
+	// From the play's attempt and its source.
+	AttemptID    string `json:"attemptId,omitempty"`
+	Release      string `json:"release,omitempty"`
+	Stalls       int    `json:"stalls,omitempty"`
+	StallMs      int64  `json:"stallMs,omitempty"`
+	FirstFrameMs int64  `json:"firstFrameMs,omitempty"`
+	// Encoder is "running", "ahead" (resting until the viewer catches up),
+	// "paused" or "done", for a transcode.
+	Encoder     string `json:"encoder,omitempty"`
+	SourceName  string `json:"sourceName,omitempty"`
+	SourceState string `json:"sourceState,omitempty"`
 }
 
 func kbps(bps int64) int { return int(bps / 1000) }
@@ -316,6 +329,14 @@ func streamInfo(src trackInfo, dec media.Decision, d stream.Delivery) trackInfo 
 	return out
 }
 
+func (s *Server) nowPlayingFor(r *http.Request) []nowPlaying {
+	list := s.nowPlaying(r.Context())
+	for i := range list {
+		list[i].SessionID = sessionFor(r, list[i].SessionID)
+	}
+	return list
+}
+
 func (s *Server) nowPlaying(ctx context.Context) []nowPlaying {
 	out := []nowPlaying{}
 	names := map[string]string{}
@@ -355,7 +376,8 @@ func (s *Server) nowPlaying(ctx context.Context) []nowPlaying {
 				}
 			}
 		}
-		if f, err := s.DB.GetFile(ctx, sess.FileID); err == nil {
+		_, curInfo, curFile := sess.Current()
+		if f, err := s.DB.GetFile(ctx, curFile); err == nil {
 			np.Quality = versionLabel(f)
 		}
 		var client string
@@ -373,17 +395,21 @@ func (s *Server) nowPlaying(ctx context.Context) []nowPlaying {
 		} else if time.Since(sess.Started) > 30*time.Second && sess.Idle() > 30*time.Second {
 			np.State = "paused"
 		}
-		if sess.Info != nil && np.Duration == 0 {
-			np.Duration = sess.Info.Duration
+		if curInfo != nil && np.Duration == 0 {
+			np.Duration = curInfo.Duration
 		}
 		np.Delivery = sess.Delivery()
-		np.Source = sourceInfo(sess.Info, dec.AudioIndex)
+		np.Source = sourceInfo(curInfo, dec.AudioIndex)
 		np.Stream = streamInfo(np.Source, dec, np.Delivery)
 		if dec.Method == media.MethodTranscode {
 			np.HW, np.HWDecode, np.Tonemap = np.Delivery.HWKind, np.Delivery.HWDecode, np.Delivery.Tonemap && !dec.VideoCopy
 		}
 		if np.Delivery.Kbps > 0 && np.Stream.Kbps == 0 {
 			np.Stream.Kbps = np.Delivery.Kbps
+		}
+		s.describeAttempt(ctx, &np)
+		if dec.Method == media.MethodTranscode {
+			np.Encoder = encoderState(sess.Delivery(), np.State)
 		}
 		out = append(out, np)
 	}
@@ -409,7 +435,7 @@ func (s *Server) nowPlaying(ctx context.Context) []nowPlaying {
 // handleActivity is the dashboard's live view, polled every few seconds:
 // what's playing, the bandwidth it takes and the machine's load.
 func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
-	np := s.nowPlaying(r.Context())
+	np := s.nowPlayingFor(r)
 	type totals struct {
 		Streams   int `json:"streams"`
 		Direct    int `json:"direct"`
@@ -523,6 +549,12 @@ func (s *Server) handleViewers(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	for i := range vs {
+		if !vs[i].Admin {
+			rules, _ := s.DB.ViewerRules(r.Context(), vs[i].UserID)
+			vs[i].Limits = limitsSummary(rules)
+		}
+	}
 	writeJSON(w, 200, vs)
 }
 
@@ -536,5 +568,254 @@ func (s *Server) handleViewer(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if !v.Admin {
+		rules, _ := s.DB.ViewerRules(r.Context(), v.UserID)
+		v.Limits = limitsSummary(rules)
+	}
 	writeJSON(w, 200, v)
+}
+
+// describeAttempt adds what a playing session's attempt says about it.
+func (s *Server) describeAttempt(ctx context.Context, np *nowPlaying) {
+	l := s.pb().attempts
+	l.mu.Lock()
+	a := l.bySession[np.SessionID]
+	var kind, provider, addon string
+	if a != nil {
+		np.AttemptID, np.Release, np.Stalls, np.StallMs, np.FirstFrameMs = a.ID, a.Release, a.Stalls, a.StallMs, a.FirstFrameMs
+		kind, provider, addon = a.SourceKind, a.SourceProvider, a.SourceAddon
+	}
+	l.mu.Unlock()
+	np.SourceName = cmp.Or(provider, addon, kind)
+	if np.SourceName != "" {
+		np.SourceState = s.DB.SourceState(ctx, np.SourceName)
+	}
+}
+
+// ---------- attempts ----------
+
+type attemptRow struct {
+	*db.PlayAttempt
+	UserName string `json:"userName"`
+}
+
+// handleAttempts pages through every press of play: days, user, item,
+// outcome, method, q, offset and limit.
+func (s *Server) handleAttempts(w http.ResponseWriter, r *http.Request) {
+	s.flushAttempts(r.Context())
+	q := r.URL.Query()
+	f := db.AttemptQuery{UserID: q.Get("user"), ItemID: q.Get("item"), Outcome: q.Get("outcome"), Method: q.Get("method"), Search: q.Get("q"),
+		Offset: max(queryInt(r, "offset", 0), 0), Limit: min(max(queryInt(r, "limit", 50), 1), 500)}
+	if days := queryInt(r, "days", 0); days > 0 {
+		f.Since = time.Now().AddDate(0, 0, -days).Unix()
+	}
+	list, total, err := s.DB.Attempts(r.Context(), f)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	names := s.DB.UserNames(r.Context())
+	rows := []attemptRow{}
+	for _, a := range list {
+		a.SessionID = sessionFor(r, a.SessionID)
+		rows = append(rows, attemptRow{a, names[a.UserID]})
+	}
+	writeJSON(w, 200, map[string]any{"total": total, "rows": rows})
+}
+
+// handleAttempt is one attempt and its timeline.
+func (s *Server) handleAttempt(w http.ResponseWriter, r *http.Request) {
+	s.flushAttempts(r.Context())
+	a, err := s.DB.Attempt(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, 404, "attempt not found")
+		return
+	}
+	events, err := s.DB.AttemptEvents(r.Context(), a)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	a.SessionID = sessionFor(r, a.SessionID)
+	for i := range events {
+		events[i].SessionID = sessionFor(r, events[i].SessionID)
+	}
+	writeJSON(w, 200, map[string]any{"attempt": attemptRow{a, s.DB.UserNames(r.Context())[a.UserID]}, "events": events})
+}
+
+type experienceGroup struct {
+	Name          string `json:"name,omitempty"`
+	Date          string `json:"date,omitempty"`
+	Attempts      int    `json:"attempts"`
+	Failed        int    `json:"failed"`
+	StartMedianMs int64  `json:"startMedianMs"`
+	Stalls        int    `json:"stalls"`
+	starts        []int64
+}
+
+func (g *experienceGroup) add(a *db.PlayAttempt) {
+	g.Attempts++
+	g.Stalls += a.Stalls
+	if failedStart(a) {
+		g.Failed++
+	}
+	if t := startTime(a); t > 0 {
+		g.starts = append(g.starts, t)
+	}
+}
+
+// failedStart is an attempt that broke before any picture.
+func failedStart(a *db.PlayAttempt) bool { return a.Outcome == outFailed && a.FirstFrameMs == 0 }
+
+// startTime is how long an attempt took to show a picture: as the player
+// says, else until the server was ready.
+func startTime(a *db.PlayAttempt) int64 {
+	if a.FirstFrameMs > 0 {
+		return a.FirstFrameMs
+	}
+	if a.Outcome == outGaveUp || a.Outcome == outFailed {
+		return 0
+	}
+	return a.ReadyMs
+}
+
+// percentile of sorted values, nearest rank.
+func percentile(v []int64, p int) int64 {
+	if len(v) == 0 {
+		return 0
+	}
+	return v[max((len(v)*p+99)/100-1, 0)]
+}
+
+// experience sums up how playing has gone for viewers.
+func (s *Server) experience(ctx context.Context, days int) (map[string]any, error) {
+	since := time.Now().AddDate(0, 0, -days).Unix()
+	list, err := s.DB.AttemptsSince(ctx, since)
+	if err != nil {
+		return nil, err
+	}
+	devices := map[string]string{}
+	if ds, err := s.DB.Devices(ctx, ""); err == nil {
+		for _, d := range ds {
+			devices[d.ID] = d.Name
+		}
+	}
+	var all experienceGroup
+	byDevice, bySource, byDay := map[string]*experienceGroup{}, map[string]*experienceGroup{}, map[string]*experienceGroup{}
+	group := func(m map[string]*experienceGroup, key string) *experienceGroup {
+		if m[key] == nil {
+			m[key] = &experienceGroup{Name: key}
+		}
+		return m[key]
+	}
+	gaveUp, direct, methods := 0, 0, 0
+	for _, a := range list {
+		// A refusal says nothing about how well playing works.
+		if a.ErrorClass == errDenied || a.Outcome == outStarting {
+			continue
+		}
+		all.add(a)
+		if a.Outcome == outGaveUp {
+			gaveUp++
+		}
+		if a.Method != "" {
+			methods++
+			if a.Method == "direct" {
+				direct++
+			}
+		}
+		group(byDevice, cmp.Or(devices[a.Device], a.Client, "Unknown")).add(a)
+		if a.FileID != "" {
+			group(bySource, cmp.Or(a.SourceProvider, a.SourceAddon, a.SourceKind, "files")).add(a)
+		}
+		group(byDay, time.Unix(a.StartedAt, 0).Format(time.DateOnly)).add(a)
+	}
+	finish := func(m map[string]*experienceGroup) []*experienceGroup {
+		out := []*experienceGroup{}
+		for _, g := range m {
+			slices.Sort(g.starts)
+			g.StartMedianMs = percentile(g.starts, 50)
+			out = append(out, g)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Attempts != out[j].Attempts {
+				return out[i].Attempts > out[j].Attempts
+			}
+			return out[i].Name < out[j].Name
+		})
+		return out
+	}
+	dayRows := finish(byDay)
+	for _, g := range dayRows {
+		g.Date, g.Name = g.Name, ""
+	}
+	sort.Slice(dayRows, func(i, j int) bool { return dayRows[i].Date < dayRows[j].Date })
+	slices.Sort(all.starts)
+	pct := func(n, of int) float64 {
+		if of == 0 {
+			return 0
+		}
+		return math.Round(float64(n)*1000/float64(of)) / 10
+	}
+	perHour := 0.0
+	if h := s.DB.WatchedHours(ctx, since); h > 0 {
+		perHour = math.Round(float64(all.Stalls)/h*100) / 100
+	}
+	return map[string]any{"days": days, "attempts": all.Attempts, "failed": all.Failed, "gaveUp": gaveUp,
+		"startMedianMs": percentile(all.starts, 50), "startP90Ms": percentile(all.starts, 90), "stalls": all.Stalls,
+		"stallsPerHour": perHour, "failedStartsPct": pct(all.Failed, all.Attempts), "directPct": pct(direct, methods),
+		"byDevice": finish(byDevice), "bySource": finish(bySource), "byDay": dayRows}, nil
+}
+
+func (s *Server) handleExperience(w http.ResponseWriter, r *http.Request) {
+	s.flushAttempts(r.Context())
+	out, err := s.experience(r.Context(), min(max(queryInt(r, "days", 30), 1), 90))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// handleViewerUsage is one viewer's watching day by day, their devices and
+// their latest attempts.
+func (s *Server) handleViewerUsage(w http.ResponseWriter, r *http.Request) {
+	s.flushAttempts(r.Context())
+	ctx, id := r.Context(), chi.URLParam(r, "id")
+	if _, err := s.DB.UserByID(ctx, id); err != nil {
+		writeErr(w, 404, "viewer not found")
+		return
+	}
+	days := min(max(queryInt(r, "days", 30), 1), 90)
+	byDay, err := s.DB.ViewerDays(ctx, id, days)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	devices, err := s.DB.Devices(ctx, id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	attempts, _, err := s.DB.Attempts(ctx, db.AttemptQuery{UserID: id, Limit: 20})
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"days": days, "byDay": byDay, "devices": devices, "attempts": attempts})
+}
+
+// encoderState is what a transcode's encoder is doing.
+func encoderState(d stream.Delivery, state string) string {
+	switch {
+	case d.EncodeDone:
+		return "done"
+	case d.Throttled:
+		return "ahead"
+	case d.Encoding:
+		return "running"
+	case state == "paused":
+		return "paused"
+	}
+	return ""
 }

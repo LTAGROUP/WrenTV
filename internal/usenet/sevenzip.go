@@ -18,6 +18,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/ulikunitz/xz/lzma"
+
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // 7z archives stream only when their files are stored: the Copy method,
@@ -792,6 +794,10 @@ func sevenZipSet(ctx context.Context, pool *Pool, nzb *NZB, vols map[int]int) ([
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
+			defer safe.Recover("usenet 7z")
+			mu.Lock()
+			heads[i] = head{err: errCrashed}
+			mu.Unlock()
 			h := readHead(ctx, pool, nzb.Files[i])
 			mu.Lock()
 			heads[i] = h

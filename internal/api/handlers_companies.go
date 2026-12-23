@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // studioRow is one shelf on a studio's page: its first page of titles and
@@ -68,6 +69,7 @@ func (s *Server) handleCompany(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer safe.Recover("studio row")
 			ts, pages, err := s.TMDB.DiscoverWith(ctx, sh.mediaType, tmdb.DiscoverQuery{Sort: sh.sort, Companies: []int{id}, Page: 1})
 			if err != nil {
 				return

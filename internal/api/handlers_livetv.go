@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -19,6 +20,8 @@ import (
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/livetv"
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
+	"github.com/LTAGROUP/wrentv/internal/redact"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // ---------- viewers ----------
@@ -99,6 +102,7 @@ func (s *Server) liveArt(ctx context.Context, shelves []livetv.Shelf) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer safe.Recover("live TV art")
 			select {
 			case gate <- struct{}{}:
 			case <-ctx.Done():
@@ -194,6 +198,11 @@ func (s *Server) handleLivePlay(w http.ResponseWriter, r *http.Request) {
 		Preview bool `json:"preview"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
+	p := principal(r)
+	if why := s.allowedNow(s.rulesFor(r.Context(), p), s.clientIP(r)); why != "" {
+		writeErr(w, http.StatusForbidden, why)
+		return
+	}
 	// A player that retunes after an admin stopped it mustn't just start again.
 	if msg, stopped := s.act().refused(principal(r).User.ID, "live:"+chi.URLParam(r, "id")); stopped {
 		writeErr(w, http.StatusForbidden, msg)
@@ -226,12 +235,17 @@ type liveTVView struct {
 	MaxStreams   int                   `json:"maxStreams"`
 	Status       livetv.Status         `json:"status"`
 	Playing      int                   `json:"playing"`
+
+	HiddenChannels []string          `json:"hiddenChannels"`
+	TopChannels    []string          `json:"topChannels"`
+	GuideMap       map[string]string `json:"guideMap"`
 }
 
 func (s *Server) liveTVView() liveTVView {
 	c := s.Cfg.Snapshot().LiveTV
 	v := liveTVView{Enabled: c.Enabled, Active: s.LiveTV.Active(), Sources: []config.LiveTVSource{}, HiddenGroups: nonNil(c.HiddenGroups),
-		MaxStreams: c.MaxStreams, Status: s.LiveTV.Status(), Playing: s.LiveTV.Playing()}
+		MaxStreams: c.MaxStreams, Status: s.LiveTV.Status(), Playing: s.LiveTV.Playing(),
+		HiddenChannels: nonNil(c.HiddenChannels), TopChannels: nonNil(c.TopChannels), GuideMap: nonNilMap(c.GuideMap)}
 	for _, src := range c.Sources {
 		if src.Password != "" {
 			src.Password = maskedPassword
@@ -246,10 +260,14 @@ type liveTVPatch struct {
 	Sources      *[]config.LiveTVSource `json:"sources"`
 	HiddenGroups *[]string              `json:"hiddenGroups"`
 	MaxStreams   *int                   `json:"maxStreams"`
+
+	HiddenChannels *[]string          `json:"hiddenChannels"`
+	TopChannels    *[]string          `json:"topChannels"`
+	GuideMap       *map[string]string `json:"guideMap"`
 }
 
 // applyLiveTV validates and applies a live TV patch. It reports whether the
-// playlists need fetching again, and whether only the groups changed.
+// playlists need fetching again, and whether only the arrangement changed.
 func applyLiveTV(c *config.LiveTVConfig, p *liveTVPatch) (refetch, regroup bool, err error) {
 	if p.Enabled != nil && *p.Enabled != c.Enabled {
 		c.Enabled = *p.Enabled
@@ -263,6 +281,19 @@ func applyLiveTV(c *config.LiveTVConfig, p *liveTVPatch) (refetch, regroup bool,
 	}
 	if p.HiddenGroups != nil && !slices.Equal(*p.HiddenGroups, c.HiddenGroups) {
 		c.HiddenGroups = *p.HiddenGroups
+		regroup = true
+	}
+	if p.HiddenChannels != nil && !slices.Equal(*p.HiddenChannels, c.HiddenChannels) {
+		c.HiddenChannels = *p.HiddenChannels
+		regroup = true
+	}
+	if p.TopChannels != nil && !slices.Equal(*p.TopChannels, c.TopChannels) {
+		c.TopChannels = *p.TopChannels
+		regroup = true
+	}
+	if p.GuideMap != nil && !maps.Equal(*p.GuideMap, c.GuideMap) {
+		c.GuideMap = *p.GuideMap
+		maps.DeleteFunc(c.GuideMap, func(_, guide string) bool { return guide == "" })
 		regroup = true
 	}
 	if p.Sources != nil {
@@ -286,6 +317,19 @@ func applyLiveTV(c *config.LiveTVConfig, p *liveTVPatch) (refetch, regroup bool,
 	return refetch, regroup, nil
 }
 
+// sameHost reports whether two addresses, as typed for a source, are at the
+// very same host and port.
+func sameHost(a, b string) bool {
+	host := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw // as it's read when used
+		}
+		return hostOf(raw)
+	}
+	return strings.EqualFold(host(a), host(b))
+}
+
 func cleanSource(src, old config.LiveTVSource) (config.LiveTVSource, error) {
 	src.Name = strings.TrimSpace(src.Name)
 	src.URL = strings.TrimSpace(src.URL)
@@ -296,6 +340,10 @@ func cleanSource(src, old config.LiveTVSource) (config.LiveTVSource, error) {
 		src.ID = db.NewID()[:8]
 	}
 	if src.Password == maskedPassword {
+		// A saved password must not be sent somewhere else.
+		if src.Kind == "xtream" && old.Password != "" && !sameHost(old.URL, src.URL) {
+			return src, errors.New("enter the password again for the new address")
+		}
 		src.Password = old.Password
 	}
 	switch src.Kind {
@@ -327,6 +375,16 @@ func (s *Server) handleLiveTVAdmin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"liveTv": s.liveTVView(), "groups": s.LiveTV.Groups()})
 }
 
+// handleLiveTVChannels lists every channel, hidden ones too, for arranging.
+func (s *Server) handleLiveTVChannels(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"channels": s.LiveTV.Arrange()})
+}
+
+// handleLiveTVGuideChannels searches the guide entries a channel can be matched to.
+func (s *Server) handleLiveTVGuideChannels(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"channels": s.LiveTV.GuideChannels(r.URL.Query().Get("q"), 50)})
+}
+
 func (s *Server) handleLiveTVRefresh(w http.ResponseWriter, r *http.Request) {
 	s.LiveTV.Refresh(true)
 	w.WriteHeader(http.StatusAccepted)
@@ -351,7 +409,7 @@ func (s *Server) handleLiveTVCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	n, guides, err := s.LiveTV.Check(r.Context(), src)
 	if err != nil {
-		writeErr(w, 422, err.Error())
+		writeErr(w, 422, scrub(redact.Plain(err)))
 		return
 	}
 	writeJSON(w, 200, map[string]any{"channels": n, "guide": len(guides) > 0})

@@ -66,7 +66,20 @@ public sealed class PlayerModel
     public event Action? CloseRequested;
 
     string? sessionId;
-    DateTime? lastAutoRetry;
+    readonly RecoveryLimit recovery = new();
+    /// A broken stream is being started again; further errors are the same break.
+    bool recovering;
+    /// Looking into a failure, or waiting for the server to come back.
+    CancellationTokenSource? recoveryWait;
+    PlaybackTiming timing = new(Environment.TickCount64);
+    /// Where this stream was started, the spot to keep if it never showed a picture.
+    double resumeAt;
+
+    static long Now => Environment.TickCount64;
+    double Spot => timing.FirstFrameMs == null ? resumeAt : Position;
+    PlaybackHealth Health(string? error = null) => new(sessionId, timing.FirstFrameMs,
+        timing.Stalls > 0 ? timing.Stalls : null, timing.Stalls > 0 ? timing.StallMs : null,
+        error is { Length: > 200 } ? error[..200] : error);
     CancellationTokenSource? load, progress, versionsWatch;
     readonly HashSet<SkipKind> dismissed = [];
     bool stopped;
@@ -87,8 +100,21 @@ public sealed class PlayerModel
             UpdateSkip();
             Ticked?.Invoke();
         };
-        mpv.OnPause = p => { Paused = p; Changed?.Invoke(); };
-        mpv.OnBuffering = b => { Buffering = b; Changed?.Invoke(); };
+        mpv.OnPause = p =>
+        {
+            Paused = p;
+            if (p) timing.EndStall(Now);
+            Changed?.Invoke();
+        };
+        mpv.OnBuffering = b =>
+        {
+            Buffering = b;
+            if (!b) timing.EndStall(Now);
+            else if (!Paused) timing.Waiting(Now);
+            Changed?.Invoke();
+        };
+        mpv.OnStarted = () => timing.Playing(Now);
+        mpv.OnSeek = () => timing.Sought(Now);
         mpv.OnTracks = t => { Tracks = t; Changed?.Invoke(); };
         mpv.OnEnd = () =>
         {
@@ -116,21 +142,47 @@ public sealed class PlayerModel
     async Task Run(double? startAt, CancellationToken ct)
     {
         Set(PhaseKind.Loading);
+        timing = new PlaybackTiming(Now);
+        resumeAt = startAt ?? 0;
         PlayResponse resp;
+        // Only the first answered ask says it's a retry.
+        var restarting = freshLink;
+        var failed = failedFile;
+        bool? retry = freshLink ? true : null;
+        freshLink = false;
+        failedFile = null;
+        int busy = 0, away = 0;
         while (true)
         {
             if (ct.IsCancellationRequested || stopped) return;
             try
             {
-                var req = new PlayRequest { FileId = FileId, AudioIndex = AudioIndex, FailedFileId = failedFile };
-                if (freshLink) req.Retry = true;
-                freshLink = false;
-                failedFile = null;
+                var req = new PlayRequest { FileId = FileId, AudioIndex = AudioIndex, FailedFileId = failed, Retry = retry };
                 resp = await api.Play(ItemId, req);
+                retry = null;
+                failed = null;
             }
             catch (Exception e)
             {
-                if (!ct.IsCancellationRequested) Set(PhaseKind.Error, e.Message);
+                if (ct.IsCancellationRequested) return;
+                var w = e as WrenTVException;
+                // The server is full: say so and ask a few more times.
+                if (w?.Status is 429 or 503 && busy < 5)
+                {
+                    busy++;
+                    Set(PhaseKind.Pending, e.Message);
+                    try { await Task.Delay(4000, ct); } catch { return; }
+                    continue;
+                }
+                // Starting a broken stream again while the server restarts.
+                if (restarting && away < 6 && w != null && (w.Unreachable || WrenTVApi.AwayStatus(w.Status)))
+                {
+                    away++;
+                    Set(PhaseKind.Pending, "Reconnecting to the server…");
+                    try { await Task.Delay(5000, ct); } catch { return; }
+                    continue;
+                }
+                Set(PhaseKind.Error, e.Message);
                 return;
             }
             // A streamed title is still being found: keep the viewer here and retry.
@@ -176,7 +228,7 @@ public sealed class PlayerModel
         mpv.Set("start", "none");
         mpv.Set("pause", "no");
         mpv.Load(api.Absolute(path), start);
-        Position = start;
+        Position = resumeAt = start;
         Set(PhaseKind.Playing);
         StartProgressLoop();
         if (nextEpisode == null) nextEpisode = await FindNextEpisode();
@@ -211,12 +263,14 @@ public sealed class PlayerModel
         if (stopped) return;
         stopped = true;
         load?.Cancel();
+        DropRecovery();
         versionsWatch?.Cancel();
         progress?.Cancel();
         var (pos, dur, sid, item) = (Position, Duration, sessionId, ItemId);
+        var health = Health();
         _ = Task.Run(async () =>
         {
-            if (pos > 5) await api.ReportProgress(item, pos, dur);
+            if (pos > 5) await api.ReportProgress(item, pos, dur, health: health);
             if (sid != null) await api.StopSession(sid);
         });
         mpv.Command("stop");
@@ -230,6 +284,7 @@ public sealed class PlayerModel
     public void SeekTo(double t)
     {
         Position = t;
+        timing.Sought(Now);
         mpv.Seek(t);
         UpdateSkip();
         Ticked?.Invoke();
@@ -282,31 +337,123 @@ public sealed class PlayerModel
     /// Starts over after a failure. The failed stream is closed on the server first.
     public void Retry()
     {
+        DropRecovery();
         freshLink = true;
+        var at = Spot;
         var old = sessionId;
         sessionId = null;
+        progress?.Cancel();
+        mpv.Command("stop");
         if (old != null) _ = api.StopSession(old);
-        Start(Position > 0 ? Position : null);
+        Start(at > 0 ? at : null);
     }
 
-    /// A stream that fails partway is tried again from the same spot once.
+    /// A stream that fails partway is started again from the same spot, a few
+    /// times at most: the server resolves a fresh link or plays another version.
+    /// A server that stopped answering is waited for instead, since the file
+    /// did nothing wrong.
     void Failed(string message)
     {
-        if (Phase != PhaseKind.Playing) return;
-        // Reported with the next play, whether it's the automatic retry or Try Again.
-        failedFile = FileId;
-        if (lastAutoRetry is not { } at || DateTime.UtcNow - at > TimeSpan.FromMinutes(2))
+        if (Phase != PhaseKind.Playing || recovering) return;
+        var (id, sid, pos, dur) = (ItemId, sessionId, Spot, Duration);
+        recovering = true;
+        var cts = recoveryWait = new CancellationTokenSource();
+        var health = Health();
+        // The server owner may have stopped it: say so rather than starting again.
+        App.OnUi(async () =>
         {
-            lastAutoRetry = DateTime.UtcNow;
+            var outcome = await api.Report(id, pos, dur, true, health);
+            if (cts.IsCancellationRequested || stopped || id != ItemId || sid != sessionId) return;
+            if (outcome.Stopped is { } why)
+            {
+                recovering = false;
+                StoppedByServer(why);
+                return;
+            }
+            // A server that is stopping still answers, but not for streams.
+            var away = outcome.Away || (response?.Url is { } url && await api.StreamStateOf(url, cts.Token) == StreamState.Away);
+            if (cts.IsCancellationRequested) return;
+            recovering = false;
+            if (stopped || id != ItemId || sid != sessionId || Phase != PhaseKind.Playing) return;
+            if (away)
+            {
+                WaitForServer(pos);
+                return;
+            }
+            // Reported with the next play, whether it's this retry or Try Again.
+            failedFile = FileId;
+            if (recovery.Allow(Now))
+            {
+                Retry();
+                return;
+            }
+            progress?.Cancel();
+            if (sid != null) _ = api.ReportProgress(id, pos, dur, health: Health(message));
+            Set(PhaseKind.Error, message);
+        });
+    }
+
+    /// Waits out a server that is restarting or unreachable, then carries on in
+    /// the same session. Only one the server no longer has is asked for again.
+    void WaitForServer(double pos)
+    {
+        if (response?.Url is not { } path)
+        {
             Retry();
             return;
         }
+        var (id, sid, dur) = (ItemId, sessionId, Duration);
+        var cts = recoveryWait = new CancellationTokenSource();
+        recovering = true;
         progress?.Cancel();
-        Set(PhaseKind.Error, message);
+        mpv.Command("stop");
+        Set(PhaseKind.Pending, "Waiting for the server…");
+        App.OnUi(async () =>
+        {
+            var state = await api.WaitForStream(path, cts.Token);
+            if (cts.IsCancellationRequested || stopped || id != ItemId || sid != sessionId) return;
+            if (state == StreamState.There)
+            {
+                recovering = false;
+                // mpv keeps the chosen tracks; subtitles added from the sites have to be picked again.
+                SideTracks = (response?.Subtitles ?? []).Where(t => t.Index >= 10000 && t.Url != null).ToList();
+                mpv.Set("start", "none");
+                mpv.Set("pause", "no");
+                mpv.Load(api.Absolute(path), pos);
+                Position = resumeAt = pos;
+                Set(PhaseKind.Playing);
+                StartProgressLoop();
+            }
+            else if (state == StreamState.Gone)
+            {
+                // It may be gone because the server owner stopped it.
+                var outcome = await api.Report(id, pos, dur, health: Health());
+                if (cts.IsCancellationRequested || stopped || id != ItemId || sid != sessionId) return;
+                recovering = false;
+                if (outcome.Stopped is { } why)
+                {
+                    sessionId = null;
+                    Set(PhaseKind.Error, why);
+                }
+                else Retry();
+            }
+            else
+            {
+                recovering = false;
+                Set(PhaseKind.Error, "Couldn't reach the server.");
+            }
+        });
+    }
+
+    void DropRecovery()
+    {
+        recoveryWait?.Cancel();
+        recovering = false;
     }
 
     void RestartStream(double pos)
     {
+        DropRecovery();
         var old = sessionId;
         sessionId = null;
         if (old != null) _ = api.StopSession(old);
@@ -419,7 +566,7 @@ public sealed class PlayerModel
             while (!cts.IsCancellationRequested)
             {
                 try { await Task.Delay(10000, cts.Token); } catch { return; }
-                if (Position <= 5 || await api.ReportProgress(ItemId, Position, Duration, Paused) is not { } reason) continue;
+                if (Position <= 5 || await api.ReportProgress(ItemId, Position, Duration, Paused, Health()) is not { } reason) continue;
                 StoppedByServer(reason);
                 return;
             }
@@ -430,6 +577,7 @@ public sealed class PlayerModel
     void StoppedByServer(string message)
     {
         if (Phase != PhaseKind.Playing) return;
+        DropRecovery();
         progress?.Cancel();
         sessionId = null;
         // Stopped on purpose: the file didn't fail.
@@ -443,11 +591,12 @@ public sealed class PlayerModel
         if (Phase != PhaseKind.Playing) return;
         progress?.Cancel();
         var (id, dur) = (ItemId, Duration);
+        var health = Health();
         if (nextEpisode != null) UpNext = nextEpisode;
         Set(PhaseKind.Ended);
         App.OnUi(async () =>
         {
-            await api.ReportProgress(id, dur, dur);
+            await api.ReportProgress(id, dur, dur, health: health);
             if (UpNext != null) return;
             try
             {
@@ -468,7 +617,7 @@ public sealed class PlayerModel
         if (UpNext is not { } next) return;
         // Moving on counts as finishing this one.
         var (id, dur) = (ItemId, Duration);
-        if (Phase == PhaseKind.Playing) _ = api.ReportProgress(id, dur, dur);
+        if (Phase == PhaseKind.Playing) _ = api.ReportProgress(id, dur, dur, health: Health());
         SwitchTo(next);
     }
 
@@ -477,12 +626,13 @@ public sealed class PlayerModel
     {
         if (ep.Id == ItemId) return;
         var (id, pos, dur) = (ItemId, Position, Duration);
-        if (Phase == PhaseKind.Playing && pos > 5) _ = api.ReportProgress(id, pos, dur);
+        if (Phase == PhaseKind.Playing && pos > 5) _ = api.ReportProgress(id, pos, dur, health: Health());
         SwitchTo(ep);
     }
 
     void SwitchTo(Item next)
     {
+        DropRecovery();
         freshLink = false;
         failedFile = null;
         Episode = null;

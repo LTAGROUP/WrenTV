@@ -73,6 +73,18 @@ func TestFeaturesSmoke(t *testing.T) {
 	if err != nil || st.Plays != 1 || len(st.TopMovies) != 1 || len(st.Daily) != 2 {
 		t.Fatalf("stats %+v %v", st, err)
 	}
+	week, today := 0, (int(time.Now().UTC().Weekday())+6)%7
+	for day, hours := range st.ByWeekHour {
+		for _, n := range hours {
+			week += n
+			if n > 0 && day != today {
+				t.Fatalf("play counted on day %d, want %d (Monday first)", day, today)
+			}
+		}
+	}
+	if len(st.ByWeekHour) != 7 || week != 1 {
+		t.Fatalf("week grid %v", st.ByWeekHour)
+	}
 	if _, err := d.LibraryStats(ctx); err != nil {
 		t.Fatal(err)
 	}

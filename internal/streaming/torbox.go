@@ -103,6 +103,9 @@ func (t *torBox) await(ctx context.Context, kind, id string) (*Torrent, error) {
 		if err == nil {
 			return tor, nil
 		}
+		if unavailable(err) {
+			return nil, err
+		}
 		if err != errNotReady || time.Now().After(deadline) {
 			return nil, ErrNotCached
 		}
@@ -180,7 +183,7 @@ func (t *torBox) link(ctx context.Context, kind, idParam, ref, fileID string) (s
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req.WithContext(ctx))
 	if err != nil {
-		return "", fmt.Errorf("torbox %s/requestdl: %w", kind, redactURL(err))
+		return "", outageError{fmt.Errorf("torbox %s/requestdl: %w", kind, redactURL(err))}
 	}
 	defer resp.Body.Close()
 	switch {
@@ -192,6 +195,10 @@ func (t *torBox) link(ctx context.Context, kind, idParam, ref, fileID string) (s
 		return "", torboxGuard.block(retryAfter(resp.Header.Get("Retry-After")))
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
 		return "", ErrStale
+	case resp.StatusCode == http.StatusUnauthorized:
+		return "", fmt.Errorf("torbox %s/requestdl: %w", kind, errKeyRejected)
+	case resp.StatusCode >= 500:
+		return "", outageError{fmt.Errorf("torbox %s/requestdl: %s", kind, resp.Status)}
 	}
 	var raw map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&raw)

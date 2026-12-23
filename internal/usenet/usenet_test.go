@@ -723,6 +723,7 @@ func TestStatBackupsAskOneFirst(t *testing.T) {
 		backup.articles[id] = []byte("x")
 	}
 	backup.mu.Unlock()
+	pool.Forget() // past the two minutes a "no such article" is believed
 	if ok, err := pool.Stat(ctx, ids); !ok || err != nil {
 		t.Fatalf("stat with the backup's = %v, %v; want all there", ok, err)
 	}

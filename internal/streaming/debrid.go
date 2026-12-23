@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,6 +62,8 @@ var (
 type CooldownError struct {
 	Who        string
 	RetryAfter time.Duration
+	// Waiting means nothing was sent: an earlier answer asked us to hold off.
+	Waiting bool
 }
 
 func (e *CooldownError) Error() string {
@@ -92,7 +95,7 @@ func (g *guard) wait(ctx context.Context, endpoint string) error {
 	now := time.Now()
 	if d := g.blocked.Sub(now); d > 0 {
 		g.mu.Unlock()
-		return &CooldownError{Who: g.who, RetryAfter: d}
+		return &CooldownError{Who: g.who, RetryAfter: d, Waiting: true}
 	}
 	at := now
 	if n := g.next[endpoint]; n.After(at) {
@@ -163,10 +166,21 @@ func apiCall(ctx context.Context, g *guard, c *http.Client, endpoint string, req
 	case resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusBadGateway:
 		return nil, resp.StatusCode, g.block(max(retryAfter(resp.Header.Get("Retry-After")), 30*time.Second))
 	case resp.StatusCode/100 != 2:
-		return b, resp.StatusCode, fmt.Errorf("%s %s: %s: %s", g.who, endpoint, resp.Status, apiMessage(b))
+		err := fmt.Errorf("%s %s: %s: %s", g.who, endpoint, resp.Status, apiMessage(b))
+		switch {
+		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden && badTokenRE.Match(b):
+			err = fmt.Errorf("%w: %w", errKeyRejected, err)
+		case resp.StatusCode >= 500:
+			err = outageError{err}
+		}
+		return b, resp.StatusCode, err
 	}
 	return b, resp.StatusCode, nil
 }
+
+// badTokenRE matches a 403 that is about the key itself: services also
+// answer 403 for one torrent or one plan feature.
+var badTokenRE = regexp.MustCompile(`(?i)bad[_ ]?token|invalid[_ ]?token|auth[_ ]?error`)
 
 // apiMessage pulls a human-readable error out of a provider response.
 func apiMessage(b []byte) string {

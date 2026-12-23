@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,13 +10,14 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/media"
+	"github.com/LTAGROUP/wrentv/internal/proc"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // ---------- subtitles ----------
@@ -35,9 +37,9 @@ type subExtraction struct {
 
 func (s *Session) serveSubtitle(w http.ResponseWriter, r *http.Request, typeIdx int) {
 	var sub *media.Stream
-	for i := range s.Info.Subtitles {
-		if s.Info.Subtitles[i].TypeIdx == typeIdx {
-			sub = &s.Info.Subtitles[i]
+	for i := range s.orig.Subtitles {
+		if s.orig.Subtitles[i].TypeIdx == typeIdx {
+			sub = &s.orig.Subtitles[i]
 		}
 	}
 	if sub == nil || !sub.TextBased {
@@ -212,18 +214,25 @@ func (m *Manager) extractSubtitle(s *Session, cache string, typeIdx int, bg bool
 	}
 	x := &subExtraction{done: make(chan struct{})}
 	m.subs[cache] = x
-	go func(ctx context.Context) {
+	track := s.subTrack(typeIdx)
+	src := s.source()
+	safe.Go("subtitle conversion", func() {
+		ctx := s.ctx
 		defer close(x.done)
+		// Set until the run ends well, so a crash here reads as a failure.
+		x.err = "subtitles couldn't be converted"
 		_ = os.MkdirAll(filepath.Dir(cache), 0o755)
 		part := cache + ".part"
-		input := s.Src.Input()
+		input := src.Input()
 		if bg {
-			input = BackgroundInput(s.Src)
+			input = BackgroundInput(src)
 		}
-		cmd := exec.CommandContext(ctx, m.cfg.FFmpeg, "-nostdin", "-v", "error", "-y", "-i", input,
-			"-map", fmt.Sprintf("0:s:%d", typeIdx), "-f", "webvtt", "-flush_packets", "1", part)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			x.err = strings.TrimSpace(string(out))
+		cmd := proc.Command(ctx, m.cfg.FFmpeg, "-nostdin", "-v", "error", "-y", "-i", input,
+			"-map", fmt.Sprintf("0:s:%d", track), "-f", "webvtt", "-flush_packets", "1", part)
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		if err := proc.Run(cmd, 0); err != nil {
+			x.err = scrub(strings.TrimSpace(out.String()))
 			if x.err == "" {
 				x.err = err.Error()
 			}
@@ -233,10 +242,11 @@ func (m *Manager) extractSubtitle(s *Session, cache string, typeIdx int, bg bool
 			x.err = err.Error()
 			return
 		}
+		x.err = ""
 		m.mu.Lock()
 		delete(m.subs, cache) // the file on disk answers from now on
 		m.mu.Unlock()
-	}(s.ctx)
+	})
 	return x
 }
 
@@ -262,7 +272,7 @@ const subSegLen = 30.0
 // reports whether there were any. None are on by default: clients pick.
 func (s *Session) subtitleRenditions(b *strings.Builder) bool {
 	any := false
-	for _, st := range s.Info.Subtitles {
+	for _, st := range s.orig.Subtitles {
 		if !st.TextBased {
 			continue
 		}
@@ -295,8 +305,8 @@ func subtitleName(st media.Stream) string {
 }
 
 func (s *Session) textSubtitle(typeIdx int) *media.Stream {
-	for i := range s.Info.Subtitles {
-		if st := &s.Info.Subtitles[i]; st.TypeIdx == typeIdx && st.TextBased {
+	for i := range s.orig.Subtitles {
+		if st := &s.orig.Subtitles[i]; st.TypeIdx == typeIdx && st.TextBased {
 			return st
 		}
 	}
@@ -310,8 +320,8 @@ func (s *Session) serveSubtitlePlaylist(w http.ResponseWriter, r *http.Request, 
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n", int(subSegLen))
-	for n, at := 0, 0.0; at < s.Info.Duration; n, at = n+1, at+subSegLen {
-		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%d/%d.vtt\n", math.Min(subSegLen, s.Info.Duration-at), typeIdx, n)
+	for n, at := 0, 0.0; at < s.orig.Duration; n, at = n+1, at+subSegLen {
+		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%d/%d.vtt\n", math.Min(subSegLen, s.orig.Duration-at), typeIdx, n)
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -335,7 +345,7 @@ func (s *Session) serveSubtitleSegment(w http.ResponseWriter, r *http.Request, t
 		} else if r.Context().Err() != nil {
 			return
 		} else {
-			slog.Debug("subtitle window", "session", s.ID, "track", typeIdx, "segment", n, "err", err)
+			slog.Debug("subtitle window", "session", ShortID(s.ID), "track", typeIdx, "segment", n, "err", err)
 			cues, _ = s.convertedCues(r.Context(), typeIdx, end, time.Now().Add(18*time.Second))
 		}
 	}
@@ -397,11 +407,13 @@ func (s *Session) windowCues(ctx context.Context, typeIdx, n int) ([]vttCue, err
 	start := float64(n) * subSegLen
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, s.m.cfg.FFmpeg, "-nostdin", "-v", "error", "-ss", fmtTS(math.Max(0, start-10)), "-i", s.Src.Input(),
-		"-copyts", "-map", fmt.Sprintf("0:s:%d", typeIdx), "-to", fmtTS(start+subSegLen), "-f", "webvtt", "-")
+	cmd := proc.Command(ctx, s.m.cfg.FFmpeg, "-nostdin", "-v", "error", "-ss", fmtTS(math.Max(0, start-10)), "-i", s.source().Input(),
+		"-copyts", "-map", fmt.Sprintf("0:s:%d", s.subTrack(typeIdx)), "-to", fmtTS(start+subSegLen), "-f", "webvtt", "-")
+	var stdout bytes.Buffer
 	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := proc.Run(cmd, 0)
+	out := stdout.Bytes()
 	if err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			return nil, fmt.Errorf("%w: %s", err, msg)
@@ -423,7 +435,8 @@ func (s *Session) subtitleCache(typeIdx int) string {
 	if dir == "" {
 		dir = filepath.Join(s.dir, "subs")
 	}
-	return filepath.Join(dir, fmt.Sprintf("%s-%d-%d.vtt", safeName(s.FileID), s.Info.Size, typeIdx))
+	_, info, fileID := s.Current()
+	return filepath.Join(dir, fmt.Sprintf("%s-%d-%d.vtt", safeName(fileID), info.Size, s.subTrack(typeIdx)))
 }
 
 func isDone(x *subExtraction) bool {

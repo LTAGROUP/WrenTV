@@ -11,6 +11,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Cache keeps decoded articles for every stream, keyed by message ID, so a
@@ -18,6 +20,10 @@ import (
 // them again. Recent articles are kept in memory; with a folder set, a
 // larger set is kept on disk behind it.
 type Cache struct {
+	// Room, when set, says whether the disk can take size more bytes. It's
+	// set before the first Put.
+	Room func(size int64) bool
+
 	mu     sync.Mutex
 	mem    *lru
 	disk   *lru // sizes of the files in dir; nil without one
@@ -43,7 +49,7 @@ func NewCache(memBytes int64, dir string, diskBytes int64) *Cache {
 		c.load()
 		// Articles are written behind the read; a full queue drops them.
 		c.writes = make(chan diskWrite, 64)
-		go c.writer()
+		safe.Go("usenet cache", c.writer)
 	}
 	return c
 }
@@ -130,6 +136,9 @@ func (c *Cache) Put(id string, data []byte) {
 
 func (c *Cache) writer() {
 	for w := range c.writes {
+		if c.Room != nil && !c.Room(int64(len(w.data))) {
+			continue // the disk is nearly full: keep what's there, add nothing
+		}
 		name := diskName(w.id)
 		p := c.path(name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

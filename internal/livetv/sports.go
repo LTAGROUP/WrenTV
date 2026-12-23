@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Matchup is a game a programme shows, with the teams' logos and colours
@@ -78,7 +80,7 @@ func (t *teams) lookup(lg league) map[string]Team {
 	// shows names alone this time, logos the next.
 	if time.Since(t.fetched[lg.name]) > teamsEvery && !t.loading[lg.name] {
 		t.loading[lg.name] = true
-		go t.fetch(lg)
+		safe.Go("sports scores", func() { t.fetch(lg) })
 	}
 	return t.byName[lg.name]
 }

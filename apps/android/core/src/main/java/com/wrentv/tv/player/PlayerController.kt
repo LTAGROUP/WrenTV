@@ -32,12 +32,17 @@ import com.wrentv.tv.data.Item
 import com.wrentv.tv.data.Markers
 import com.wrentv.tv.data.MediaVersion
 import com.wrentv.tv.data.OnlineSubtitle
+import com.wrentv.tv.data.PlaybackHealth
 import com.wrentv.tv.data.PlayRequest
 import com.wrentv.tv.data.PlayResponse
 import com.wrentv.tv.data.SeekThumbs
 import com.wrentv.tv.data.SubtitleTrack
 import com.wrentv.tv.data.TimeRange
 import com.wrentv.tv.data.WrenTVApi
+import com.wrentv.tv.data.awayStatus
+import com.wrentv.tv.data.StreamState
+import com.wrentv.tv.data.ReportOutcome
+import com.wrentv.tv.data.WrenTVException
 import com.wrentv.tv.data.languageName
 import kotlin.math.roundToInt
 import com.wrentv.tv.ui.PlayTarget
@@ -152,7 +157,12 @@ class PlayerController(
     /** Audio codecs the server sent that didn't play here; they're converted to AAC instead. */
     private val failedAudio = mutableSetOf<String>()
     private var startedAt = 0.0
-    private var lastAutoRetry = 0L
+    private val recovery = RecoveryLimit()
+    /** A broken stream is being started again; further errors are the same break. */
+    private var recovering = false
+    /** Looking into a failure, or waiting for the server to come back. */
+    private var recoveryJob: Job? = null
+    private var timing = PlaybackTiming(now())
     /** The next play is a retry, and the version that broke partway, if one did. */
     private var freshLink = false
     private var failedFile: String? = null
@@ -163,6 +173,12 @@ class PlayerController(
     private var passthrough = false
 
     val isOffline: Boolean get() = localFile != null
+
+    private fun now() = android.os.SystemClock.elapsedRealtime()
+    /** Where playback is, or where it was started if it never showed a picture. */
+    private val spot: Double get() = if (timing.firstFrameMs == null) startedAt else position
+    private fun health(error: String? = null) =
+        PlaybackHealth(sessionId, timing.firstFrameMs, timing.stalls, timing.stallMs, error)
     val currentChapter: Chapter? get() = chapters.lastOrNull { it.start <= position + 0.01 }
 
     init {
@@ -190,10 +206,24 @@ class PlayerController(
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_BUFFERING && player.playWhenReady) timing.waiting(now())
+                if (state == Player.STATE_READY) {
+                    if (player.playWhenReady) timing.playing(now()) else timing.endStall(now())
+                }
                 if (state == Player.STATE_ENDED) {
                     // A stream that breaks partway can end early instead of failing.
                     if (!isOffline && duration > 0 && position < duration - 120) failed("The stream ended early.") else finished()
                 }
+            }
+
+            override fun onRenderedFirstFrame() = timing.playing(now())
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) timing.endStall(now())
+            }
+
+            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) timing.sought(now())
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -253,6 +283,8 @@ class PlayerController(
 
     private suspend fun run(startAt: Double?) {
         phase = Phase.Loading
+        timing = PlaybackTiming(now())
+        startedAt = startAt ?: 0.0
         localFile?.let { path ->
             methodLabel = "Downloaded"
             subtitleKey = null
@@ -263,10 +295,13 @@ class PlayerController(
         val api = api ?: run { phase = Phase.Failed("Not connected to the server."); return }
         var resp: PlayResponse
         // Only the first ask says it's a retry.
+        val restarting = freshLink
         var retry = freshLink
         var failed = failedFile
         freshLink = false
         failedFile = null
+        var busy = 0
+        var away = 0
         while (true) {
             if (stopped) return
             resp = try {
@@ -274,6 +309,21 @@ class PlayerController(
                     retry = retry, failedFileId = failed)).also { retry = false; failed = null }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
+                val status = (e as? WrenTVException)?.status
+                // The server is full: say so and ask a few more times.
+                if ((status == 429 || status == 503) && busy < 5) {
+                    busy++
+                    phase = Phase.Pending(e.message ?: "The server is busy…")
+                    delay(4000)
+                    continue
+                }
+                // Starting a broken stream again while the server restarts.
+                if (restarting && away < 6 && serverAway(e)) {
+                    away++
+                    phase = Phase.Pending("Reconnecting to the server…")
+                    delay(5000)
+                    continue
+                }
                 phase = Phase.Failed(e.message ?: "Couldn't start playback")
                 return
             }
@@ -319,6 +369,10 @@ class PlayerController(
         play(item.build(), startAt ?: if (fromStart) 0.0 else resp.resumePosition ?: 0.0)
         if (nextEpisode == null) nextEpisode = findNextEpisode()
     }
+
+    /** Not there right now (restarting), as opposed to this device being offline. */
+    private fun serverAway(e: Exception) =
+        (e is java.io.IOException && e !is java.net.UnknownHostException) || awayStatus((e as? WrenTVException)?.status ?: 0)
 
     private fun subtitleOption(s: SubtitleTrack) = TrackOption("s${s.index}",
         listOfNotNull(languageName(s.language), s.title?.takeIf { it.isNotEmpty() }, if (s.forced) "Forced" else null)
@@ -476,9 +530,10 @@ class PlayerController(
         val dur = duration
         if (isOffline) downloads.savePosition(id, pos, dur)
         val held = paused
+        val health = health()
         api?.let { a ->
             appScope.launch {
-                val reason = a.reportProgress(id, pos, dur, held) ?: return@launch
+                val reason = a.reportProgress(id, pos, dur, held, health) ?: return@launch
                 scope.launch { stoppedByServer(reason) }
             }
         }
@@ -487,6 +542,7 @@ class PlayerController(
     /** The server owner ended this stream from the dashboard: stop and say why. */
     private fun stoppedByServer(message: String) {
         if (stopped || phase != Phase.Playing) return
+        dropRecovery()
         sessionId = null
         // Stopped on purpose: the file didn't fail.
         failedFile = null
@@ -596,7 +652,13 @@ class PlayerController(
         restart()
     }
 
+    private fun dropRecovery() {
+        recoveryJob?.cancel()
+        recovering = false
+    }
+
     private fun restart() {
+        dropRecovery()
         // Before the clock first ticks, position is still 0: keep where playback began.
         val pos = position.takeIf { it > 0 } ?: startedAt
         val old = sessionId
@@ -607,29 +669,107 @@ class PlayerController(
     }
 
     /**
-     * A stream that fails partway is tried again from the same spot once:
-     * the server drops a post that lost articles and hands out another.
+     * A stream that fails partway is started again from the same spot, a few
+     * times at most: the server resolves a fresh link or plays another version.
+     * A server that stopped answering is waited for instead, since the file
+     * did nothing wrong.
      */
     private fun failed(message: String) {
-        if (phase != Phase.Playing) return
-        if (!isOffline) failedFile = fileId
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (!isOffline && (lastAutoRetry == 0L || now - lastAutoRetry > 120_000)) {
-            lastAutoRetry = now
-            retry()
+        if (phase != Phase.Playing || recovering) return
+        if (isOffline) {
+            phase = Phase.Failed(message)
             return
+        }
+        val a = api ?: return fail(message)
+        recovering = true
+        val id = itemId
+        val sid = sessionId
+        val pos = spot
+        val health = health()
+        // The server owner may have stopped it: say so rather than starting again.
+        recoveryJob = scope.launch {
+            val away = when (val outcome = a.report(id, pos, duration, true, health)) {
+                is ReportOutcome.Stopped -> {
+                    recovering = false
+                    if (id == itemId && sid == sessionId) stoppedByServer(outcome.why)
+                    return@launch
+                }
+                ReportOutcome.Away -> true
+                // A server that is stopping still answers, but not for streams.
+                ReportOutcome.Sent -> response?.url?.let { a.streamState(it) } == StreamState.Away
+            }
+            recovering = false
+            if (stopped || id != itemId || sid != sessionId || phase != Phase.Playing) return@launch
+            if (away) {
+                waitForServer(a, pos)
+                return@launch
+            }
+            // Reported with the next play, whether it's this retry or Try Again.
+            failedFile = fileId
+            if (recovery.allow(now())) retry() else fail(message)
+        }
+    }
+
+    /**
+     * Waits out a server that is restarting or unreachable, then carries on in
+     * the same session. Only one the server no longer has is asked for again.
+     */
+    private fun waitForServer(a: WrenTVApi, pos: Double) {
+        val path = response?.url ?: return retry()
+        val id = itemId
+        val sid = sessionId
+        // Stopping keeps the media and the chosen tracks for preparing again.
+        player.stop()
+        phase = Phase.Pending("Waiting for the server…")
+        recoveryJob = scope.launch {
+            val state = a.waitForStream(path)
+            if (stopped || id != itemId || sid != sessionId) return@launch
+            when (state) {
+                StreamState.There -> {
+                    startedAt = pos
+                    player.seekTo((pos * 1000).toLong())
+                    player.prepare()
+                    player.playWhenReady = true
+                    paused = false
+                    phase = Phase.Playing
+                }
+                StreamState.Gone -> {
+                    // It may be gone because the server owner stopped it.
+                    val outcome = a.report(id, pos, duration, health = health())
+                    if (stopped || id != itemId || sid != sessionId) return@launch
+                    if (outcome is ReportOutcome.Stopped) {
+                        sessionId = null
+                        phase = Phase.Failed(outcome.why)
+                    } else {
+                        retry()
+                    }
+                }
+                else -> phase = Phase.Failed("Couldn't reach the server.")
+            }
+        }
+    }
+
+    /** Gives up on this stream, telling the server why. */
+    private fun fail(message: String) {
+        if (sessionId != null) {
+            val id = itemId
+            val pos = spot
+            val dur = duration
+            val health = health(message)
+            api?.let { a -> appScope.launch { a.reportProgress(id, pos, dur, health = health) } }
         }
         phase = Phase.Failed(message)
     }
 
     /** Starts over after a failure, closing the failed stream on the server first. */
     fun retry() {
+        dropRecovery()
         freshLink = true
         val old = sessionId
         sessionId = null
         player.stop()
         old?.let { sid -> api?.let { a -> appScope.launch { runCatching { a.stopSession(sid) } } } }
-        start(position.takeIf { it > 0 })
+        start(spot.takeIf { it > 0 })
     }
 
     /**
@@ -807,6 +947,7 @@ class PlayerController(
     }
 
     private fun switchTo(next: Item) {
+        dropRecovery()
         freshLink = false
         failedFile = null
         localFile = downloads.item(next.id)?.let { x -> downloads.localFile(x)?.absolutePath }

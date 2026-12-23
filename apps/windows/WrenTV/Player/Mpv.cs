@@ -25,7 +25,7 @@ public sealed class Mpv
     [DllImport(Lib)] static extern void mpv_free(IntPtr data);
     [DllImport(Lib)] static extern IntPtr mpv_error_string(int error);
 
-    const int EventShutdown = 1, EventEndFile = 7, EventFileLoaded = 8, EventClientMessage = 16, EventPropertyChange = 22;
+    const int EventShutdown = 1, EventEndFile = 7, EventFileLoaded = 8, EventClientMessage = 16, EventSeek = 20, EventPlaybackRestart = 21, EventPropertyChange = 22;
     const int FormatFlag = 3, FormatInt64 = 4, FormatDouble = 5;
     const int EndReasonError = 4;
 
@@ -53,6 +53,9 @@ public sealed class Mpv
     public Action<List<MpvTrack>>? OnTracks;
     public Action<bool>? OnBuffering;
     public Action<string>? OnError;
+    /// The picture started, or started again after a seek.
+    public Action? OnStarted;
+    public Action? OnSeek;
     /// Keys and clicks on the video (bound below), e.g. "fullscreen".
     public Action<string>? OnInput;
 
@@ -218,6 +221,12 @@ public sealed class Mpv
                     break;
                 case EventPropertyChange:
                     HandleProperty(Marshal.PtrToStructure<MpvEventProperty>(ev.Data));
+                    break;
+                case EventSeek:
+                    post(() => OnSeek?.Invoke());
+                    break;
+                case EventPlaybackRestart:
+                    post(() => OnStarted?.Invoke());
                     break;
                 case EventFileLoaded:
                     PublishTracks();

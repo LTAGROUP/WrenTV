@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,15 +19,17 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/LTAGROUP/wrentv/internal/media"
+	"github.com/LTAGROUP/wrentv/internal/proc"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // ---------- playlists ----------
 
 func (s *Session) serveMaster(w http.ResponseWriter) {
-	v := s.Info.PrimaryVideo()
+	v := s.orig.PrimaryVideo()
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n")
-	bw := s.Info.Bitrate
+	bw := s.orig.Bitrate
 	if s.tx != nil {
 		bw = int64(s.KbpsTarget+400) * 1000
 	}
@@ -129,9 +130,9 @@ func (s *Session) audioStream() *media.Stream {
 	if s.Decision.AudioIndex < 0 {
 		return nil
 	}
-	for i := range s.Info.Audio {
-		if s.Info.Audio[i].TypeIdx == s.Decision.AudioIndex {
-			return &s.Info.Audio[i]
+	for i := range s.orig.Audio {
+		if s.orig.Audio[i].TypeIdx == s.Decision.AudioIndex {
+			return &s.orig.Audio[i]
 		}
 	}
 	return nil
@@ -229,6 +230,12 @@ func (r *remuxer) segment(ctx context.Context, track string, n int) (string, err
 			}
 			return nil, r.produce(r.s.ctx, track, n)
 		})
+		// The viewer is waiting on this one: a broken source may be repairable.
+		if err != nil && r.s.ctx.Err() == nil && inputError(err, r.s.source().Input()) && r.s.sourceFailed(err) {
+			_, err, _ = r.sf.Do(track+strconv.Itoa(n), func() (any, error) {
+				return nil, r.produce(r.s.ctx, track, n)
+			})
+		}
 		if err != nil {
 			return "", err
 		}
@@ -254,7 +261,7 @@ func (r *remuxer) prefetch(track string, n int) {
 		job := &prefetchJob{cancel}
 		r.pre[k] = job
 		r.mu.Unlock()
-		go func() {
+		safe.Go("remux prefetch", func() {
 			defer func() {
 				r.mu.Lock()
 				if r.pre[k] == job {
@@ -269,13 +276,14 @@ func (r *remuxer) prefetch(track string, n int) {
 				return
 			}
 			defer func() { <-r.sem }()
+			defer safe.Recover("remux prefetch")
 			r.sf.Do(track+strconv.Itoa(i), func() (any, error) {
 				if _, err := os.Stat(p); err == nil || ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
 				return nil, r.produce(ctx, track, i)
 			})
-		}()
+		})
 	}
 }
 
@@ -381,12 +389,12 @@ func (r *remuxer) produce(ctx context.Context, track string, n int) error {
 		out)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, s.m.cfg.FFmpeg, args...)
+	cmd := proc.Command(ctx, s.m.cfg.FFmpeg, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := proc.Run(cmd, 0); err != nil {
 		os.Remove(out)
-		return fmt.Errorf("ffmpeg remux %s segment %d: %v: %s", track, n, err, strings.TrimSpace(stderr.String()))
+		return &ffmpegError{fmt.Sprintf("ffmpeg remux %s segment %d", track, n), err, stderr.String()}
 	}
 	return splitFragment(out, filepath.Join(r.trackDir(track), "init.mp4"), filepath.Join(r.trackDir(track), strconv.Itoa(n)+".m4s"), fix)
 }
@@ -395,7 +403,7 @@ func (r *remuxer) produce(ctx context.Context, track string, n int) error {
 // fails after 20 seconds instead of holding the segment, and the player
 // waiting on it, for the whole two-minute limit.
 func (s *Session) inputArgs() []string {
-	in := s.Src.Input()
+	in := s.source().Input()
 	if strings.HasPrefix(in, "http://") || strings.HasPrefix(in, "https://") {
 		return []string{"-rw_timeout", "20000000", "-i", in}
 	}
@@ -459,10 +467,10 @@ func (r *remuxer) encodeAAC(ctx context.Context, a *media.Stream, n int, out str
 		"-output_ts_offset", strconv.FormatFloat(timeOf(first)+tsOffset, 'f', 6, 64),
 		"-f", "mp4", "-movflags", "frag_keyframe+delay_moov+default_base_moof+frag_discont", out)
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, s.m.cfg.FFmpeg, args...)
+	cmd := proc.Command(ctx, s.m.cfg.FFmpeg, args...)
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("ffmpeg aac segment %d: %v: %s", n, err, strings.TrimSpace(stderr.String()))
+	if err := proc.Run(cmd, 0); err != nil {
+		return &ffmpegError{fmt.Sprintf("ffmpeg aac segment %d", n), err, stderr.String()}
 	}
 	return nil
 }

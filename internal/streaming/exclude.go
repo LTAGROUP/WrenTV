@@ -96,22 +96,36 @@ func slashRegexp(w string) (*regexp.Regexp, bool, error) {
 	return re, true, err
 }
 
-// rank is Rank without releases the owner excluded, and with their size
-// floor and preferred words.
+// rank is Rank without releases the owner excluded or that are known to be
+// bad, and with their size floor and preferred words.
 func (s *Service) rank(rels []Release, quality string, maxSize int64, season int) []Release {
+	list, _ := s.explain(rels, quality, maxSize, season)
+	return releasesOf(list)
+}
+
+// explain is rank that also says what was turned down and why.
+func (s *Service) explain(rels []Release, quality string, maxSize int64, season int) (list []scored, out []rejected) {
 	cfg := s.cfg()
-	if ex, _ := ExcludeMatcher(cfg.ExcludeWords); ex != nil {
-		kept := make([]Release, 0, len(rels))
-		for _, r := range rels {
-			if !ex(r.Name) && !ex(r.FileName) && !ex(r.Text) {
-				kept = append(kept, r)
-			}
+	ex, _ := ExcludeMatcher(cfg.ExcludeWords)
+	kept := make([]Release, 0, len(rels))
+	for _, r := range rels {
+		if QualityOf(r.Text) != quality {
+			continue
 		}
-		rels = kept
+		if ex != nil && (ex(r.Name) || ex(r.FileName) || ex(r.Text)) {
+			out = append(out, rejected{r, "has one of your excluded words"})
+			continue
+		}
+		if reason, bad := s.bad.excluded(r); bad {
+			out = append(out, rejected{r, "on the blocked list: " + reason})
+			continue
+		}
+		kept = append(kept, r)
 	}
 	prefer, _ := PreferMatcher(cfg.PreferWords)
-	return RankWith(rels, quality, RankOptions{MaxSize: maxSize, MinSize: int64(cfg.MinSizeGB[quality] * (1 << 30)), Season: season,
+	list, more := explain(kept, quality, RankOptions{MaxSize: maxSize, MinSize: int64(cfg.MinSizeGB[quality] * (1 << 30)), Season: season,
 		Prefer: prefer, Indexer: indexerOrder(cfg.Indexers)})
+	return list, append(out, more...)
 }
 
 // byIndexer splits ranked posts by the indexer they came from, in the

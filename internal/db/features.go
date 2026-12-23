@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -99,10 +100,14 @@ type CollectionRules struct {
 	MinHeight      int      `json:"minHeight,omitempty"`
 	HDR            bool     `json:"hdr,omitempty"`
 	TitleContains  string   `json:"titleContains,omitempty"`
+	// MaxMinutes keeps titles no longer than this (short films).
+	MaxMinutes int `json:"maxMinutes,omitempty"`
 
 	// TMDB: "collection" (a franchise), "list", "trending", "popular",
 	// "top_rated", "now_playing", "upcoming", "airing". Outside TMDB:
-	// "mdblist", "simkl" and "trakt", named by SourceRef.
+	// "mdblist", "simkl", "trakt", "letterboxd", "anilist" and "stremio",
+	// named by SourceRef. "person" is one person's films and shows: SourceID
+	// is the TMDB person and SourceRef "directing" or "acting".
 	Source    string `json:"source,omitempty"`
 	SourceID  int    `json:"sourceId,omitempty"`
 	MediaType string `json:"mediaType,omitempty"` // "movie" or "show" for chart sources
@@ -118,6 +123,57 @@ type CollectionRules struct {
 func (ru CollectionRules) IsWatchlist() bool {
 	return (ru.Source == "simkl" && strings.HasPrefix(ru.SourceRef, "watchlist/")) ||
 		(ru.Source == "trakt" && ru.SourceRef == "watchlist")
+}
+
+// Audience is which viewers something is for. Nil means everyone.
+type Audience struct {
+	Mode    string   `json:"mode"` // "everyone", "only" or "except"
+	UserIDs []string `json:"userIds,omitempty"`
+}
+
+// Includes reports whether a viewer is in the audience.
+func (a *Audience) Includes(userID string) bool {
+	if a == nil {
+		return true
+	}
+	switch a.Mode {
+	case "only":
+		return slices.Contains(a.UserIDs, userID)
+	case "except":
+		return !slices.Contains(a.UserIDs, userID)
+	}
+	return true
+}
+
+// CollectionSource is one more source combined into a list collection.
+type CollectionSource struct {
+	Source    string `json:"source"`
+	SourceID  int    `json:"sourceId,omitempty"`
+	SourceRef string `json:"sourceRef,omitempty"`
+	MediaType string `json:"mediaType,omitempty"`
+	SimklUser string `json:"simklUser,omitempty"`
+}
+
+// CollectionExclude is what a collection leaves out.
+type CollectionExclude struct {
+	// Items are "movie:<tmdbId>", "show:<tmdbId>" or library item IDs.
+	Items  []string `json:"items,omitempty"`
+	Genres []string `json:"genres,omitempty"`
+	// GenreIDs are TMDB's IDs for Genres, worked out when saved, for titles
+	// the library doesn't have.
+	GenreIDs []int `json:"genreIds,omitempty"`
+}
+
+// CollectionOptions is everything about a collection beyond its main rule.
+type CollectionOptions struct {
+	Sources []CollectionSource `json:"sources,omitempty"`
+	Exclude *CollectionExclude `json:"exclude,omitempty"`
+	// RefreshHours is how often a list is re-read; 0 is every 12 hours.
+	RefreshHours int       `json:"refreshHours,omitempty"`
+	Audience     *Audience `json:"audience,omitempty"`
+	// WatchOrder keeps the list's own order and starts its rows at the
+	// viewer's first unwatched title.
+	WatchOrder bool `json:"watchOrder,omitempty"`
 }
 
 // CollectionTitle is one entry of a TMDB-sourced collection, in source order.
@@ -157,6 +213,8 @@ type Collection struct {
 	SyncError     string            `json:"syncError,omitempty"`
 	CreatedAt     int64             `json:"createdAt"`
 	UpdatedAt     int64             `json:"updatedAt"`
+	// Options is nil when empty, and left out of viewers' responses.
+	Options *CollectionOptions `json:"options,omitempty"`
 
 	// Filled by handlers.
 	ItemCount int  `json:"itemCount"`
@@ -194,6 +252,17 @@ func GroupRank(group string) int {
 	return len(collectionGroups)
 }
 
+// Opts is the collection's options, never nil.
+func (c *Collection) Opts() CollectionOptions {
+	if c.Options == nil {
+		return CollectionOptions{}
+	}
+	return *c.Options
+}
+
+// For reports whether the collection's audience includes a viewer.
+func (c *Collection) For(userID string) bool { return c.Opts().Audience.Includes(userID) }
+
 // ActiveOn reports whether the visibility window (which may wrap the new
 // year, e.g. 12-01 to 01-06) includes t.
 func (c *Collection) ActiveOn(t time.Time) bool {
@@ -209,14 +278,14 @@ func (c *Collection) ActiveOn(t time.Time) bool {
 
 const collectionCols = `id, name, description, kind, rules, COALESCE(library_id,''), poster_path, backdrop_path, sort, item_limit,
 	show_on_home, home_order, show_missing, visible_from, visible_until, titles, synced_at, sync_error, created_at, updated_at,
-	show_in_library, library_order`
+	show_in_library, library_order, options`
 
 func scanCollection(r interface{ Scan(...any) error }) (*Collection, error) {
 	c := &Collection{}
-	var rules, titles string
+	var rules, titles, options string
 	err := r.Scan(&c.ID, &c.Name, &c.Description, &c.Kind, &rules, &c.LibraryID, &c.PosterPath, &c.BackdropPath, &c.Sort, &c.ItemLimit,
 		&c.ShowOnHome, &c.HomeOrder, &c.ShowMissing, &c.VisibleFrom, &c.VisibleUntil, &titles, &c.SyncedAt, &c.SyncError, &c.CreatedAt, &c.UpdatedAt,
-		&c.ShowInLibrary, &c.LibraryOrder)
+		&c.ShowInLibrary, &c.LibraryOrder, &options)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -225,6 +294,15 @@ func scanCollection(r interface{ Scan(...any) error }) (*Collection, error) {
 	}
 	_ = json.Unmarshal([]byte(rules), &c.Rules)
 	_ = json.Unmarshal([]byte(titles), &c.Titles)
+	if options != "" && options != "{}" {
+		var o CollectionOptions
+		// Settings that can't be read mustn't open a restricted collection
+		// to everyone.
+		if json.Unmarshal([]byte(options), &o) != nil {
+			o = CollectionOptions{Audience: &Audience{Mode: "only"}}
+		}
+		c.Options = &o
+	}
 	return c, nil
 }
 
@@ -274,16 +352,32 @@ func (d *DB) SaveCollection(ctx context.Context, c *Collection) error {
 		c.Titles = []CollectionTitle{}
 	}
 	titles, _ := json.Marshal(c.Titles)
-	_, err := d.ExecContext(ctx, `INSERT INTO collections (`+strings.Replace(collectionCols, "COALESCE(library_id,'')", "library_id", 1)+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	options := []byte("{}")
+	if c.Options != nil {
+		options, _ = json.Marshal(c.Options)
+	}
+	_, err := d.ExecContext(ctx, `INSERT INTO collections (`+strings.Replace(collectionCols, "COALESCE(library_id,'')", "library_id", 1)+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, kind=excluded.kind, rules=excluded.rules,
 		library_id=excluded.library_id, poster_path=excluded.poster_path, backdrop_path=excluded.backdrop_path, sort=excluded.sort,
 		item_limit=excluded.item_limit, show_on_home=excluded.show_on_home, home_order=excluded.home_order, show_missing=excluded.show_missing,
 		visible_from=excluded.visible_from, visible_until=excluded.visible_until, titles=excluded.titles, synced_at=excluded.synced_at,
 		sync_error=excluded.sync_error, updated_at=excluded.updated_at, show_in_library=excluded.show_in_library,
-		library_order=excluded.library_order`,
+		library_order=excluded.library_order, options=excluded.options`,
 		c.ID, c.Name, c.Description, c.Kind, string(rules), nullStr(c.LibraryID), c.PosterPath, c.BackdropPath, c.Sort, c.ItemLimit,
 		c.ShowOnHome, c.HomeOrder, c.ShowMissing, c.VisibleFrom, c.VisibleUntil, string(titles), c.SyncedAt, c.SyncError, c.CreatedAt, c.UpdatedAt,
-		c.ShowInLibrary, c.LibraryOrder)
+		c.ShowInLibrary, c.LibraryOrder, string(options))
+	return err
+}
+
+// SaveCollectionSync stores what a background refresh found, and nothing
+// else, so it can't undo an edit made while it ran.
+func (d *DB) SaveCollectionSync(ctx context.Context, c *Collection) error {
+	if c.Titles == nil {
+		c.Titles = []CollectionTitle{}
+	}
+	titles, _ := json.Marshal(c.Titles)
+	_, err := d.ExecContext(ctx, `UPDATE collections SET titles=?, synced_at=?, sync_error=? WHERE id=?`,
+		string(titles), c.SyncedAt, c.SyncError, c.ID)
 	return err
 }
 
@@ -369,12 +463,15 @@ func (d *DB) GenreCounts(ctx context.Context, libraryIDs []string) ([]GenreCount
 	for _, l := range libraryIDs {
 		args = append(args, l)
 	}
+	cond, rargs := andRating(ctx, "i")
+	cond2, rargs2 := andRating(ctx, "i2")
+	all := append(append(append(append([]any{}, args...), rargs2...), args...), rargs...)
 	rows, err := d.QueryContext(ctx, `SELECT g.value, COUNT(*), SUM(i.kind='movie'), SUM(i.kind='show'),
 		(SELECT i2.backdrop_path FROM items i2, json_each(i2.genres) g2 WHERE g2.value=g.value AND i2.backdrop_path != ''
-			AND i2.library_id IN (`+placeholders(len(libraryIDs))+`) ORDER BY i2.rating DESC LIMIT 1)
+			AND i2.library_id IN (`+placeholders(len(libraryIDs))+`)`+cond2+` ORDER BY i2.rating DESC LIMIT 1)
 		FROM items i, json_each(i.genres) g
-		WHERE i.kind IN ('movie','show') AND i.library_id IN (`+placeholders(len(libraryIDs))+`)
-		GROUP BY g.value ORDER BY g.value`, append(append([]any{}, args...), args...)...)
+		WHERE i.kind IN ('movie','show') AND i.library_id IN (`+placeholders(len(libraryIDs))+`)`+cond+`
+		GROUP BY g.value ORDER BY g.value`, all...)
 	if err != nil {
 		return nil, err
 	}
@@ -408,9 +505,11 @@ func (d *DB) GenreBackdrops(ctx context.Context, libraryIDs []string, kind strin
 	if kind == "movie" || kind == "show" {
 		kinds = "'" + kind + "'"
 	}
+	cond, rargs := andRating(ctx, "i")
+	args = append(args, rargs...)
 	// json_each's key is the genre's place in the title's list, the main one first.
 	rows, err := d.QueryContext(ctx, `SELECT g.value, i.backdrop_path FROM items i, json_each(i.genres) g
-		WHERE i.kind IN (`+kinds+`) AND i.backdrop_path != '' AND i.library_id IN (`+placeholders(len(libraryIDs))+`)
+		WHERE i.kind IN (`+kinds+`) AND i.backdrop_path != '' AND i.library_id IN (`+placeholders(len(libraryIDs))+`)`+cond+`
 		ORDER BY g.key, i.rating DESC`, args...)
 	if err != nil {
 		return nil, err
@@ -537,6 +636,10 @@ type HistoryRow struct {
 	Quality       string  `json:"quality,omitempty"`
 	StreamHeight  int     `json:"streamHeight,omitempty"`
 	Reasons       string  `json:"reasons,omitempty"`
+	// From the latest attempt of the same playback, when there is one.
+	Outcome      string `json:"outcome,omitempty"`
+	Failure      string `json:"failure,omitempty"`
+	FirstFrameMs int64  `json:"firstFrameMs,omitempty"`
 }
 
 const userNameExpr = `COALESCE(NULLIF(u.display_name,''), NULLIF(u.username,''), NULLIF(u.email,''), u.id)`
@@ -587,18 +690,20 @@ type Count struct {
 }
 
 type PlayStats struct {
-	Plays     int        `json:"plays"`
-	Hours     float64    `json:"hours"`
-	Users     int        `json:"users"`
-	Titles    int        `json:"titles"`
-	Daily     []DayStat  `json:"daily"`
-	ByHour    []int      `json:"byHour"`
-	ByWeekday []int      `json:"byWeekday"` // Sunday first
-	ByMethod  []Count    `json:"byMethod"`
-	ByClient  []Count    `json:"byClient"`
-	TopMovies []TopTitle `json:"topMovies"`
-	TopShows  []TopTitle `json:"topShows"`
-	TopUsers  []TopUser  `json:"topUsers"`
+	Plays     int       `json:"plays"`
+	Hours     float64   `json:"hours"`
+	Users     int       `json:"users"`
+	Titles    int       `json:"titles"`
+	Daily     []DayStat `json:"daily"`
+	ByHour    []int     `json:"byHour"`
+	ByWeekday []int     `json:"byWeekday"` // Sunday first
+	// ByWeekHour is plays by day and hour together: Monday first, 24 hours each.
+	ByWeekHour [][]int    `json:"byWeekHour"`
+	ByMethod   []Count    `json:"byMethod"`
+	ByClient   []Count    `json:"byClient"`
+	TopMovies  []TopTitle `json:"topMovies"`
+	TopShows   []TopTitle `json:"topShows"`
+	TopUsers   []TopUser  `json:"topUsers"`
 
 	MovieHours   float64 `json:"movieHours"`
 	EpisodeHours float64 `json:"episodeHours"`
@@ -627,7 +732,10 @@ type PlayStats struct {
 // Stats aggregates play history since a time. tzOffset (seconds east of
 // UTC) buckets days and hours in the viewer's local time.
 func (d *DB) Stats(ctx context.Context, since int64, days int, tzOffset int) (*PlayStats, error) {
-	s := &PlayStats{ByHour: make([]int, 24), ByWeekday: make([]int, 7)}
+	s := &PlayStats{ByHour: make([]int, 24), ByWeekday: make([]int, 7), ByWeekHour: make([][]int, 7)}
+	for i := range s.ByWeekHour {
+		s.ByWeekHour[i] = make([]int, 24)
+	}
 	if err := d.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(played_seconds),0)/3600.0, COUNT(DISTINCT user_id),
 		COUNT(DISTINCT COALESCE(NULLIF(show_id,''), item_id)) FROM play_history WHERE started_at >= ?`, since).
 		Scan(&s.Plays, &s.Hours, &s.Users, &s.Titles); err != nil {
@@ -686,6 +794,7 @@ func (d *DB) Stats(ctx context.Context, since int64, days int, tzOffset int) (*P
 		}
 		s.ByHour[hour%24]++
 		s.ByWeekday[wd%7]++
+		s.ByWeekHour[(wd+6)%7][hour%24]++
 		srcRes[ResLabel(height)]++
 		if cls == "transcode" && !videoCopy {
 			outRes[ResLabel(outHeight)]++

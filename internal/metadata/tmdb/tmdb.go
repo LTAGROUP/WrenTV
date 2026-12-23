@@ -273,6 +273,10 @@ type Movie struct {
 			ISO31661     string `json:"iso_3166_1"`
 			ReleaseDates []struct {
 				Certification string `json:"certification"`
+				// Type is 1 premiere, 2 limited, 3 theatrical, 4 digital,
+				// 5 physical, 6 TV.
+				Type        int    `json:"type"`
+				ReleaseDate string `json:"release_date"`
 			} `json:"release_dates"`
 		} `json:"results"`
 	} `json:"release_dates"`

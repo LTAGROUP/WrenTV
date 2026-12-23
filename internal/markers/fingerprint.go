@@ -12,9 +12,10 @@ import (
 	"math"
 	"math/bits"
 	"math/cmplx"
-	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/LTAGROUP/wrentv/internal/proc"
 )
 
 // Fingerprints are 32-bit sub-fingerprints in the style of Haitsma & Kalker:
@@ -33,16 +34,16 @@ const (
 // Extract decodes [start, start+dur) of a file's default audio track with
 // ffmpeg and returns its fingerprint.
 func Extract(ctx context.Context, ffmpeg, path string, start, dur float64) ([]uint32, error) {
-	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1"}
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1", "-filter_threads", "1"}
 	if start > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(start, 'f', 3, 64))
 	}
 	args = append(args, "-i", path, "-t", strconv.FormatFloat(dur, 'f', 3, 64),
 		"-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", strconv.Itoa(SampleRate), "-f", "s16le", "-")
-	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	cmd := proc.Command(ctx, ffmpeg, args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
+	if err := proc.Run(cmd, proc.Background); err != nil {
 		return nil, fmt.Errorf("ffmpeg: %v: %s", err, strings.TrimSpace(errb.String()))
 	}
 	pcm := make([]int16, out.Len()/2)

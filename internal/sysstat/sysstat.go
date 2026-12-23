@@ -5,9 +5,13 @@
 package sysstat
 
 import (
+	"context"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Sample is one reading. CPU figures are percentages of the whole machine
@@ -18,6 +22,11 @@ type Sample struct {
 	Mem     uint64  `json:"mem"`
 	ProcCPU float64 `json:"procCpu"`
 	ProcMem uint64  `json:"procMem"`
+	// Network traffic in bytes a second and how busy the graphics card is
+	// (percent), left out where they can't be read.
+	NetDown *float64 `json:"netDown,omitempty"`
+	NetUp   *float64 `json:"netUp,omitempty"`
+	GPU     *float64 `json:"gpu,omitempty"`
 }
 
 // Info describes what the samples measure.
@@ -34,6 +43,53 @@ type Info struct {
 	// Limits a container runs under (0 when unlimited).
 	MemLimit uint64  `json:"memLimit,omitempty"`
 	CPULimit float64 `json:"cpuLimit,omitempty"` // cores
+}
+
+// mean averages a figure over the samples that have it.
+func mean(xs []Sample, of func(Sample) *float64) *float64 {
+	var sum float64
+	n := 0
+	for _, x := range xs {
+		if v := of(x); v != nil {
+			sum += *v
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	sum /= float64(n)
+	return &sum
+}
+
+// netCounter turns running byte totals into rates.
+type netCounter struct {
+	down, up uint64
+	at       time.Time
+}
+
+func (c *netCounter) rates(down, up uint64, now time.Time) (*float64, *float64) {
+	prev := *c
+	*c = netCounter{down, up, now}
+	secs := now.Sub(prev.at).Seconds()
+	// A counter that went backwards is an interface that came or went.
+	if prev.at.IsZero() || secs <= 0 || down < prev.down || up < prev.up {
+		return nil, nil
+	}
+	d, u := float64(down-prev.down)/secs, float64(up-prev.up)/secs
+	return &d, &u
+}
+
+// virtual says whether an interface only carries traffic that is counted
+// again on a real one (or never leaves the machine).
+func virtual(name string) bool {
+	for _, p := range []string{"lo", "docker", "veth", "br-", "virbr", "tun", "tap", "wg", "tailscale", "utun", "bridge",
+		"awdl", "llw", "gif", "stf", "anpi", "ap"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // probe reads the platform; implementations keep what they need for deltas.
@@ -62,7 +118,7 @@ const (
 func Start() *Sampler {
 	s := &Sampler{p: newProbe(), started: time.Now()}
 	s.p.sample() // prime the deltas
-	go s.run()
+	safe.Loop(context.Background(), "system stats", func(context.Context) { s.run() })
 	return s
 }
 
@@ -101,6 +157,9 @@ func average(xs []Sample) Sample {
 	a.T = xs[0].T / 60 * 60
 	a.CPU, a.ProcCPU = a.CPU/n, a.ProcCPU/n
 	a.Mem, a.ProcMem = a.Mem/uint64(len(xs)), a.ProcMem/uint64(len(xs))
+	a.NetDown = mean(xs, func(x Sample) *float64 { return x.NetDown })
+	a.NetUp = mean(xs, func(x Sample) *float64 { return x.NetUp })
+	a.GPU = mean(xs, func(x Sample) *float64 { return x.GPU })
 	return a
 }
 

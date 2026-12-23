@@ -8,34 +8,51 @@
 package thumbs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/LTAGROUP/wrentv/internal/idle"
+	"github.com/LTAGROUP/wrentv/internal/proc"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Width of each frame; height follows the video.
 const Width = 320
 
+// How long a set is held back while someone watches, so it is late rather
+// than never made, and how often it looks again.
+var (
+	gateMost  = 6 * time.Hour
+	gateCheck = 2 * time.Second
+)
+
+// wantedFor is how long a viewer's last look keeps their file's frames going.
+const wantedFor = 10 * time.Minute
+
 type Manager struct {
 	Dir    string
 	FFmpeg string
+	// Gate holds sets nobody is looking at while something is playing.
+	Gate *idle.Gate
 
 	mu      sync.Mutex
 	running map[string]bool
+	wanted  map[string]time.Time // files a viewer has asked frames of
 	// One set at a time keeps the CPU (and a stream's bandwidth) for playback.
 	slot chan struct{}
 }
 
 func New(dir, ffmpeg string) *Manager {
-	return &Manager{Dir: dir, FFmpeg: ffmpeg, running: map[string]bool{}, slot: make(chan struct{}, 1)}
+	return &Manager{Dir: dir, FFmpeg: ffmpeg, running: map[string]bool{}, wanted: map[string]time.Time{}, slot: make(chan struct{}, 1)}
 }
 
 // Job describes one file's frames.
@@ -46,6 +63,9 @@ type Job struct {
 	Remote   bool    // read over the network: fewer frames
 	// Filter turns the decoded frame into SDR at Width (scaling, tone mapping).
 	Filter string
+	// Urgent means a viewer is waiting for these: don't hold them back. Asking
+	// Nearest for a frame marks a file the same way.
+	Urgent bool
 }
 
 type manifest struct {
@@ -77,6 +97,9 @@ func (m *Manager) Start(ctx context.Context, j Job) (interval float64) {
 		}
 		interval = mf.Interval
 	}
+	if j.Urgent {
+		m.want(j.FileID)
+	}
 	m.mu.Lock()
 	if m.running[j.FileID] {
 		m.mu.Unlock()
@@ -90,20 +113,11 @@ func (m *Manager) Start(ctx context.Context, j Job) (interval float64) {
 	}
 	count := int(j.Duration/interval) + 1
 	m.write(dir, manifest{Interval: interval, Count: count})
-	go func() {
+	safe.Go("seek thumbnails", func() {
 		defer m.finish(j.FileID)
-		select {
-		case m.slot <- struct{}{}:
-			defer func() { <-m.slot }()
-		case <-ctx.Done():
-			return
-		}
 		start := time.Now()
 		made := 0
 		for _, n := range order(count) {
-			if ctx.Err() != nil {
-				return
-			}
 			out := m.Frame(j.FileID, n)
 			if _, err := os.Stat(out); err == nil {
 				continue
@@ -113,7 +127,14 @@ func (m *Manager) Start(ctx context.Context, j Job) (interval float64) {
 				t = math.Min(2, j.Duration/2) // the very first frame is often black
 			}
 			t = math.Min(t, math.Max(0, j.Duration-5)) // the last point can be the very end, past the last keyframe
-			if err := m.cut(ctx, j, t, out); err != nil {
+			// One frame at a time, so a set held back never blocks one that a
+			// viewer is waiting for.
+			if !m.turn(ctx, j.FileID, start) {
+				return
+			}
+			err := m.cut(ctx, j, t, out)
+			<-m.slot
+			if err != nil {
 				if ctx.Err() == nil {
 					slog.Debug("thumbnail", "file", j.FileID, "t", t, "err", err)
 				}
@@ -123,8 +144,46 @@ func (m *Manager) Start(ctx context.Context, j Job) (interval float64) {
 		}
 		m.write(dir, manifest{Interval: interval, Count: count, Done: true})
 		slog.Info("seek thumbnails ready", "file", j.FileID, "frames", made, "took", time.Since(start).Round(time.Second))
-	}()
+	})
 	return interval
+}
+
+// turn waits until a set may cut its next frame, and takes the slot. It is
+// false when ctx has ended.
+func (m *Manager) turn(ctx context.Context, fileID string, began time.Time) bool {
+	for ctx.Err() == nil {
+		if m.Gate.Busy() && !m.isWanted(fileID) && time.Since(began) < gateMost {
+			select {
+			case <-ctx.Done():
+			case <-time.After(gateCheck):
+			}
+			continue
+		}
+		select {
+		case m.slot <- struct{}{}:
+			return true
+		case <-ctx.Done():
+		}
+	}
+	return false
+}
+
+func (m *Manager) want(fileID string) {
+	now := time.Now()
+	m.mu.Lock()
+	fresh := now.Sub(m.wanted[fileID]) < wantedFor
+	m.wanted[fileID] = now
+	m.mu.Unlock()
+	if !fresh {
+		// Remembered on disk, so Trim knows what was watched before a restart.
+		_ = os.Chtimes(m.dir(fileID), now, now)
+	}
+}
+
+func (m *Manager) isWanted(fileID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return time.Since(m.wanted[fileID]) < wantedFor
 }
 
 // Frame is where frame n lives (it may not exist yet).
@@ -134,6 +193,7 @@ func (m *Manager) Frame(fileID string, n int) string {
 
 // Nearest is the closest made frame to n, searching outward.
 func (m *Manager) Nearest(fileID string, n int) (string, bool) {
+	m.want(fileID)
 	mf, ok := m.read(m.dir(fileID))
 	if !ok || n < 0 || n >= mf.Count {
 		return "", false
@@ -160,12 +220,15 @@ func (m *Manager) cut(ctx context.Context, j Job, t float64, out string) error {
 		vf = "scale=" + strconv.Itoa(Width) + ":-2,format=yuvj420p"
 	}
 	tmp := out + ".tmp.jpg"
-	cmd := exec.CommandContext(cctx, m.FFmpeg, "-nostdin", "-v", "error", "-skip_frame", "nokey", "-noaccurate_seek",
+	cmd := proc.Command(cctx, m.FFmpeg, "-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1",
+		"-skip_frame", "nokey", "-noaccurate_seek",
 		"-ss", strconv.FormatFloat(t, 'f', 2, 64), "-i", j.Input,
-		"-map", "0:v:0", "-an", "-sn", "-dn", "-frames:v", "1", "-vf", vf, "-q:v", "6", "-y", tmp)
-	if b, err := cmd.CombinedOutput(); err != nil {
+		"-map", "0:v:0", "-an", "-sn", "-dn", "-frames:v", "1", "-vf", vf, "-q:v", "6", "-threads", "1", "-y", tmp)
+	var b bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &b, &b
+	if err := proc.Run(cmd, proc.Background); err != nil {
 		os.Remove(tmp)
-		return fmt.Errorf("%w: %s", err, b)
+		return fmt.Errorf("%w: %s", err, b.Bytes())
 	}
 	return os.Rename(tmp, out)
 }

@@ -1,11 +1,9 @@
 import { api, account, claimServer, local, state, saveSession, isSupabase, usingAccount, img, ApiError, listenEvents } from './api.js';
 import { esc, $, $$, el, toast, icons, fmtRuntime, fmtDuration, fmtSize } from './ui.js';
 import { openPlayer } from './player.js';
-import * as manage from './manage.js';
 import * as browse from './browse.js';
 import * as ambient from './ambient.js';
 import * as layouts from './layouts.js';
-import { viewStats } from './stats.js';
 import { viewLive } from './live.js';
 
 const app = $('#app');
@@ -13,9 +11,16 @@ let libraries = [];
 
 // ---------------------------------------------------------------- routing
 
+// The player lives under /watch; the server's console has the rest of the
+// address space. Pages here are named without it ("/item/…"), so only here()
+// and go() know. /link stays where TVs and phones expect it.
+const BASE = '/watch';
+export const here = () => (location.pathname.startsWith(BASE) ? location.pathname.slice(BASE.length) || '/' : location.pathname);
+
 export function go(path, replace = false) {
   popped = false;
-  if (location.pathname + location.search !== path) history[replace ? 'replaceState' : 'pushState'](null, '', path);
+  const full = /^\/link(\?|$)/.test(path) ? path : BASE + (path === '/' ? '' : path);
+  if (location.pathname + location.search !== full) history[replace ? 'replaceState' : 'pushState'](null, '', full);
   render();
 }
 window.addEventListener('popstate', () => { popped = true; render(); });
@@ -27,7 +32,7 @@ let shown = '';     // the path of the page that has finished loading
 let under = null;   // { path, title, nodes, y } of the page under the results
 const isSearch = (path) => /^\/search$/.test(path.split('?')[0]);
 // Live pages keep their own timers and streams, so they start afresh.
-const keeps = (path) => !/\/(live|manage)(\/|\?|$)/.test(path);
+const keeps = (path) => !/^\/live(\/|\?|$)/.test(path);
 
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a[href^="/"]');
@@ -61,14 +66,8 @@ const routes = [
   [/^\/person\/(\d+)$/, browse.viewPerson],
   [/^\/studio\/(\d+)$/, browse.viewStudio],
   [/^\/account$/, browse.viewAccount],
-  [/^\/manage\/stats$/, viewStats, true],
   [/^\/item\/([^/]+)$/, viewItem],
   [/^\/search$/, viewSearch],
-  [/^\/manage\/?$/, manage.viewStatus, true],
-  [/^\/manage\/libraries$/, manage.viewLibraries, true],
-  [/^\/manage\/users$/, manage.viewUsers, true],
-  [/^\/manage\/downloads$/, manage.viewDownloads, true],
-  [/^\/manage\/settings$/, manage.viewSettings, true],
 ];
 
 export const canStream = () => !!(state.server?.streaming && state.limits?.canStream);
@@ -173,11 +172,16 @@ async function render() {
     }
   }
   // A TV's sign-in code (from its QR code) is approved on its own page.
-  if (location.pathname === '/link') return viewLink();
-  for (const [re, view, admin] of routes) {
-    const m = location.pathname.match(re);
+  if (here() === '/link') return viewLink();
+  // Signed in on the way to the console.
+  const next = new URLSearchParams(location.search).get('next');
+  if (next && isAdmin()) {
+    const to = URL.parse ? URL.parse(next, location.origin) : (() => { try { return new URL(next, location.origin); } catch { return null; } })();
+    if (to?.origin === location.origin) return location.replace(to.pathname + to.search + to.hash);
+  }
+  for (const [re, view] of routes) {
+    const m = here().match(re);
     if (!m) continue;
-    if (admin && !isAdmin()) return go('/', true);
     return shell(() => view(...m.slice(1)), seq);
   }
   go('/', true);
@@ -237,7 +241,7 @@ function bindForm(onSubmit) {
 function viewSignIn(mode = 'in') {
   const srv = state.server;
   if (!isSupabase() || mode === 'local') {
-    authCard(`<p class="muted">${location.pathname === '/link' ? 'Sign in to approve your TV.' : `Sign in to <b>${esc(srv.name)}</b>${isSupabase() ? ' with the username the server admin gave you' : ''}.`}</p>
+    authCard(`<p class="muted">${here() === '/link' ? 'Sign in to approve your TV.' : `Sign in to <b>${esc(srv.name)}</b>${isSupabase() ? ' with the username the server admin gave you' : ''}.`}</p>
       <form><div class="field"><label>Username</label><input name="username" autocomplete="username" required></div>
       <div class="field"><label>Password</label><input name="password" type="password" autocomplete="current-password" required></div>
       <p class="error" hidden></p><button class="btn primary lg" style="width:100%">Sign in</button></form>
@@ -246,7 +250,7 @@ function viewSignIn(mode = 'in') {
     return bindForm(async (v) => { await local.login(v.username, v.password); render(); });
   }
   const up = mode === 'up';
-  const linking = location.pathname === '/link';
+  const linking = here() === '/link';
   authCard(`<p class="muted">${up ? 'Create your Wren TV account.' : linking ? 'Sign in with your Wren TV account to sign in your TV.' : `Sign in with your Wren TV account to use <b>${esc(srv.name)}</b>.`}</p>
     <form>${up ? '<div class="field"><label>Name</label><input name="name" autocomplete="name" required></div>' : ''}
     <div class="field"><label>Email</label><input name="email" type="email" autocomplete="email" required></div>
@@ -285,7 +289,7 @@ function viewClaim() {
     await claimServer(v.code.trim());
     state.server = await api('/api/server');
     toast('Server claimed. Welcome to Wren TV!');
-    go('/manage/libraries');
+    location.assign('/libraries');
   });
 }
 
@@ -401,15 +405,9 @@ async function shell(view, seq) {
           ${libraries.some((l) => l.type === 'shows') ? `<a class="nav" href="/calendar" data-path="/calendar">${icons.calendar}<span>Calendar</span></a>` : ''}
           <div class="nav-title">Libraries</div>
           <div id="lib-nav">${libNav()}</div>`}
-        ${admin ? `<div class="nav-title">Manage</div>
-          <a class="nav" href="/manage" data-path="/manage">${icons.activity}<span>Dashboard</span></a>
-          <a class="nav" href="/manage/stats" data-path="/manage/stats">${icons.chart}<span>Stats</span></a>
-          <a class="nav" href="/manage/libraries" data-path="/manage/libraries">${icons.folder}<span>Libraries</span></a>
-          <a class="nav" href="/manage/users" data-path="/manage/users">${icons.users}<span>${isSupabase() ? 'Sharing' : 'Users'}</span></a>
-          ${state.server.streaming ? `<a class="nav" href="/manage/downloads" data-path="/manage/downloads">${icons.download}<span>Downloads</span></a>` : ''}
-          <a class="nav" href="/manage/settings" data-path="/manage/settings">${icons.settings}<span>Settings</span></a>` : ''}
-        <div class="spacer"></div>
+<div class="spacer"></div>
         <a class="nav" href="/layouts" data-path="/layouts">${icons.stack}<span>Layouts</span></a>
+        ${admin ? `<a class="nav" href="/" target="_self">${icons.server}<span>Manage server</span></a>` : ''}
         <div class="account"><div class="avatar">${esc((name[0] || '?').toUpperCase())}</div>
           <div style="min-width:0;flex:1"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(name)}</div>
           <div class="small muted">${esc(u?.role || '')}</div></div>
@@ -431,22 +429,22 @@ async function shell(view, seq) {
       if (!q) return;
       e.target.querySelector('input').blur(); // puts a phone's keyboard away
       // Searching again replaces the results, so Back still leaves them.
-      go('/search?q=' + encodeURIComponent(q), isSearch(location.pathname));
+      go('/search?q=' + encodeURIComponent(q), isSearch(here()));
     };
     // Emptying the box leaves the results.
     $('#search-form input').oninput = (e) => {
-      if (!e.target.value && isSearch(location.pathname) && under) history.back();
+      if (!e.target.value && isSearch(here()) && under) history.back();
     };
   }
   for (const a of $$('.nav[data-path]')) {
     const p = a.dataset.path;
-    const here = location.pathname;
-    a.classList.toggle('active', p === '/' ? here === '/' : here === p || (p !== '/manage' && here.startsWith(p + '/'))
-      || (p === '/genres' && here === '/genre') || (p === '/collections' && here.startsWith('/collection/')));
+    const at = here();
+    a.classList.toggle('active', p === '/' ? at === '/' : at === p || at.startsWith(p + '/')
+      || (p === '/genres' && at === '/genre') || (p === '/collections' && at.startsWith('/collection/')));
   }
   const page = $('#page');
-  ambient.route(location.pathname);
-  const path = location.pathname + location.search;
+  ambient.route(here());
+  const path = here() + location.search;
   if (isSearch(path)) {
     // Coming back from a result, the page under the results is still the first one.
     if (!popped && shown && !isSearch(shown) && keeps(shown)) {
@@ -605,7 +603,7 @@ async function viewHome() {
   const home = await api('/api/home');
   if (!libraries.length) {
     return `<div class="empty"><h2>No libraries yet</h2><p>${isAdmin() ? 'Add a folder with your movies or shows to get started.' : 'The server owner hasn\'t shared any libraries with you yet.'}</p>
-      ${isAdmin() ? '<a class="btn primary" href="/manage/libraries">Add a library</a>' : ''}</div>`;
+      ${isAdmin() ? '<a class="btn primary" href="/libraries" target="_self">Add a library</a>' : ''}</div>`;
   }
   const featured = pickFeatured(home);
   let html = featured ? featureHero(featured) : '';
@@ -635,7 +633,7 @@ async function viewDiscoverHome() {
   const home = await api('/api/discover/home');
   if (!home.enabled) {
     return `<div class="empty"><h2>Discovery needs TMDB</h2><p>${isAdmin() ? 'Add a TMDB API key in Settings to fill the home page.' : 'The server owner hasn\'t set up TMDB yet.'}</p>
-      ${isAdmin() ? '<a class="btn primary" href="/manage/settings">Open settings</a>' : ''}</div>`;
+      ${isAdmin() ? '<a class="btn primary" href="/settings" target="_self">Open settings</a>' : ''}</div>`;
   }
   let html = home.hero.length ? discoverHero(home.hero) : '';
   if (home.continueWatching.length) html += shelf('Continue Watching', home.continueWatching.map(wideCard).join(''));
@@ -1034,13 +1032,7 @@ async function viewItem(id) {
   }
   actions += `<button class="btn lg${isWatched(it) ? ' on' : ''}" data-act="watched">${isWatched(it) ? '✓ Watched' : 'Mark Watched'}</button>`;
   if (playable && d.canDownload && (d.files?.length || d.streaming)) actions += `<button class="btn lg" data-act="download" title="Save to this device">${icons.download} Download</button>`;
-  if (isAdmin() && d.streaming) {
-    actions += `<button class="btn lg" data-act="serverdl" title="Save as a file in your library">Download to server</button>`;
-    if (it.kind !== 'show' || d.children?.length) actions += `<button class="btn lg" data-act="restream" title="Forget saved streams and look again">Find new streams</button>`;
-  }
-  if (isAdmin() && top) {
-    actions += `<button class="btn lg" data-act="collect">${icons.plus} Collection</button><button class="btn lg" data-act="match">Fix match</button>`;
-  }
+  if (isAdmin()) actions += `<a class="btn lg" href="/libraries/title/${esc(it.id)}" target="_self" title="Match, streams, collections and downloads">${icons.settings} Manage</a>`;
 
   // What will play: version, audio and subtitles, from the viewer's settings
   // unless they pick another version.
@@ -1095,7 +1087,6 @@ async function viewItem(id) {
   const version = () => $('[data-version]', node)?.value || undefined;
   act('resume', () => openPlayer(it.id, { start: resumeAt, fileId: version(), onClose: () => render() }));
   act('start', () => openPlayer(it.id, { start: 0, fileId: version(), onClose: () => render() }));
-  act('collect', () => browse.addToCollection(it));
   act('next', () => openPlayer(d.nextEpisode.id, { resume: true, onClose: () => render() }));
   act('watched', async () => {
     await api(`/api/items/${it.id}/watched`, { method: 'POST', body: { watched: !isWatched(it) } });
@@ -1109,23 +1100,7 @@ async function viewItem(id) {
       render();
     } catch (ex) { toast(ex.message); b.disabled = false; }
   });
-  act('match', () => manage.fixMatch(it));
   act('download', (e) => downloadToDevice(it, e.currentTarget, version()));
-  act('serverdl', async (e) => {
-    const b = e.currentTarget;
-    b.disabled = true;
-    try {
-      const r = await api(`/api/items/${it.id}/server-download`, { method: 'POST' });
-      toast(r.queued > 1 ? `${r.queued} episodes queued for download` : 'Queued for download');
-    } catch (ex) { toast(ex.message); }
-    b.disabled = false;
-  });
-  act('restream', async () => {
-    if (!(await manage.confirmForget(it))) return;
-    await api(`/api/items/${it.id}/streams`, { method: 'DELETE' });
-    toast('Saved streams cleared. The next play looks again.');
-    render();
-  });
   const pick = $('#season', node);
   if (pick) {
     const loadSeason = async () => {
@@ -1224,7 +1199,7 @@ async function loadExtras(it, node) {
   if (!x) { cast.remove(); more.remove(); return; }
   const r = $('#ratings', node);
   r.innerHTML = ratingsHtml(x.ratings);
-  if (!x.omdb && isAdmin()) r.insertAdjacentHTML('beforeend', '<span class="hint">Add an OMDb key in <a href="/manage/settings">Settings</a> for IMDb and Rotten Tomatoes scores.</span>');
+  if (!x.omdb && isAdmin()) r.insertAdjacentHTML('beforeend', '<span class="hint">Add an OMDb key in <a href="/settings" target="_self">Settings</a> for IMDb and Rotten Tomatoes scores.</span>');
   if (x.trailer) {
     const b = $('[data-act=trailer]', node);
     b.hidden = false;

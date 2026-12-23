@@ -8,10 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/LTAGROUP/wrentv/internal/proc"
 )
 
 // ---------- video segment timing ----------
@@ -89,20 +90,20 @@ func (r *remuxer) keyframe(ctx context.Context, i int) (keyInfo, error) {
 	}
 	args := []string{"-v", "error", "-select_streams", fmt.Sprintf("v:%d", v.TypeIdx),
 		"-read_intervals", interval, "-show_entries", "packet=pts_time", "-of", "csv=p=0"}
-	in := s.Src.Input()
+	in := s.source().Input()
 	if strings.HasPrefix(in, "http://") || strings.HasPrefix(in, "https://") {
 		args = append(args, "-rw_timeout", "20000000")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, s.m.cfg.FFprobe, append(args, in)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return keyInfo{}, fmt.Errorf("ffprobe keyframe %d: %v: %s", i, err, strings.TrimSpace(stderr.String()))
+	cmd := proc.Command(ctx, s.m.cfg.FFprobe, append(args, in)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := proc.Run(cmd, 0); err != nil {
+		return keyInfo{}, &ffmpegError{fmt.Sprintf("ffprobe keyframe %d", i), err, stderr.String()}
 	}
-	k, err = parseKeyframe(out)
+	out := stdout.Bytes()
+	k, err := parseKeyframe(out)
 	if err != nil {
 		return keyInfo{}, fmt.Errorf("keyframe %d: %w", i, err)
 	}

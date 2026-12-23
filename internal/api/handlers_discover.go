@@ -46,7 +46,7 @@ func viewOf(t tmdb.Title, mediaType string) titleView {
 func (s *Server) linkLibrary(ctx context.Context, r *http.Request, views []titleView, inLibraryFirst bool) []titleView {
 	_, ids, err := s.visibleLibraries(r)
 	if err != nil || len(views) == 0 {
-		return views
+		return s.allowedViews(ctx, views)
 	}
 	byKind := map[string][]int{}
 	for _, v := range views {
@@ -82,7 +82,7 @@ func (s *Server) linkLibrary(ctx context.Context, r *http.Request, views []title
 			out = append(out, v)
 		}
 	}
-	return append(in, out...)
+	return s.allowedViews(ctx, append(in, out...))
 }
 
 type castView struct {

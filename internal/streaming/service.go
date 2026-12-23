@@ -33,8 +33,11 @@ import (
 
 	"github.com/LTAGROUP/wrentv/internal/config"
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/idle"
 	"github.com/LTAGROUP/wrentv/internal/library"
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
+	"github.com/LTAGROUP/wrentv/internal/ops"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 	"github.com/LTAGROUP/wrentv/internal/stream"
 	"github.com/LTAGROUP/wrentv/internal/usenet"
 	"github.com/LTAGROUP/wrentv/internal/webhook"
@@ -56,6 +59,8 @@ type Deps struct {
 	Hooks    *webhook.Sender
 	Server   func() webhook.Server
 	HTTPPort int
+	// Ops is told what goes wrong and what recovers; nil records nothing.
+	Ops *ops.Log
 }
 
 type Service struct {
@@ -76,6 +81,7 @@ type Service struct {
 	// kept here: finding the torrent again resets the stream's own count.
 	cdnFails  map[string]int
 	lookups   map[string]*lookup
+	unreached map[string]time.Time // streams whose source didn't answer
 	refreshed map[string]time.Time
 	limKey    string
 	global    *rate.Limiter
@@ -88,7 +94,28 @@ type Service struct {
 	dlRunning map[string]*runningDownload
 
 	testProviders []Provider // tests replace the debrid services
+
+	health     health
+	bad        badList
+	stragglers stragglers
+	chunkPool  chunkPool
+	accounts   accountCache
+	profiles   profileCache
+	room       roomAsked
+	// stallAfter and resumeDelay override how a broken stream is picked up;
+	// tests shorten them.
+	stallAfter, resumeDelay time.Duration
+	// nextQ holds the episode after the one playing, which is looked up
+	// even while someone watches.
+	nextQ chan string
+	gate  atomic.Pointer[idle.Gate]
 }
+
+// SetIdle sets what holds background lookups and downloads back while
+// someone watches.
+func (s *Service) SetIdle(g *idle.Gate) { s.gate.Store(g) }
+
+func (s *Service) idleGate() *idle.Gate { return s.gate.Load() }
 
 type cachedLink struct {
 	url      string
@@ -110,7 +137,7 @@ type lookup struct {
 
 func New(d Deps) *Service {
 	return &Service{
-		Deps: d, sources: map[string]http.Handler{}, links: map[string]cachedLink{}, pending: map[string]cachedLink{}, cdnFails: map[string]int{}, lookups: map[string]*lookup{},
+		Deps: d, nextQ: make(chan string, 100), health: health{db: d.DB, ops: d.Ops}, bad: badList{db: d.DB}, sources: map[string]http.Handler{}, links: map[string]cachedLink{}, pending: map[string]cachedLink{}, cdnFails: map[string]int{}, lookups: map[string]*lookup{}, unreached: map[string]time.Time{},
 		refreshed: map[string]time.Time{}, prefetchQ: make(chan string, 1000), queued: map[string]bool{},
 		dlKick: make(chan struct{}, 1), dlRunning: map[string]*runningDownload{}, newsUsage: &newsTally{db: d.DB},
 	}
@@ -126,14 +153,16 @@ func (s *Service) cfg() *config.StreamingConfig {
 // Start runs the prefetch workers and the download queue.
 func (s *Service) Start(ctx context.Context) {
 	for i := 0; i < 8; i++ {
-		go s.prefetchWorker(ctx, i)
+		safe.Loop(ctx, "stream lookups", func(ctx context.Context) { s.prefetchWorker(ctx, i) })
 	}
-	go s.downloadLoop(ctx)
-	go s.watchlistLoop(ctx)
-	go func() {
+	safe.Loop(ctx, "downloads", s.downloadLoop)
+	safe.Loop(ctx, "watchlist lookups", s.watchlistLoop)
+	safe.Loop(ctx, "source usage", s.health.run)
+	safe.Loop(ctx, "stream upkeep", s.upkeepLoop)
+	safe.Go("news usage", func() {
 		<-ctx.Done()
 		s.newsUsage.Flush()
-	}()
+	})
 	if s.Active() {
 		_, _ = s.Libraries(ctx)
 	}
@@ -146,8 +175,21 @@ func (s *Service) keys() map[string]string {
 	return map[string]string{"torbox": c.TorBoxKey, "alldebrid": c.AllDebridKey, "realdebrid": c.RealDebridKey}
 }
 
-// Providers returns the configured debrid providers, rebuilt when keys change.
+// Providers returns the configured debrid providers, rebuilt when keys
+// change. Each is behind its breaker.
 func (s *Service) Providers() []Provider {
+	raw := s.rawProviders()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]Provider, len(raw))
+	for i, p := range raw {
+		out[i] = s.watch(p)
+	}
+	return out
+}
+
+func (s *Service) rawProviders() []Provider {
 	c := s.cfg()
 	key := strings.Join(c.ProviderOrder, ",") + "|" + c.TorBoxKey + "|" + c.AllDebridKey + "|" + c.RealDebridKey
 	s.mu.Lock()
@@ -176,6 +218,9 @@ func (s *Service) provider(name string) Provider {
 // something to play from: a debrid key, Usenet, or an addon. Addons like
 // StreamNZB serve their own play links, with no debrid account.
 func (s *Service) Active() bool {
+	if s.Cfg == nil {
+		return false // not set up, as in tests of what's around it
+	}
 	return s.cfg().Enabled && (len(s.Providers()) > 0 || s.usenetOn() || len(s.addons()) > 0) && s.TMDB.Enabled()
 }
 
@@ -278,9 +323,9 @@ const standInRank = 100
 func (s *Service) qualities() []string {
 	q := s.cfg().Qualities
 	if len(q) == 0 {
-		return []string{"2160p", "1080p"}
+		q = []string{"2160p", "1080p"}
 	}
-	return q
+	return s.withProfileQualities(q)
 }
 
 // perQuality is how many streams each quality keeps.
@@ -378,7 +423,7 @@ func (s *Service) AddTitle(ctx context.Context, kind string, tmdbID int) (*db.It
 		s.mu.Unlock()
 		// A long-running show has a season request each, so the page opens
 		// now and the seasons follow (item.updated) once they're in.
-		go func() {
+		safe.Go("new show", func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			s.syncEpisodes(ctx, it, show)
@@ -389,9 +434,9 @@ func (s *Service) AddTitle(ctx context.Context, kind string, tmdbID int) (*db.It
 			if err := s.DB.ApplyExternalProgressFor(ctx, "show", tmdbID); err != nil {
 				slog.Warn("apply paused", "show", tmdbID, "err", err)
 			}
-		}()
+		})
 	} else {
-		go func() {
+		safe.Go("new movie", func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			if err := s.DB.ApplyExternalWatchedFor(ctx, "movie", tmdbID); err != nil {
@@ -400,7 +445,7 @@ func (s *Service) AddTitle(ctx context.Context, kind string, tmdbID int) (*db.It
 			if err := s.DB.ApplyExternalProgressFor(ctx, "movie", tmdbID); err != nil {
 				slog.Warn("apply paused", "movie", tmdbID, "err", err)
 			}
-		}()
+		})
 	}
 	s.Hub.Publish(library.Event{Type: "item.added", LibraryID: lib.ID, ItemID: it.ID})
 	return it, nil
@@ -419,7 +464,7 @@ func (s *Service) MaybeRefresh(show *db.Item) {
 	}
 	s.refreshed[show.ID] = time.Now()
 	s.mu.Unlock()
-	go func() {
+	safe.Go("show refresh", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		sh, err := s.TMDB.Show(ctx, show.TMDBID)
@@ -427,7 +472,7 @@ func (s *Service) MaybeRefresh(show *db.Item) {
 			return
 		}
 		s.syncEpisodes(ctx, show, sh)
-	}()
+	})
 }
 
 // syncEpisodes creates the aired seasons and episodes of a show.
@@ -451,6 +496,7 @@ func (s *Service) syncEpisodes(ctx context.Context, show *db.Item, sh *tmdb.Show
 		wg.Add(1)
 		go func(i, n int) {
 			defer wg.Done()
+			defer safe.Recover("season details")
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			data, err := s.TMDB.Season(ctx, sh.ID, n)
@@ -556,6 +602,60 @@ func (s *Service) Ensure(ctx context.Context, it *db.Item, wait time.Duration) (
 	}
 }
 
+// How long a stream whose source couldn't be reached is looked past, and how
+// often a backup is searched for.
+const reachAgain = 2 * time.Minute
+
+func (s *Service) outOfReach(streamID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, ok := s.unreached[streamID]
+	return ok && time.Since(at) < reachAgain
+}
+
+// FindBackup looks for a stream to use while a title's own one can't be
+// reached, which stays stored. It reports whether a lookup is running.
+func (s *Service) FindBackup(it *db.Item, streamID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, at := range s.unreached {
+		if time.Since(at) >= reachAgain {
+			delete(s.unreached, id)
+		}
+	}
+	_, looked := s.unreached[streamID]
+	if s.lookups[it.ID] != nil {
+		return true
+	}
+	if looked {
+		return false
+	}
+	s.unreached[streamID] = time.Now()
+	s.startLookup(it, true)
+	return true
+}
+
+// LookingUp says whether a title's streams are being looked for.
+func (s *Service) LookingUp(itemID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lookups[itemID] != nil
+}
+
+// Backups says which of a title's streams are of the kind that plays second.
+func (s *Service) Backups(ctx context.Context, itemID string) map[string]bool {
+	first := s.cfg().First()
+	if first == config.FirstBest {
+		return nil
+	}
+	out := map[string]bool{}
+	sts, _ := s.DB.StreamsForItem(ctx, itemID)
+	for _, st := range sts {
+		out[st.ID] = (st.Kind == "usenet") != (first == config.FirstUsenet)
+	}
+	return out
+}
+
 // topUp looks for more choices for an item that has fewer than it keeps,
 // as when a stream was dropped. Recent lookups aren't repeated.
 func (s *Service) topUp(it *db.Item) {
@@ -574,20 +674,31 @@ func (s *Service) topUp(it *db.Item) {
 func (s *Service) startLookup(it *db.Item, urgent bool) *lookup {
 	lk := &lookup{done: make(chan struct{}), ready: make(chan struct{}), urgent: urgent}
 	s.lookups[it.ID] = lk
-	go s.runLookup(it, lk)
+	safe.Go("stream lookup", func() { s.runLookup(it, lk) })
 	return lk
 }
 
 func (s *Service) runLookup(it *db.Item, lk *lookup) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	if lk.urgent {
+		ctx = withPurpose(ctx, PurposeOpen)
+	} else {
+		ctx = withPurpose(ctx, PurposePrefetch)
+	}
 	var once sync.Once
-	lk.found, lk.err = s.resolve(ctx, it, lk.urgent, func() {
-		once.Do(func() {
-			close(lk.ready)
-			s.Hub.Publish(library.Event{Type: "stream.updated", LibraryID: it.LibraryID, ItemID: it.ID})
+	// A panic must still end the lookup: players are waiting on it.
+	if err := safe.Call("stream lookup", func() error {
+		lk.found, lk.err = s.resolve(ctx, it, lk.urgent, func() {
+			once.Do(func() {
+				close(lk.ready)
+				s.Hub.Publish(library.Event{Type: "stream.updated", LibraryID: it.LibraryID, ItemID: it.ID})
+			})
 		})
-	})
+		return nil
+	}); err != nil {
+		lk.err = err
+	}
 	close(lk.done)
 	s.mu.Lock()
 	delete(s.lookups, it.ID)
@@ -637,7 +748,7 @@ type pick struct {
 
 // usenetProvider is the debrid service that serves Usenet, when Usenet is on.
 func (s *Service) usenetProvider() UsenetProvider {
-	if !s.cfg().Usenet {
+	if s.cfg().First() == config.FirstBest {
 		return nil
 	}
 	for _, p := range s.Providers() {
@@ -649,29 +760,47 @@ func (s *Service) usenetProvider() UsenetProvider {
 }
 
 // search asks the addons for streams and the indexers for Usenet posts.
-// When Usenet is preferred its posts come back apart, to be tried first.
+// When one kind goes first, Usenet posts come back apart.
 func (s *Service) search(ctx context.Context, q usenet.Query) (torrents, posts []Release, err error) {
-	var all, found []Release
-	var wg sync.WaitGroup
 	if why := s.usenetOff(); why != "" && why != "not set up" {
 		slog.Info("usenet skipped", "title", q.Title, "why", why)
 	}
+	var jobs []sourceJob
 	if s.usenetOn() {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			found = s.searchIndexers(ctx, q)
-		}()
+		jobs = s.indexerJobs(q)
 	}
-	if addons := s.addons(); len(addons) > 0 {
-		all, err = Search(ctx, addons, q.IMDB, q.Season, q.Episode)
+	noID := false
+	if len(s.addons()) > 0 {
+		if q.IMDB == "" {
+			noID = true
+		} else {
+			jobs = append(jobs, s.addonJobs(q)...)
+		}
 	}
-	wg.Wait()
-	all = append(all, found...)
-	if len(found) > 0 && len(all) == len(found) {
-		err = nil
+	usable := s.usable(ctx, jobs)
+	var found, rows []Release
+	var errs []string
+	for _, a := range s.gather(ctx, queryKey(q), usable) {
+		switch {
+		case !a.job.addon:
+			found = append(found, a.rels...)
+		case a.err != nil:
+			errs = append(errs, a.err.Error())
+		default:
+			rows = append(rows, a.rels...)
+		}
 	}
-	if !s.cfg().Usenet {
+	all := append(mergeAddon(rows), found...)
+	switch {
+	case len(all) > 0:
+	case noID:
+		err = errors.New("title has no IMDb id")
+	case len(errs) > 0:
+		err = errors.New("addons failed: " + strings.Join(errs, "; "))
+	case len(jobs) > 0 && len(usable) == 0:
+		err = errors.New("every source is paused or has stopped answering")
+	}
+	if s.cfg().First() == config.FirstBest {
 		return all, nil, err
 	}
 	for _, r := range all {
@@ -696,6 +825,8 @@ func releaseKey(r Release) string {
 	}
 	return ""
 }
+
+func isPost(r Release) bool { return r.Usenet || r.NZB != "" }
 
 // cacheState is what one provider said about the torrents of a lookup.
 type cacheState struct {
@@ -728,7 +859,7 @@ func (s *Service) checkCached(ctx context.Context, rels []Release, qualities []s
 		res, known, err := p.Check(ctx, hashes)
 		if err != nil {
 			slog.Debug("cache check", "provider", p.Name(), "err", err)
-			cs.busy.Store(errors.Is(err, ErrRateLimited))
+			cs.busy.Store(errors.Is(err, ErrRateLimited) || errors.Is(err, errSourceDown))
 		}
 		cs.known = known
 		for h, ok := range res {
@@ -739,16 +870,25 @@ func (s *Service) checkCached(ctx context.Context, rels []Release, qualities []s
 }
 
 // resolve looks up and stores the missing streams of an item: up to
-// perQuality per quality, Usenet first, then torrents, each in rank order.
+// perQuality per quality, Usenet first, then torrents (or the other way
+// round, as the owner chose), each in rank order. Streams whose source was
+// just found out of reach don't count, so a backup is found for them.
 // ready is called once the best quality has a stream, or once it can't be
 // found and another quality has one (see readyGrace). It returns how many streams the item has.
 func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready func()) (int, error) {
 	per := s.perQuality()
-	sts, _ := s.DB.StreamsForItem(ctx, it.ID)
+	all, _ := s.DB.StreamsForItem(ctx, it.ID)
+	var sts, away []*db.Stream
 	have := map[string][]*db.Stream{}
-	for _, st := range sts {
+	for _, st := range all {
+		if s.outOfReach(st.ID) {
+			away = append(away, st)
+			continue
+		}
+		sts = append(sts, st)
 		have[st.Quality] = append(have[st.Quality], st)
 	}
+	debridFirst := s.cfg().First() == config.FirstDebrid
 	var missing []string
 	for _, q := range s.qualities() {
 		if len(have[q]) < per {
@@ -764,16 +904,27 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 		return len(sts), err
 	}
 	t0 := time.Now()
+	hist := newLookupLog()
+	ctx = context.WithValue(ctx, historyKey{}, hist)
+	pinned := s.pinFor(ctx, it.ID)
 	rels, nzbs, err := s.search(ctx, s.usenetQuery(ctx, it, imdb, season, episode))
 	searched := time.Since(t0)
-	if err != nil && len(rels) == 0 {
+	if err != nil && len(rels) == 0 && len(nzbs) == 0 {
 		s.recordLookup(ctx, it.ID, len(sts), err)
+		s.saveHistory(it, urgent, t0, len(sts), err, hist)
 		return len(sts), err
 	}
 	if season == 0 {
+		for _, r := range slices.Concat(rels, nzbs) {
+			if tooShort(r, it.RuntimeMin) {
+				why(ctx, r, reasonTooShort)
+			}
+		}
 		rels, nzbs = bigEnough(rels, it.RuntimeMin), bigEnough(nzbs, it.RuntimeMin)
 	}
+	s.noteRanked(hist, slices.Concat(rels, nzbs), missing, season, pinned)
 	caches := s.checkCached(ctx, rels, missing, season)
+	wasUrgent := urgent
 
 	started := time.Now()
 	// Playback starts on the first stream of the best quality wanted, or
@@ -818,7 +969,10 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 		case q == best && any:
 			fire()
 		case got:
-			time.AfterFunc(readyGrace, fire)
+			time.AfterFunc(readyGrace, func() {
+				defer safe.Recover("stream ready")
+				fire()
+			})
 		}
 	}
 	var wg sync.WaitGroup
@@ -826,6 +980,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 		wg.Add(1)
 		go func(q string) {
 			defer wg.Done()
+			defer safe.Recover("stream lookup")
 			if q != best {
 				select {
 				case <-lead:
@@ -850,6 +1005,9 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 					skip["nzb:"+st.NZB] = true
 				}
 			}
+			for _, st := range away {
+				skip[releaseKey(Release{InfoHash: st.InfoHash, Link: st.Link, NZB: st.NZB})] = true
+			}
 			need := per - len(have[q])
 			// keep stores a stream that was found; qmu is held. A stand-in
 			// is a torrent found while posts are still being read: it's
@@ -857,7 +1015,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 			var qmu sync.Mutex
 			keep := func(r Release, p *pick, standIn bool) {
 				at := rank
-				if standIn {
+				if standIn || debridFirst && isPost(r) {
 					at = rank + standInRank
 				}
 				if err := s.store(ctx, it, q, at, p); err != nil {
@@ -865,6 +1023,12 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 					return
 				}
 				skip[releaseKey(r)], skip[sameRelease(r.Name)] = true, true
+				hist.note(r, outChosen, "", 0)
+				hist.mu.Lock()
+				if hist.winner == "" || q == best && !standIn {
+					hist.winner = r.Name
+				}
+				hist.mu.Unlock()
 				if !standIn {
 					rank++
 					need--
@@ -897,9 +1061,10 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 			var picks []*pick
 			var done, stored []bool
 			next := 0
-			postsDone := make(chan struct{})
+			postsDone, torrentsDone := make(chan struct{}), make(chan struct{})
 			go func() {
 				defer close(postsDone)
+				defer safe.Recover("usenet posts")
 				if q == best {
 					defer unlead()
 				}
@@ -909,7 +1074,22 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 				// unspent while the first finds enough. Each gets the
 				// full budget of tries and time.
 				tierAt := started
-				for _, order := range s.byIndexer(s.rank(nzbs, q, maxSize, season)) {
+				if debridFirst {
+					// Posts are the backup: they're read once the torrents
+					// fell short, or have found nothing for a while.
+					select {
+					case <-torrentsDone:
+					case <-time.After(torrentAfter):
+						qmu.Lock()
+						some := settled
+						qmu.Unlock()
+						if some {
+							<-torrentsDone
+						}
+					}
+					tierAt = time.Now()
+				}
+				for _, order := range s.tiers(pinned, s.rank(nzbs, q, maxSize, season)) {
 					qmu.Lock()
 					short := need > 0 && ctx.Err() == nil
 					from, since := len(tried), tierAt
@@ -918,14 +1098,18 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 						break
 					}
 					order = packsFirst(order, season)
-					go s.prefetchNZBs(ctx, order[:min(len(order), nzbsAhead)], season, episode)
+					ahead := order[:min(len(order), nzbsAhead)]
+					safe.Go("nzb prefetch", func() { s.prefetchNZBs(ctx, ahead, season, episode) })
 					for _, r := range order {
 						slots <- struct{}{}
 						qmu.Lock()
 						stop := need <= 0 || ctx.Err() != nil || len(tried)-from >= need+postSpare || time.Since(since) > postTime
 						// Posts already found with articles gone are passed over
 						// without using up a try.
-						dup := !stop && (seen(r) || s.usenet.wasMissing(r, season, episode))
+						if !stop && s.wasMissing(r, season, episode) {
+							why(ctx, r, "articles missing from your news servers")
+						}
+						dup := !stop && (seen(r) || s.wasMissing(r, season, episode))
 						k := len(tried)
 						rush := solo && k < postsAtOnce && !settled
 						if !stop && !dup {
@@ -942,12 +1126,19 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 						pwg.Add(1)
 						go func(k int, r Release) {
 							defer pwg.Done()
+							defer safe.Recover("usenet post")
 							defer func() { <-slots }()
 							actx := ctx
 							if rush {
 								actx = context.WithValue(ctx, urgentKey{}, true)
 							}
-							p, _ := s.add(actx, r, caches, season, episode, maxSize)
+							var p *pick
+							// Marked done even if reading it panics, so posts
+							// ranked below it aren't held back.
+							_ = safe.Call("usenet post", func() error {
+								p, _ = s.add(actx, r, caches, season, episode, maxSize)
+								return nil
+							})
 							qmu.Lock()
 							defer qmu.Unlock()
 							picks[k], done[k] = p, true
@@ -971,6 +1162,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 								keep(tried[k], p, false)
 							} else if p != nil && k >= next {
 								time.AfterFunc(orderWait, func() {
+									defer safe.Recover("usenet post")
 									qmu.Lock()
 									defer qmu.Unlock()
 									if !stored[k] && need > 0 && ctx.Err() == nil && !seen(tried[k]) {
@@ -988,20 +1180,64 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 			// Torrents wait for the posts, unless the posts have found
 			// nothing for a while: then both are tried at once, so the
 			// item doesn't sit with no versions.
-			select {
-			case <-postsDone:
-			case <-time.After(torrentAfter):
-				qmu.Lock()
-				some := settled
-				qmu.Unlock()
-				if some {
-					<-postsDone
+			if !debridFirst {
+				select {
+				case <-postsDone:
+				case <-time.After(torrentAfter):
+					qmu.Lock()
+					some := settled
+					qmu.Unlock()
+					if some {
+						<-postsDone
+					}
 				}
 			}
 			defer func() { <-postsDone }()
+			defer close(torrentsDone)
 
-			tries, standIn, counted := 0, false, false
-			for _, r := range s.rank(rels, q, maxSize, season) {
+			// Torrents are tried in rank order. While someone waits, one that
+			// is slow to prove itself gets company: the next is started
+			// beside it and the first to work plays.
+			ranked := applyPin(pinned, s.rank(rels, q, maxSize, season))
+			actx, stopAll := context.WithCancel(ctx)
+			var awg sync.WaitGroup
+			defer func() {
+				stopAll()
+				awg.Wait()
+			}()
+			results := make(chan *attempt, len(ranked))
+			var flying []*attempt
+			var started time.Time
+			tries, pos, standIn, counted := 0, 0, false, false
+			enough := func() bool {
+				qmu.Lock()
+				defer qmu.Unlock()
+				return need <= 0 || tries >= need*3+3 || ctx.Err() != nil
+			}
+			launch := func() bool {
+				for pos < len(ranked) {
+					r := ranked[pos]
+					pos++
+					qmu.Lock()
+					dup := seen(r)
+					qmu.Unlock()
+					if dup {
+						continue
+					}
+					a := &attempt{r: r}
+					flying, started = append(flying, a), time.Now()
+					awg.Add(1)
+					go func() {
+						defer awg.Done()
+						defer func() { results <- a }()
+						defer safe.Recover("torrent")
+						a.p, a.tried = s.add(actx, a.r, caches, season, episode, maxSize)
+					}()
+					return true
+				}
+				return false
+			}
+			for {
 				if standIn && !counted {
 					// One stand-in is enough; the posts may fill the rest.
 					// What they leave, it takes a place of.
@@ -1011,34 +1247,49 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 					qmu.Unlock()
 					counted = true
 				}
-				qmu.Lock()
-				enough := need <= 0 || tries >= need*3+3
-				qmu.Unlock()
-				if enough || ctx.Err() != nil {
+				if enough() || len(flying) == 0 && !launch() {
 					break
 				}
 				qmu.Lock()
-				dup := seen(r)
+				waited := urgent && !settled
 				qmu.Unlock()
-				if dup {
-					continue
+				var hedge <-chan time.Time
+				if waited && len(flying) < torrentsAtOnce && pos < len(ranked) {
+					hedge = time.After(max(hedgeTorrent-time.Since(started), 0))
 				}
-				p, tried := s.add(ctx, r, caches, season, episode, maxSize)
-				if tried {
-					tries++
-				}
-				early := false
 				select {
-				case <-postsDone:
-				default:
-					early = true
+				case a := <-results:
+					a.done = true
+				case <-hedge:
+					launch()
+					continue
+				case <-ctx.Done():
 				}
-				qmu.Lock()
-				if p != nil && need > 0 && !seen(r) {
-					keep(r, p, early)
-					standIn = standIn || early
+				// In rank order, except that while someone waits whatever
+				// works first is used.
+				for i := 0; i < len(flying); i++ {
+					a := flying[i]
+					if !a.done || i > 0 && !(waited && a.p != nil) {
+						continue
+					}
+					flying = slices.Delete(flying, i, i+1)
+					i--
+					if a.tried {
+						tries++
+					}
+					early := false
+					select {
+					case <-postsDone:
+					default:
+						early = !debridFirst
+					}
+					qmu.Lock()
+					if a.p != nil && need > 0 && !seen(a.r) {
+						keep(a.r, a.p, early)
+						standIn = standIn || early
+					}
+					qmu.Unlock()
 				}
-				qmu.Unlock()
 			}
 		}(q)
 	}
@@ -1049,7 +1300,92 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 	slog.Info("stream lookup", "title", it.Title, "season", season, "episode", episode, "releases", len(rels), "usenet", len(nzbs), "streams", found,
 		"search", searched.Round(time.Millisecond), "ready", tookReady.Round(time.Millisecond), "took", time.Since(t0).Round(time.Millisecond))
 	s.recordLookup(ctx, it.ID, found, nil)
+	s.saveHistory(it, wasUrgent, t0, found, nil, hist)
 	return found, nil
+}
+
+// How long a torrent may take to prove itself before the next is started
+// beside it, and how many are tried at once.
+var hedgeTorrent = 1500 * time.Millisecond
+
+const torrentsAtOnce = 2
+
+// attempt is one torrent being tried.
+type attempt struct {
+	r           Release
+	p           *pick
+	tried, done bool
+}
+
+// noteRanked starts a lookup's history: what passed the filters, what they
+// turned down, and why.
+func (s *Service) noteRanked(h *lookupLog, rels []Release, missing []string, season int, pinned *pin) {
+	all := s.qualities()
+	for _, r := range rels {
+		switch q := QualityOf(r.Text); {
+		case q == "":
+			h.note(r, outRejected, "its name gives no resolution", 0)
+		case !slices.Contains(all, q):
+			h.note(r, outRejected, q+" isn't one of the qualities looked up", 0)
+		case !slices.Contains(missing, q):
+			h.note(r, outKept, "there are already enough at "+q, 0)
+		}
+	}
+	for _, q := range missing {
+		list, out := s.explain(rels, q, s.maxSize(q), season)
+		for _, x := range list {
+			if pinned != nil && pinned.Mode == PinStrict && !pinned.matches(ReleaseDigest(x.r), x.r.Name) {
+				h.note(x.r, outRejected, "another release is pinned", x.score)
+				continue
+			}
+			h.note(x.r, outKept, "not needed: enough higher-ranked releases", x.score)
+		}
+		for _, x := range out {
+			h.note(x.r, outRejected, x.reason, 0)
+		}
+	}
+}
+
+// applyPin puts the pinned release first, or keeps only it.
+func applyPin(p *pin, ranked []Release) []Release {
+	if p == nil {
+		return ranked
+	}
+	var first, rest []Release
+	for _, r := range ranked {
+		if p.matches(ReleaseDigest(r), r.Name) {
+			first = append(first, r)
+		} else {
+			rest = append(rest, r)
+		}
+	}
+	if p.Mode == PinStrict {
+		return first
+	}
+	return append(first, rest...)
+}
+
+// tiers is byIndexer with the pinned release read ahead of everything.
+func (s *Service) tiers(p *pin, ranked []Release) [][]Release {
+	if p == nil {
+		return s.byIndexer(ranked)
+	}
+	var first, rest []Release
+	for _, r := range ranked {
+		if p.matches(ReleaseDigest(r), r.Name) {
+			first = append(first, r)
+		} else {
+			rest = append(rest, r)
+		}
+	}
+	var out [][]Release
+	if len(first) > 0 {
+		out = append(out, first)
+	}
+	if p.Mode != PinStrict {
+		out = append(out, s.byIndexer(rest)...)
+	}
+	return out
 }
 
 func (s *Service) recordLookup(ctx context.Context, itemID string, found int, err error) {
@@ -1063,7 +1399,16 @@ func (s *Service) add(ctx context.Context, r Release, caches map[string]*cacheSt
 		f, ok := PickFile(tor.Files, r.FileName, season, episode)
 		return f, ok && (maxSize <= 0 || f.Size <= maxSize)
 	}
-	if r.Indexer == "" && s.usenet.isDead(r) {
+	// A lookup that has what it needs stops the others; that's no fault of
+	// theirs.
+	turnDown := func(reason string) {
+		if ctx.Err() == nil {
+			why(ctx, r, reason)
+		}
+	}
+	const noVideo = "no video for this title within the size limit"
+	if r.Indexer == "" && s.isDead(r) {
+		turnDown("on the blocked list")
 		return nil, true
 	}
 	if r.Link != "" {
@@ -1076,6 +1421,7 @@ func (s *Service) add(ctx context.Context, r Release, caches map[string]*cacheSt
 		// With CheckAddonLinks on, every link is opened now.
 		if !r.Debrid && r.Size > 0 && !s.cfg().CheckAddonLinks {
 			if r.Size < 50<<20 || maxSize > 0 && r.Size > maxSize {
+				turnDown("too small to be the video, or over the size limit")
 				return nil, true
 			}
 			f := RemoteFile{Name: linkFileName(r.FileName, ""), Size: r.Size}
@@ -1090,9 +1436,11 @@ func (s *Service) add(ctx context.Context, r Release, caches map[string]*cacheSt
 			} else {
 				slog.Debug("addon link", "release", r.Name, "addon", r.Addon, "err", err)
 			}
+			turnDown("the addon's link didn't play")
 			return nil, true
 		}
 		if maxSize > 0 && size > maxSize {
+			turnDown("over the size limit")
 			return nil, true
 		}
 		s.mu.Lock()
@@ -1117,14 +1465,17 @@ func (s *Service) add(ctx context.Context, r Release, caches map[string]*cacheSt
 		tor, err := u.AddUsenet(ctx, r.InfoHash, r.NZB, r.Name)
 		if err != nil {
 			slog.Debug("usenet add", "release", r.Name, "err", err)
+			turnDown("the debrid service couldn't add it")
 			return nil, true
 		}
 		if f, ok := fits(tor); ok {
 			return &pick{rel: r, prov: u, tor: tor, file: f}, true
 		}
+		turnDown(noVideo)
 		return nil, true
 	}
-	tried := false
+	tried, reason := false, "not cached on your debrid accounts"
+
 	for _, p := range s.Providers() {
 		cs := caches[p.Name()]
 		if cs == nil || cs.busy.Load() || (cs.known && !cs.cached[r.InfoHash]) {
@@ -1136,12 +1487,17 @@ func (s *Service) add(ctx context.Context, r Release, caches map[string]*cacheSt
 			if errors.Is(err, ErrRateLimited) {
 				cs.busy.Store(true)
 			}
+			if !errors.Is(err, ErrNotCached) {
+				reason = "the debrid service couldn't add it"
+			}
 			continue
 		}
 		if f, ok := fits(tor); ok {
 			return &pick{rel: r, prov: p, tor: tor, file: f}, true
 		}
+		reason = noVideo
 	}
+	turnDown(reason)
 	return nil, tried
 }
 
@@ -1211,6 +1567,9 @@ func (s *Service) fillSeason(ctx context.Context, it *db.Item, q string, p *pick
 		if m := s.maxSize(q); m > 0 && f.Size > m {
 			continue
 		}
+		if pn := s.pinFor(ctx, ep.ID); pn != nil && pn.Mode == PinStrict && !pn.matches(ReleaseDigest(p.rel), p.rel.Name) {
+			continue
+		}
 		pp := *p
 		pp.file = f
 		if s.store(ctx, ep, q, rank, &pp) == nil {
@@ -1229,7 +1588,7 @@ func (s *Service) Prefetch(it *db.Item) {
 	if it.Kind != "episode" || !s.cfg().Prefetch || !s.Active() {
 		return
 	}
-	go func() {
+	safe.Go("season prefetch", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		eps, _, err := s.DB.QueryItems(ctx, db.ItemQuery{ParentID: it.ParentID, Kind: "episode", Sort: "episode"})
@@ -1247,17 +1606,26 @@ func (s *Service) Prefetch(it *db.Item) {
 			}
 			return a.EpisodeNumber - b.EpisodeNumber
 		})
+		next := true
 		for _, ep := range eps {
-			if ep.ID != it.ID {
-				s.queue(ctx, ep)
+			if ep.ID == it.ID {
+				continue
 			}
+			if next && ep.EpisodeNumber > it.EpisodeNumber {
+				next = false
+				s.queueOn(ctx, ep, s.nextQ)
+				continue
+			}
+			s.queue(ctx, ep)
 		}
-	}()
+	})
 }
 
 // queue adds an item to the background lookups unless it has all its
 // streams, was looked up in the last day, or is already queued.
-func (s *Service) queue(ctx context.Context, it *db.Item) {
+func (s *Service) queue(ctx context.Context, it *db.Item) { s.queueOn(ctx, it, s.prefetchQ) }
+
+func (s *Service) queueOn(ctx context.Context, it *db.Item, q chan string) {
 	if sts, _ := s.DB.StreamsForItem(ctx, it.ID); len(sts) >= len(s.qualities())*s.perQuality() {
 		return
 	}
@@ -1272,7 +1640,7 @@ func (s *Service) queue(ctx context.Context, it *db.Item) {
 	s.queued[it.ID] = true
 	s.mu.Unlock()
 	select {
-	case s.prefetchQ <- it.ID:
+	case q <- it.ID:
 	default:
 		s.mu.Lock()
 		delete(s.queued, it.ID)
@@ -1287,7 +1655,7 @@ func (s *Service) PrefetchWatchlist(userID string, it *db.Item) {
 	if !s.cfg().Prefetch || !s.Active() {
 		return
 	}
-	go func() {
+	safe.Go("watchlist prefetch", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		libs, err := s.Libraries(ctx)
@@ -1302,7 +1670,7 @@ func (s *Service) PrefetchWatchlist(userID string, it *db.Item) {
 				s.queue(ctx, ep)
 			}
 		}
-	}()
+	})
 }
 
 // watchlistLoop looks up watchlisted titles a little after start and then
@@ -1340,10 +1708,22 @@ func (s *Service) prefetchWorker(ctx context.Context, n int) {
 			}
 			continue
 		}
+		// While someone watches only the next episode is looked up.
+		rest := s.prefetchQ
+		var later <-chan time.Time
+		if s.idleGate().Busy() {
+			rest, later = nil, time.After(idleRecheck)
+		}
+		var id string
 		select {
 		case <-ctx.Done():
 			return
-		case id := <-s.prefetchQ:
+		case <-later:
+			continue
+		case id = <-s.nextQ:
+		case id = <-rest:
+		}
+		{
 			if it, err := s.DB.GetItem(ctx, id); err == nil && s.Active() {
 				// Run as an ordinary lookup, so a play meanwhile waits on it
 				// rather than starting another. One that played meanwhile
@@ -1370,6 +1750,9 @@ func (s *Service) prefetchWorker(ctx context.Context, n int) {
 	}
 }
 
+// idleRecheck is how often held lookups look whether playback has stopped.
+const idleRecheck = 5 * time.Second
+
 // dropStream forgets a stream that can't play any more, so the next play
 // uses another version and the title is looked up again.
 func (s *Service) dropStream(ctx context.Context, streamID, why string) {
@@ -1378,12 +1761,8 @@ func (s *Service) dropStream(ctx context.Context, streamID, why string) {
 		return
 	}
 	slog.Warn("dropping stream", "stream", streamID, "file", st.FileName, "why", why)
-	s.mu.Lock()
-	delete(s.links, streamID)
-	s.mu.Unlock()
-	ctx = context.WithoutCancel(ctx)
-	_ = s.DB.DeleteStream(ctx, streamID)
-	_ = s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: st.ItemID, LookedAt: 0})
+	s.markBad(st, BadFailedPlayback, why)
+	s.discard(ctx, st)
 }
 
 // ---------- playback ----------
@@ -1393,6 +1772,7 @@ func (s *Service) Source(ctx context.Context, f *db.MediaFile) (stream.Source, e
 	if !s.Active() {
 		return nil, ErrDisabled
 	}
+	ctx = withPurpose(ctx, PurposePlay)
 	st, err := s.DB.GetStream(ctx, f.StreamID)
 	if err != nil {
 		return nil, ErrUnavailable
@@ -1417,9 +1797,16 @@ func (s *Service) Source(ctx context.Context, f *db.MediaFile) (stream.Source, e
 	if size <= 0 {
 		size = st.Size
 	}
+	// A CDN node found broken isn't used again while another account has
+	// the file.
+	if s.cdnBroken(u) {
+		if other, ok := s.switchProvider(ctx, st, size); ok {
+			u = other
+		}
+	}
 	global, _ := s.limiters()
-	src := &debridSource{svc: s, streamID: st.ID, token: randToken(), size: size, name: st.FileName, url: u, release: release,
-		t: throttle{global, newLimiter(s.cfg().Limits.PerStreamMbps)}}
+	src := &debridSource{svc: s, streamID: st.ID, itemID: st.ItemID, source: s.streamSource(ctx, st.ID), token: randToken(), size: size,
+		name: st.FileName, url: u, release: release, t: throttle{global, newLimiter(s.cfg().Limits.PerStreamMbps)}}
 	// The provider can hand out a link whose CDN only returns errors. Find out
 	// now, so the stream is replaced instead of the player waiting on
 	// segments that never come.
@@ -1432,39 +1819,83 @@ func (s *Service) Source(ctx context.Context, f *db.MediaFile) (stream.Source, e
 		s.mu.Unlock()
 		return src, nil
 	}
-	if err := src.check(ctx); err != nil {
+	err = src.check(ctx)
+	if err != nil && ctx.Err() == nil && s.cdnFailedBefore(st.ID) {
+		// Two in a row: the same file on another debrid account plays instead.
+		if other, ok := s.switchProvider(ctx, st, size); ok {
+			s.noteBrokenCDN(u)
+			src.url = other
+			err = src.check(ctx)
+		}
+	}
+	if err != nil {
 		release()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		slog.Warn("debrid stream failed", "stream", st.ID, "file", st.FileName, "err", redactURL(err))
-		s.mu.Lock()
-		delete(s.links, st.ID)
-		s.cdnFails[st.ID]++
-		n := s.cdnFails[st.ID]
-		if n >= 2 {
-			delete(s.cdnFails, st.ID)
-		}
-		s.mu.Unlock()
-		// Twice in a row: drop it, so another version or release plays instead.
-		if n >= 2 {
-			slog.Info("dropping stream its CDN won't serve", "stream", st.ID, "file", st.FileName)
-			_ = s.DB.DeleteStream(ctx, st.ID)
-			_ = s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: st.ItemID, LookedAt: 0})
-		} else {
-			_, _ = s.DB.StreamFailed(ctx, st.ID) // find the torrent again next time
-		}
+		s.cdnFailed(ctx, st, err)
 		return nil, ErrUnavailable
 	}
 	s.mu.Lock()
 	delete(s.cdnFails, st.ID)
-	if c, ok := s.links[st.ID]; ok && c.url == u {
+	if c, ok := s.links[st.ID]; ok && c.url == src.url {
 		c.checked = time.Now()
 		s.links[st.ID] = c
 	}
 	s.sources[src.token] = src
 	s.mu.Unlock()
+	_, _ = s.bad.remove(ctx, cdnMark(st.ID))
 	return src, nil
+}
+
+// cdnMark keeps one CDN failure across a restart.
+func cdnMark(streamID string) string { return "cdn:" + streamID }
+
+func (s *Service) cdnFailedBefore(streamID string) bool {
+	s.mu.Lock()
+	n := s.cdnFails[streamID]
+	s.mu.Unlock()
+	_, marked := s.bad.get(cdnMark(streamID))
+	return n > 0 || marked
+}
+
+// cdnFailed counts a play whose link the CDN wouldn't serve. Twice in a row
+// drops the stream, so another version or release plays instead. A timeout
+// or "slow down" says nothing about the release, so it's never remembered.
+func (s *Service) cdnFailed(ctx context.Context, st *db.Stream, err error) {
+	again := s.cdnFailedBefore(st.ID)
+	lasting := !transient(err)
+	// A CDN or service that was never reached says nothing about the stream:
+	// the link is asked for again, and nothing counts against it.
+	var cdn cdnError
+	unreached := !errors.As(err, &cdn) && unavailable(err)
+	s.mu.Lock()
+	delete(s.links, st.ID)
+	if again && !unreached {
+		delete(s.cdnFails, st.ID)
+	} else {
+		s.cdnFails[st.ID]++
+	}
+	s.mu.Unlock()
+	if unreached {
+		return
+	}
+	if !again {
+		if lasting {
+			s.bad.add(db.BadRelease{Key: cdnMark(st.ID), Kind: streamKind(st), Name: st.Release, Class: badCDN,
+				Reason: "its CDN didn't serve it", ItemID: st.ItemID}, deadFor)
+		}
+		_, _ = s.DB.StreamFailed(ctx, st.ID) // find the torrent again next time
+		return
+	}
+	slog.Info("dropping stream its CDN won't serve", "stream", st.ID, "file", st.FileName)
+	_, _ = s.bad.remove(ctx, cdnMark(st.ID))
+	if lasting {
+		s.markBad(st, BadFailedPlayback, "its CDN won't serve it")
+	}
+	_ = s.DB.DeleteStream(ctx, st.ID)
+	_ = s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: st.ItemID, LookedAt: 0})
 }
 
 func (s *Service) acquireStream() (func(), error) {
@@ -1553,13 +1984,30 @@ func (s *Service) linkFor(ctx context.Context, streamID string, force bool) (str
 			return "", 0, err
 		}
 		slog.Info("addon link failed", "stream", st.ID, "addon", st.Addon, "err", err)
-		// A link that answers with something unplayable won't get better;
-		// one that didn't answer gets another try.
-		if n, _ := s.DB.StreamFailed(ctx, st.ID); n >= 2 || errors.Is(err, errBadLink) {
-			_ = s.DB.DeleteStream(ctx, st.ID)
-			_ = s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: st.ItemID, LookedAt: 0})
+		// A link that answers with something unplayable won't get better.
+		// One that didn't answer says nothing about the stream.
+		if !errors.Is(err, errBadLink) {
+			return "", 0, cantAsk(err)
 		}
+		_ = s.DB.DeleteStream(ctx, st.ID)
+		_ = s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: st.ItemID, LookedAt: 0})
 		return "", 0, ErrUnavailable
+	}
+	// The stream only counts as failed once a service has answered about it,
+	// and none that may still have it went unheard.
+	holder := st.Provider
+	answered := false
+	var unheard, lastUnheard error
+	heard := func(name string, err error) {
+		if err == nil || !unavailable(err) {
+			answered = true
+			return
+		}
+		lastUnheard = err
+		// A paused service that never held this stream isn't waited for.
+		if name == holder || !s.health.isPaused(SourceID(KindDebrid, name)) {
+			unheard = err
+		}
 	}
 	if p := s.provider(st.Provider); p != nil && st.ProviderRef != "" {
 		var u string
@@ -1579,6 +2027,7 @@ func (s *Service) linkFor(ctx context.Context, streamID string, force bool) (str
 		if errors.Is(err, ErrRateLimited) || ctx.Err() != nil {
 			return "", 0, err
 		}
+		heard(p.Name(), err)
 		slog.Info("stream link failed, looking again", "stream", st.ID, "provider", st.Provider, "err", err)
 	}
 	it, err := s.DB.GetItem(ctx, st.ItemID)
@@ -1591,6 +2040,10 @@ func (s *Service) linkFor(ctx context.Context, streamID string, force bool) (str
 	}
 	if st.Kind == "usenet" {
 		// The post expired from the account: add it again from its NZB.
+		// Without one, nothing can bring it back.
+		if st.NZB == "" && s.usenetProvider() != nil {
+			answered = true
+		}
 		for _, p := range s.Providers() {
 			up, ok := p.(UsenetProvider)
 			if !ok || st.NZB == "" {
@@ -1598,33 +2051,46 @@ func (s *Service) linkFor(ctx context.Context, streamID string, force bool) (str
 			}
 			tor, err := up.AddUsenet(ctx, st.InfoHash, st.NZB, st.Release)
 			if err != nil {
+				heard(p.Name(), err)
 				break
 			}
-			if f, ok := PickFile(tor.Files, st.FileName, season, episode); ok {
-				if u, err := up.LinkUsenet(ctx, tor.Ref, f.ID); err == nil {
-					_ = s.DB.SetStreamProvider(ctx, st.ID, p.Name(), tor.Ref, f.ID)
-					st.Provider = p.Name()
-					return remember(u)
-				}
+			f, ok := PickFile(tor.Files, st.FileName, season, episode)
+			if !ok {
+				heard(p.Name(), nil)
+				break
 			}
+			u, err := up.LinkUsenet(ctx, tor.Ref, f.ID)
+			if err == nil {
+				_ = s.DB.SetStreamProvider(ctx, st.ID, p.Name(), tor.Ref, f.ID)
+				st.Provider = p.Name()
+				return remember(u)
+			}
+			heard(p.Name(), err)
 			break
 		}
 	} else {
 		magnet := Release{InfoHash: st.InfoHash}.Magnet()
 		for _, p := range s.Providers() {
-			if cached, ok, err := p.Check(ctx, []string{st.InfoHash}); ok && err == nil && !cached[st.InfoHash] {
+			cached, ok, err := p.Check(ctx, []string{st.InfoHash})
+			if err != nil {
+				heard(p.Name(), err)
+			} else if ok && !cached[st.InfoHash] {
+				heard(p.Name(), nil)
 				continue
 			}
 			tor, err := p.Add(ctx, st.InfoHash, magnet)
 			if err != nil {
+				heard(p.Name(), err)
 				continue
 			}
 			f, ok := PickFile(tor.Files, st.FileName, season, episode)
 			if !ok {
+				heard(p.Name(), nil)
 				continue
 			}
 			u, err := p.Link(ctx, tor.Ref, f.ID)
 			if err != nil {
+				heard(p.Name(), err)
 				continue
 			}
 			_ = s.DB.SetStreamProvider(ctx, st.ID, p.Name(), tor.Ref, f.ID)
@@ -1632,11 +2098,34 @@ func (s *Service) linkFor(ctx context.Context, streamID string, force bool) (str
 			return remember(u)
 		}
 	}
+	if ctx.Err() != nil {
+		return "", 0, ctx.Err()
+	}
+	if unheard == nil && !answered {
+		unheard = lastUnheard
+	}
+	if unheard != nil {
+		return "", 0, cantAsk(unheard)
+	}
+	if !answered {
+		return "", 0, ErrUnavailable // there was no service to ask
+	}
 	if n, _ := s.DB.StreamFailed(ctx, st.ID); n >= 2 {
 		_ = s.DB.DeleteStream(ctx, st.ID)
 		_ = s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: st.ItemID, LookedAt: 0})
 	}
 	return "", 0, ErrUnavailable
+}
+
+// unavailable reports whether an error says nothing about what was asked
+// for: the source is paused, set aside, busy, refusing the key or not
+// answering.
+func unavailable(err error) bool { return transient(err) || debridFailure(err) != nil }
+
+// cantAsk is the error for a stream whose source couldn't be asked. It isn't
+// ErrUnavailable, which would have another stream looked for.
+func cantAsk(err error) error {
+	return fmt.Errorf("the source can't be asked right now: %w", redactURL(err))
 }
 
 // linkTTL is how long a provider's resolved link is reused.
@@ -1654,6 +2143,7 @@ func (s *Service) Invalidate(streamID string) {
 	delete(s.links, streamID)
 	delete(s.cdnFails, streamID)
 	s.mu.Unlock()
+	_, _ = s.bad.remove(context.Background(), cdnMark(streamID))
 }
 
 // PlayedThrough clears a stream's failures: someone watched it to the end,

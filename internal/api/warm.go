@@ -7,6 +7,7 @@ import (
 
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/media"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Opening a streamed title's page starts what pressing play would otherwise
@@ -63,12 +64,12 @@ func (s *Server) warmItem(it *db.Item, u *db.User) {
 	warms.mu.Unlock()
 
 	// Community markers too, so the first play doesn't wait on IntroDB.
-	go func() {
+	safe.Go("warm markers", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		s.communityMarkers(ctx, it)
-	}()
-	go func() {
+	})
+	safe.Go("warm title", func() {
 		defer close(w.done)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
@@ -79,7 +80,7 @@ func (s *Server) warmItem(it *db.Item, u *db.User) {
 				break
 			}
 		}
-	}()
+	})
 }
 
 // warm warms an item once, reporting whether its chosen stream had gone
@@ -89,13 +90,14 @@ func (s *Server) warm(ctx context.Context, it *db.Item) (again bool) {
 		return false
 	}
 	files, err := s.playableFiles(ctx, it)
+	files = s.firstChoice(ctx, it.ID, files)
 	if err != nil || len(files) == 0 {
 		return false
 	}
 	// The version play would pick is got ready first, so play can join
 	// that rather than wait on the rest; then the others are measured
 	// against it.
-	f := chooseFile(files, playRequest{Caps: warmCaps})
+	f := chooseFile(files, playRequest{Caps: warmCaps, backups: s.backups(ctx, it.ID)})
 	if f.StreamID != "" {
 		select {
 		case <-s.prepare(f, warmCaps):

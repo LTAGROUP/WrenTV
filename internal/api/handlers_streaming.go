@@ -120,9 +120,14 @@ func (s *Server) handleAddStreamTitle(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	it, err := s.Streaming.AddTitle(ctx, req.MediaType, req.TMDBID)
+	it, err := s.Streaming.AddTitle(db.WithoutRatingLimit(ctx), req.MediaType, req.TMDBID)
 	if err != nil {
 		writeErr(w, 502, err.Error())
+		return
+	}
+	// A limited viewer mustn't open a title by adding it.
+	if l := db.RatingLimitFrom(ctx); l != nil && !l.Allows(it.ContentRating) {
+		writeErr(w, http.StatusForbidden, "your account can't watch titles with this rating")
 		return
 	}
 	// A title added just now picks up its Simkl marks in the background

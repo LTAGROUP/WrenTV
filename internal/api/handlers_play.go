@@ -22,6 +22,7 @@ import (
 	"github.com/LTAGROUP/wrentv/internal/library"
 	"github.com/LTAGROUP/wrentv/internal/markers"
 	"github.com/LTAGROUP/wrentv/internal/media"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 	"github.com/LTAGROUP/wrentv/internal/stream"
 	"github.com/LTAGROUP/wrentv/internal/streaming"
 	"github.com/LTAGROUP/wrentv/internal/thumbs"
@@ -38,6 +39,13 @@ type playRequest struct {
 	// FailedFileID is the version that broke while playing; another plays
 	// if there is one.
 	FailedFileID string `json:"failedFileId"`
+
+	// avoid marks versions this device couldn't play, which are chosen last.
+	avoid func(*db.MediaFile) bool
+	// prefer ranks versions by the viewer's quality profile; higher wins.
+	prefer func(*db.MediaFile) int
+	// backups are the streams of the kind the owner put second.
+	backups map[string]bool
 }
 
 type subtitleTrack struct {
@@ -117,43 +125,77 @@ func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request) {
 
 // handlePlay picks a file, decides how the client should play it and opens a session.
 // Streamed titles whose streams are still being looked up return status
-// "pending"; clients show the message and retry.
+// "pending"; clients show the message and retry. Every press is recorded as
+// an attempt, however it ends.
 func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p := principal(r)
 	it, ok := s.itemFor(r)
-	if !ok || (it.Kind != "movie" && it.Kind != "episode") {
-		writeErr(w, 404, "playable item not found")
+	playable := ok && (it.Kind == "movie" || it.Kind == "episode")
+	var req playRequest
+	badBody := decode(r, &req)
+	who := playWho{userID: p.User.ID, itemID: chi.URLParam(r, "id"), client: clip(clientName(r), 60), device: deviceID(r, p.User.ID),
+		ip: s.clientIP(r), retry: req.Retry || req.FailedFileID != "", failedFile: req.FailedFileID}
+	if playable {
+		who.itemID, who.kind, who.title = it.ID, it.Kind, s.attemptTitle(ctx, it)
+	}
+	a := s.beginAttempt(ctx, who)
+	defer s.finishRequest(a)
+	defer func() {
+		if v := recover(); v != nil {
+			s.attemptFailed(a, errUnreadable, "The server hit an internal error starting this.")
+			panic(v)
+		}
+	}()
+	fail := func(code int, class, msg string) {
+		// A player that hung up isn't told, and didn't see a failure.
+		if ctx.Err() == nil {
+			s.attemptFailed(a, class, msg)
+		}
+		writeErr(w, code, msg)
+	}
+	pend := func(class, msg string) {
+		s.attemptPending(a, class, msg)
+		writeJSON(w, 202, playResponse{Status: "pending", Message: msg})
+	}
+	if !playable {
+		fail(404, errDenied, "playable item not found")
 		return
 	}
-	var req playRequest
-	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, err.Error())
+	if badBody != nil {
+		fail(400, errDenied, badBody.Error())
 		return
 	}
 	if len(req.Caps.Engines) == 0 {
 		req.Caps.Engines = []string{"avplayer"}
 	}
-	ctx := r.Context()
-	p := principal(r)
+	s.seeDevice(r, p.User.ID, req.Caps)
 	if err := s.admitPlayback(p.User, it.ID); err != nil {
-		writeErr(w, http.StatusTooManyRequests, err.Error())
+		fail(http.StatusTooManyRequests, errDenied, err.Error())
 		return
 	}
 	// A player that retries after an admin stopped it mustn't just start again.
 	if msg, stopped := s.act().refused(p.User.ID, it.ID); stopped {
-		writeErr(w, http.StatusForbidden, msg)
+		fail(http.StatusForbidden, errDenied, msg)
 		return
 	}
+	rules := s.rulesFor(ctx, p)
+	if why := s.allowedNow(rules, who.ip); why != "" {
+		fail(http.StatusForbidden, errDenied, why)
+		return
+	}
+	limits := s.playLimitsFor(ctx, rules, who.device, who.ip)
 	streamed := s.isStreamLibrary(ctx, it.LibraryID)
-	// steps times each part of starting playback, for the debug log.
-	t0, last, steps := time.Now(), time.Now(), []any{}
+	// steps times each part of starting playback, for the attempt.
+	t0, last := time.Now(), time.Now()
 	left := func() time.Duration { return max(time.Until(t0.Add(playBudget)), 0) }
 	step := func(name string) {
-		steps = append(steps, name, time.Since(last).Round(time.Millisecond))
+		s.attemptStep(a, name, time.Since(last))
 		last = time.Now()
 	}
 	if streamed {
 		if !s.limitsFor(p.User).CanStream {
-			writeErr(w, http.StatusForbidden, "streaming isn't available on this server")
+			fail(http.StatusForbidden, errDenied, "streaming isn't available on this server")
 			return
 		}
 		// Look up streams on first play; wait a little so a quick lookup
@@ -163,29 +205,90 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		if !ready {
 			if err != nil {
 				if local, _ := s.DB.FileEquivalent(ctx, it); local == nil {
-					writeErr(w, http.StatusFailedDependency, streamErrMessage(err))
+					class := errSourceDown
+					if errors.Is(err, streaming.ErrNoStreams) || errors.Is(err, streaming.ErrDisabled) {
+						class = errNoStream
+					}
+					fail(http.StatusFailedDependency, class, streamErrMessage(err))
 					return
 				}
 			} else {
-				writeJSON(w, 202, playResponse{Status: "pending", Message: "Finding a stream…"})
+				pend(errNoStream, "Finding a stream…")
 				return
 			}
 		}
 	}
 	files, err := s.playableFiles(ctx, it)
 	if err != nil || len(files) == 0 {
-		writeJSON(w, 202, playResponse{Status: "pending", Message: "Finding a source…"})
+		pend(errNoStream, "Finding a source…")
 		return
 	}
-	if req.FailedFileID != "" {
-		files, req = s.skipFailed(ctx, p.User.ID, files, req)
-		if len(files) == 0 {
-			_, _ = s.Streaming.Ensure(ctx, it, 0)
-			writeJSON(w, 202, playResponse{Status: "pending", Message: "Finding another stream…"})
+	pins, strict := s.pins(ctx, it.ID)
+	if strict {
+		if files = onlyPinned(files, pins); len(files) == 0 {
+			fail(http.StatusFailedDependency, errNoStream, "the release chosen for this title isn't available right now")
 			return
 		}
 	}
-	f := chooseFile(files, req)
+	if req.FailedFileID != "" {
+		files, req = s.skipFailed(ctx, p.User.ID, it.ID, files, req)
+		if len(files) == 0 {
+			_, _ = s.Streaming.Ensure(ctx, it, 0)
+			pend(errNoStream, "Finding another stream…")
+			return
+		}
+	}
+	within, some := s.withinReach(files)
+	if !some && streamed && s.Streaming.LookingUp(it.ID) {
+		pend(errSourceDown, "Trying another source…")
+		return
+	}
+	files = within
+	// A height limit drops the bigger versions; with only those, one is
+	// scaled down.
+	scale := false
+	if limits.maxHeight > 0 {
+		var within []*db.MediaFile
+		for _, f := range files {
+			if heightClass(f) <= limits.maxHeight {
+				within = append(within, f)
+			}
+		}
+		if len(within) > 0 {
+			files = within
+		} else {
+			scale = true
+			req.MaxWidth = lower(req.MaxWidth, limits.maxHeight*16/9)
+		}
+	}
+	files = preferPinned(files, pins, req.FileID)
+	choice := req
+	choice.Caps.MaxKbps = lower(choice.Caps.MaxKbps, limits.maxKbps)
+	choice.avoid = func(f *db.MediaFile) bool { return failedOn(limits.badVideo, f) }
+	choice.backups = s.backups(ctx, it.ID)
+	if s.Streaming != nil {
+		profile := s.Streaming.ProfileFor(ctx, p.User.ID, who.device, isLocal(who.ip))
+		files, choice.prefer = s.byProfile(ctx, profile, files, req.FileID)
+		limits.preferDirect = limits.preferDirect || profile.Spec.PreferDirectPlay
+	}
+	f := chooseFile(files, choice)
+	asked := req // what the player asked, kept for a restart
+	req.Caps = limits.adjust(choice.Caps, f)
+	req.MaxWidth = choice.MaxWidth
+	if scale {
+		req.Caps.ForceTranscode = true
+	}
+	s.attemptUpdate(a, func(a *attempt) {
+		a.FileID, a.StreamID, a.Height = f.ID, f.StreamID, fileHeight(f)
+		a.Release = filepath.Base(f.Path)
+	})
+	if f.StreamID != "" {
+		if st, err := s.DB.GetStream(ctx, f.StreamID); err == nil {
+			s.attemptUpdate(a, func(a *attempt) {
+				a.Release, a.SourceKind, a.SourceProvider, a.SourceAddon = cmpOr(st.Release, st.FileName), st.Kind, st.Provider, st.Addon
+			})
+		}
+	}
 	if req.Retry && f.StreamID != "" && s.Streaming != nil {
 		s.Streaming.Invalidate(f.StreamID)
 	}
@@ -202,7 +305,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 				f = fresh
 			}
 		case <-t.C:
-			writeJSON(w, 202, playResponse{Status: "pending", Message: "Getting the stream ready…"})
+			pend(errSourceDown, "Getting the stream ready…")
 			return
 		case <-ctx.Done():
 			t.Stop()
@@ -216,27 +319,38 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	if f.StreamID != "" && errors.Is(err, streaming.ErrUnavailable) {
 		// The stored stream went away: find another.
 		_, _ = s.Streaming.Ensure(ctx, it, 0)
-		writeJSON(w, 202, playResponse{Status: "pending", Message: "Finding another stream…"})
+		pend(errSourceDown, "Finding another stream…")
 		return
 	}
 	if errors.Is(err, streaming.ErrBusy) {
-		writeErr(w, http.StatusServiceUnavailable, "The server is playing as many streams as it allows. Try again shortly.")
+		w.Header().Set("Retry-After", "5")
+		fail(http.StatusServiceUnavailable, errBusy, "The server is playing as many streams as it allows. Try again shortly.")
 		return
 	}
+	if err != nil && f.StreamID != "" && ctx.Err() == nil {
+		// Its source is out of reach, which says nothing about the version.
+		// Another one, from a source that answers, does for now.
+		s.setAside(f.ID)
+		_, more := s.withinReach(files)
+		if more || (!strict && s.Streaming.FindBackup(it, f.StreamID)) {
+			pend(errSourceDown, "Trying another source…")
+			return
+		}
+	}
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "could not open media: "+err.Error())
+		fail(http.StatusBadGateway, errSourceDown, "could not open media: "+err.Error())
 		return
 	}
 	if streamed {
 		s.Streaming.Prefetch(it)
 		if s.Cfg.Snapshot().Streaming.Mode == "download" && f.StreamID != "" {
-			go func() {
+			safe.Go("auto download", func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				if _, err := s.Streaming.QueueDownload(ctx, it, p.User.ID); err != nil {
 					slog.Debug("auto download", "item", it.ID, "err", err)
 				}
-			}()
+			})
 		}
 	}
 
@@ -244,23 +358,23 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	step("probe")
 	if err != nil {
 		src.Close()
-		writeErr(w, http.StatusBadGateway, "could not read media: "+err.Error())
+		fail(http.StatusBadGateway, errUnreadable, "could not read media: "+err.Error())
 		return
 	}
 	if f.StreamID != "" && s.checkLengths(ctx, it, files, false)[f.StreamID] {
 		// Longer or shorter than the other versions: an ad spliced in, or cut.
 		src.Close()
-		writeJSON(w, 202, playResponse{Status: "pending", Message: "Finding another stream…"})
+		pend(errWrongTitle, "Finding another stream…")
 		return
 	}
 	if why := notTheTitle(it, info); why != "" && f.StreamID != "" {
 		// A trailer, a promo or another film: find the real one.
 		src.Close()
 		s.Streaming.Reject(f.StreamID, why)
-		writeJSON(w, 202, playResponse{Status: "pending", Message: "Finding another stream…"})
+		pend(errWrongTitle, "Finding another stream…")
 		return
 	}
-	prefs, _ := s.DB.GetPrefs(ctx, principal(r).User.ID)
+	prefs := s.playPrefs(ctx, p.User.ID)
 	audioIdx := preferredAudio(info, prefs.AudioLanguage)
 	if req.AudioIndex != nil {
 		audioIdx = *req.AudioIndex
@@ -290,19 +404,31 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if limits.preferDirect {
+		dec = preferDirect(dec, info, req.Caps)
+	}
+	if limits.noTranscoding && dec.Method == media.MethodTranscode {
+		src.Close()
+		fail(http.StatusForbidden, errDenied, "This would have to be converted for this device, which your account doesn't allow.")
+		return
+	}
 
 	kbps := req.Caps.MaxKbps
 	if kbps <= 0 {
 		kbps = 20000
 	}
-	slog.Debug("play start", append([]any{"item", it.ID, "total", time.Since(t0).Round(time.Millisecond)}, steps...)...)
 	sess, err := s.Streams.Create(stream.NewSessionOpts{
 		UserID: p.User.ID, ItemID: it.ID, FileID: f.ID, Src: src, Info: info, Decision: dec,
 		Keyframes: kf, KbpsTarget: kbps, MaxWidth: req.MaxWidth,
 	})
+	step("session")
 	if err != nil {
 		src.Close()
-		writeErr(w, 500, err.Error())
+		code, class := createFailure(err)
+		if class == errBusy {
+			w.Header().Set("Retry-After", "5")
+		}
+		fail(code, class, err.Error())
 		return
 	}
 	// The player was closed while this was set up: it will never learn the
@@ -312,8 +438,12 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.StreamID != "" {
-		s.plays().handed(p.User.ID, f.ID)
+		s.plays().handed(p.User.ID, sess.ID, f.ID)
 	}
+	s.attemptUpdate(a, func(a *attempt) {
+		a.Method, a.Reasons = string(dec.Method), strings.Join(dec.Reasons, "; ")
+	})
+	s.attemptReady(a, sess.ID)
 
 	resp := playResponse{
 		Status: "ready", SessionID: sess.ID, Engine: dec.Engine, Method: dec.Method, Decision: &dec,
@@ -335,6 +465,8 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	if ws, _ := s.DB.GetWatchState(ctx, principal(r).User.ID, it.ID); ws != nil && !ws.Watched {
 		resp.Resume = ws.Position
 	}
+	s.saveSession(ctx, sess.ID, p.User.ID, it.ID, f.ID, savedState{Request: asked, Decision: dec, Kbps: kbps, MaxWidth: req.MaxWidth,
+		Position: resp.Resume, Client: who.client, IP: who.ip, DeviceID: who.device, AttemptID: a.ID, Limits: limits.saved()})
 	for _, st := range info.Subtitles {
 		t := subtitleTrack{Index: st.TypeIdx, Language: st.Language, Title: st.Title, Codec: st.Codec, Forced: st.Forced, Default: st.Default}
 		if st.TextBased {
@@ -345,6 +477,48 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	resp.Subtitles = append(resp.Subtitles, s.onlineTracks(ctx, it.ID, sess.ID)...)
 	resp.OnlineSubtitles = s.Subtitles.Enabled() && (it.Kind == "movie" || it.Kind == "episode")
 	writeJSON(w, 200, resp)
+}
+
+// attemptTitle names an item for the record, an episode with its show.
+func (s *Server) attemptTitle(ctx context.Context, it *db.Item) string {
+	if it.Kind == "episode" {
+		if sh, err := s.DB.GetItem(ctx, it.ShowID); err == nil {
+			return fmt.Sprintf("%s S%02dE%02d", sh.Title, it.SeasonNumber, it.EpisodeNumber)
+		}
+	}
+	return it.Title
+}
+
+// playPrefs are the viewer's preferences, with the server's languages for
+// one who hasn't chosen any.
+func (s *Server) playPrefs(ctx context.Context, userID string) db.Prefs {
+	prefs, _ := s.DB.GetPrefs(ctx, userID)
+	d := s.Cfg.Snapshot().Playback
+	// Until they save preferences their audio language is only the built-in
+	// one, which the server's overrides.
+	if d.AudioLanguage != "" && (prefs.AudioLanguage == "" || !s.DB.HasPrefs(ctx, userID)) {
+		prefs.AudioLanguage = db.NormalizeLang(d.AudioLanguage)
+	}
+	if prefs.SubtitleLanguage == "" && d.SubtitleLanguage != "" {
+		prefs.SubtitleLanguage = db.NormalizeLang(d.SubtitleLanguage)
+	}
+	return prefs
+}
+
+// preferDirect turns a remux into direct play where the player can read the
+// file itself, for a device set to prefer it.
+func preferDirect(dec media.Decision, info *media.Info, caps media.ClientCaps) media.Decision {
+	if dec.Method != media.MethodRemux || dec.StripDolbyVision {
+		return dec
+	}
+	if contains(caps.Engines, "mpv") {
+		dec.Engine, dec.VideoCopy, dec.AudioCopy = "mpv", true, true
+	} else if !dec.VideoCopy || !dec.AudioCopy || !contains(caps.NativeContainers, info.Container) {
+		return dec
+	}
+	dec.Method = media.MethodDirect
+	dec.Reasons = append(dec.Reasons, "this device prefers direct play")
+	return dec
 }
 
 // markersFor combines chapter-named markers with fingerprint results, then
@@ -418,14 +592,30 @@ func (s *Server) communityMarkers(ctx context.Context, it *db.Item) media.Marker
 func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 	sid := chi.URLParam(r, "sid")
 	kill := r.URL.Query().Get("kill") == "1" && principal(r).IsAdmin()
+	reason, message := stopReason(r.URL.Query().Get("reason"))
 	if sess := s.Streams.Get(sid); sess != nil && (sess.UserID == principal(r).User.ID || principal(r).IsAdmin()) {
 		if kill {
+			reason = outStopped
 			s.act().kill(sid, sess.UserID, sess.ItemID, r.URL.Query().Get("message"))
-			slog.Info("stream stopped by admin", "session", sid, "by", principal(r).User.ID)
+			slog.Info("stream stopped by admin", "session", stream.ShortID(sid), "by", principal(r).User.ID)
 		}
+		// Recorded before the session goes, so the reason given stands.
+		if a := s.attemptEnd(sid, reason, message, sess.Delivery().Bytes); a != nil && reason == outFailed {
+			s.deviceTrouble(r.Context(), a, r.URL.Query().Get("reason"))
+		}
+		s.forgetSession(r.Context(), sid)
 		s.Streams.Stop(sid)
 		if s.Tracking != nil {
 			s.Tracking.Stopped(sess.UserID, sess.ItemID)
+		}
+	} else if saved, err := s.DB.SavedSession(r.Context(), sid); err == nil && (saved.UserID == principal(r).User.ID || principal(r).IsAdmin()) {
+		// Saved from before a restart and not picked up: it mustn't be.
+		s.forgetSession(r.Context(), sid)
+		if s.attemptFor(r.Context(), sid, saved.UserID, saved.ItemID) != nil {
+			s.attemptEnd(sid, reason, message, 0)
+		}
+		if s.Tracking != nil {
+			s.Tracking.Stopped(saved.UserID, saved.ItemID)
 		}
 	} else if s.Tracking != nil {
 		if itemID := s.DB.PlayItemBySession(r.Context(), sid, principal(r).User.ID); itemID != "" {
@@ -434,7 +624,7 @@ func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if ls := s.LiveTV.Get(sid); ls != nil && kill {
 		s.act().kill(sid, ls.UserID, "live:"+ls.ChannelID, r.URL.Query().Get("message"))
-		slog.Info("live stream stopped by admin", "session", sid, "by", principal(r).User.ID)
+		slog.Info("live stream stopped by admin", "session", stream.ShortID(sid), "by", principal(r).User.ID)
 	}
 	s.LiveTV.Stop(sid, principal(r).User.ID, principal(r).IsAdmin())
 	w.WriteHeader(http.StatusNoContent)
@@ -444,12 +634,12 @@ func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 // leaves it out, so another source plays; when it's the only one it's
 // tried again with a fresh link. Only a viewer who was handed that version
 // lately can report it, once per play.
-func (s *Server) skipFailed(ctx context.Context, userID string, files []*db.MediaFile, req playRequest) ([]*db.MediaFile, playRequest) {
+func (s *Server) skipFailed(ctx context.Context, userID, itemID string, files []*db.MediaFile, req playRequest) ([]*db.MediaFile, playRequest) {
 	for i, f := range files {
 		if f.ID != req.FailedFileID || f.StreamID == "" || s.Streaming == nil {
 			continue
 		}
-		if !s.plays().claimFailure(userID, f.ID) {
+		if !s.plays().claimFailure(userID, itemID, f.ID, s.maxSwitches()) {
 			break
 		}
 		dropped := s.Streaming.PlaybackFailed(ctx, f.StreamID)
@@ -467,7 +657,8 @@ func (s *Server) skipFailed(ctx context.Context, userID string, files []*db.Medi
 // chooseFile returns the requested version, else the one this client plays
 // best: a version it can play without transcoding beats one that needs it
 // (a 1080p file is served instead of transcoding the 4K one down, a DTS or
-// TrueHD one only goes to a player that takes it), then a version that fits
+// TrueHD one only goes to a player that takes it; one this device couldn't
+// play counts as needing it), then a version that fits
 // the requested quality, then a file over a stream, then the biggest.
 func chooseFile(files []*db.MediaFile, req playRequest) *db.MediaFile {
 	for _, f := range files {
@@ -476,11 +667,12 @@ func chooseFile(files []*db.MediaFile, req playRequest) *db.MediaFile {
 		}
 	}
 	type rank struct {
-		tier, streamed, fit, height, conv, srank int
-		size                                     int64
+		tier, pref, streamed, fit, height, conv, srank int
+		backup                                         bool
+		size                                           int64
 	}
 	rankOf := func(f *db.MediaFile) rank {
-		rk := rank{tier: 1, size: -f.Size, srank: f.StreamRank}
+		rk := rank{tier: 1, size: -f.Size, srank: f.StreamRank, backup: req.backups[f.StreamID]}
 		h, w := fileHeight(f), f.Width
 		fits := req.MaxWidth <= 0 || (w > 0 && w <= req.MaxWidth*11/10) || (w == 0 && h > 0 && h*16/9 <= req.MaxWidth*11/10)
 		if f.Probe != "" {
@@ -499,8 +691,14 @@ func chooseFile(files []*db.MediaFile, req playRequest) *db.MediaFile {
 		} else if !fits || guessTranscodes(f, req.Caps) {
 			rk.tier = 2
 		}
+		if req.avoid != nil && req.avoid(f) {
+			rk.tier = 2
+		}
 		if f.StreamID != "" {
 			rk.streamed = 1
+		}
+		if req.prefer != nil {
+			rk.pref = -req.prefer(f)
 		}
 		if fits {
 			rk.height = -h // the best version within the limit
@@ -511,10 +709,17 @@ func chooseFile(files []*db.MediaFile, req playRequest) *db.MediaFile {
 	}
 	less := func(a, b rank) bool {
 		switch {
-		// A quality's streams go biggest first (the most bitrate) unless one
+		// The viewer's profile decides among versions that play as well.
+		case a.pref != b.pref && a.tier == b.tier && a.fit == b.fit:
+			return a.pref < b.pref
+		// A quality's streams go in the owner's order of debrid and Usenet,
+		// then biggest first (the most bitrate) unless one
 		// is known to need transcoding: playing one once, which looks it
 		// over, doesn't make it the default.
 		case a.streamed == 1 && b.streamed == 1 && a.fit == b.fit && a.height == b.height && a.tier < 2 && b.tier < 2:
+			if a.backup != b.backup {
+				return b.backup
+			}
 			if a.conv != b.conv {
 				return a.conv < b.conv
 			}
@@ -846,6 +1051,7 @@ func (s *Server) admitPlayback(u *db.User, itemID string) error {
 		}
 	}
 	if idlest.Idle() > 2*time.Minute {
+		s.forgetSession(context.Background(), idlest.ID)
 		s.Streams.Stop(idlest.ID)
 		return nil
 	}
@@ -957,11 +1163,11 @@ func (s *Server) startThumbs(f *db.MediaFile, src stream.Source, info *media.Inf
 	ctx, cancel := context.WithCancel(context.Background())
 	var once sync.Once
 	s.thumbJobs.Store(sess.ID, func() { once.Do(func() { s.Thumbs.Start(ctx, j) }) })
-	go func() {
+	safe.Go("thumbnail cleanup", func() {
 		<-sess.Done()
 		cancel()
 		s.thumbJobs.Delete(sess.ID)
-	}()
+	})
 	return thumbs.Interval(info.Duration, true)
 }
 
@@ -979,7 +1185,8 @@ func (s *Server) serveThumb(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	p, ok := s.Thumbs.Nearest(sess.FileID, n)
+	_, _, fileID := sess.Current()
+	p, ok := s.Thumbs.Nearest(fileID, n)
 	if !ok {
 		http.NotFound(w, r)
 		return

@@ -2,7 +2,7 @@
 import { api, img } from './api.js';
 import * as ambient from './ambient.js';
 import { esc, $, $$, el, toast, modal, confirmDialog, icons } from './ui.js';
-import { go, render, setTitle, isAdmin, getLibraries, posterCard, titleCard, lazyImg, libraryTabs, bd, shelf, bindShelves, posterSize, setPosterSize, discoverHero, bindHero } from './app.js';
+import { go, here, render, setTitle, isAdmin, getLibraries, posterCard, titleCard, lazyImg, libraryTabs, bd, shelf, bindShelves, posterSize, setPosterSize, discoverHero, bindHero } from './app.js';
 
 const qs = () => new URLSearchParams(location.search);
 
@@ -423,7 +423,7 @@ export async function viewStudio(id) {
   const cardKey = (a) => (a.dataset.streamTitle ? `${a.dataset.media}:${a.dataset.streamTitle}` : a.getAttribute('href'));
   const write = (card = document.activeElement?.closest?.('.card')) => {
     if (!node.isConnected) return window.removeEventListener('scroll', save);
-    if (location.pathname !== `/studio/${id}`) return;
+    if (here() !== `/studio/${id}`) return;
     const lefts = Object.fromEntries(rows.map((r) => [r.id, $(`#studio-${r.id} .row`, node)?.scrollLeft || 0]));
     history.replaceState({ studio: id, y: window.scrollY, lefts, focus: card && node.contains(card) ? cardKey(card) : null }, '');
   };

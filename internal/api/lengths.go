@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Versions of one movie or episode run the same length, give or take a few
@@ -88,6 +89,7 @@ func (s *Server) checkLengths(ctx context.Context, it *db.Item, files []*db.Medi
 			wg.Add(1)
 			go func(f *db.MediaFile) {
 				defer wg.Done()
+				defer safe.Recover("length probe")
 				slots <- struct{}{}
 				defer func() { <-slots }()
 				pctx, cancel := context.WithTimeout(ctx, time.Minute)

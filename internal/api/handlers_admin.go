@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,6 +13,8 @@ import (
 	"github.com/LTAGROUP/wrentv/internal/config"
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/direct"
+	"github.com/LTAGROUP/wrentv/internal/netguard"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 	"github.com/LTAGROUP/wrentv/internal/streaming"
 	"github.com/LTAGROUP/wrentv/internal/usenet"
 )
@@ -41,7 +42,7 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions := []sess{}
 	for _, x := range s.Streams.List() {
-		sessions = append(sessions, sess{x.ID, x.UserID, x.ItemID, x.Decision.Engine, string(x.Decision.Method), x.Decision.Reasons, x.Started.Unix()})
+		sessions = append(sessions, sess{sessionFor(r, x.ID), x.UserID, x.ItemID, x.Decision.Engine, string(x.Decision.Method), x.Decision.Reasons, x.Started.Unix()})
 	}
 	writeJSON(w, 200, map[string]any{
 		"version":   s.Version,
@@ -74,6 +75,7 @@ type settingsView struct {
 	RemoteAccess    *remoteAccessView       `json:"remoteAccess,omitempty"`
 	LiveTV          liveTVView              `json:"liveTv"`
 	RestartRequired bool                    `json:"restartRequired,omitempty"`
+	opsSettings
 }
 
 type subtitlesView struct {
@@ -99,6 +101,7 @@ type streamingView struct {
 	Qualities       []string               `json:"qualities"`
 	PerQuality      int                    `json:"perQuality"`
 	Usenet          bool                   `json:"usenet"`
+	PlayFirst       string                 `json:"playFirst"` // usenet, debrid or best
 	MaxSizeGB       map[string]float64     `json:"maxSizeGB"`
 	MinSizeGB       map[string]float64     `json:"minSizeGB"`
 	Prefetch        bool                   `json:"prefetch"`
@@ -169,7 +172,7 @@ func (s *Server) settings() settingsView {
 	}
 	st := c.Streaming
 	sv := streamingView{Enabled: st.Enabled, Active: s.Streaming.Active(), Addons: nonNil(st.Addons), Qualities: nonNil(st.Qualities),
-		PerQuality: max(st.PerQuality, 1), Usenet: st.Usenet, MaxSizeGB: st.MaxSizeGB, Prefetch: st.Prefetch, LookupOnOpen: st.LookupOnOpen, CheckAddonLinks: st.CheckAddonLinks, LinkTTLMinutes: nonNilMap(st.LinkTTLMinutes), Mode: st.Mode, MovieLibrary: st.MovieLibrary, ShowLibrary: st.ShowLibrary,
+		PerQuality: max(st.PerQuality, 1), Usenet: st.First() == config.FirstUsenet, PlayFirst: st.First(), MaxSizeGB: st.MaxSizeGB, Prefetch: st.Prefetch, LookupOnOpen: st.LookupOnOpen, CheckAddonLinks: st.CheckAddonLinks, LinkTTLMinutes: nonNilMap(st.LinkTTLMinutes), Mode: st.Mode, MovieLibrary: st.MovieLibrary, ShowLibrary: st.ShowLibrary,
 		DownloadQuality: st.DownloadQuality, Limits: st.Limits, Debrid: []debridView{},
 		UsenetCacheMB: st.UsenetCacheMB, UsenetDiskGB: st.UsenetDiskCacheGB, ExcludeWords: nonNil(st.ExcludeWords),
 		MinSizeGB: nonNilMap(st.MinSizeGB), PreferWords: nonNil(st.PreferWords)}
@@ -197,7 +200,8 @@ func (s *Server) settings() settingsView {
 		sv.NewsServers = append(sv.NewsServers, newsServerView{NewsServerConfig: ns, PasswordSet: ns.Password != ""})
 	}
 	return settingsView{
-		ServerName: c.ServerName, PublicURL: c.PublicURL, HWAccel: c.Transcode.HWAccel, TMDBKeySet: c.Metadata.TMDBAPIKey != "",
+		opsSettings: opsSettingsFrom(c),
+		ServerName:  c.ServerName, PublicURL: c.PublicURL, HWAccel: c.Transcode.HWAccel, TMDBKeySet: c.Metadata.TMDBAPIKey != "",
 		OMDbKeySet: c.Metadata.OMDbAPIKey != "", Fingerprint: c.Markers.Fingerprint, Community: c.Markers.Community, Streaming: sv,
 		Subtitles: subtitlesView{OpenSubtitlesKeySet: c.Subtitles.OpenSubtitles.APIKey != "", OpenSubtitlesUsername: c.Subtitles.OpenSubtitles.Username,
 			OpenSubtitlesPasswordSet: c.Subtitles.OpenSubtitles.Password != "", SubDLKeySet: c.Subtitles.SubDL.APIKey != ""}, UserDefaults: c.Users,
@@ -229,8 +233,18 @@ type remoteAccessView struct {
 	Status     direct.Status `json:"status"`
 }
 
+// settingsFor leaves out the integration key for API keys: it would go on
+// working after they're revoked.
+func (s *Server) settingsFor(r *http.Request) settingsView {
+	v := s.settings()
+	if byKey(r) {
+		v.IntegrationKey = ""
+	}
+	return v
+}
+
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.settings())
+	writeJSON(w, 200, s.settingsFor(r))
 }
 
 type streamingPatch struct {
@@ -243,6 +257,7 @@ type streamingPatch struct {
 	Qualities       *[]string               `json:"qualities"`
 	PerQuality      *int                    `json:"perQuality"`
 	Usenet          *bool                   `json:"usenet"`
+	PlayFirst       *string                 `json:"playFirst"`
 	MaxSizeGB       *map[string]float64     `json:"maxSizeGB"`
 	MinSizeGB       *map[string]float64     `json:"minSizeGB"`
 	Prefetch        *bool                   `json:"prefetch"`
@@ -293,12 +308,11 @@ func usenetFromPatch(c *config.StreamingConfig, ixs *[]indexerPatch, nss *[]news
 				}
 			}
 			if ix.APIKey == "" {
-				// Keep the saved key: the same address, else the same site
-				// (an edited address), else the same name.
+				// Keep the saved key for the same address, else the same site
+				// (an edited address). It must not be sent anywhere else.
 				for _, same := range []func(config.IndexerConfig) bool{
 					func(old config.IndexerConfig) bool { return old.URL == ix.URL },
 					func(old config.IndexerConfig) bool { return (usenet.Indexer{URL: old.URL}).Owns(ix.URL) },
-					func(old config.IndexerConfig) bool { return strings.EqualFold(old.Name, ix.Name) },
 				} {
 					for _, old := range c.Indexers {
 						if ix.APIKey == "" && old.APIKey != "" && same(old) {
@@ -306,6 +320,11 @@ func usenetFromPatch(c *config.StreamingConfig, ixs *[]indexerPatch, nss *[]news
 						}
 					}
 				}
+			}
+			if ix.APIKey == "" && slices.ContainsFunc(c.Indexers, func(old config.IndexerConfig) bool {
+				return old.APIKey != "" && strings.EqualFold(old.Name, ix.Name)
+			}) {
+				return nil, nil, fmt.Errorf("enter the API key for %s again: its address changed", ix.Name)
 			}
 			indexers = append(indexers, ix)
 		}
@@ -336,6 +355,9 @@ func usenetFromPatch(c *config.StreamingConfig, ixs *[]indexerPatch, nss *[]news
 	}
 	return indexers, servers, nil
 }
+
+// hwaccels are the values hardware acceleration can be set to.
+var hwaccels = []string{"", "auto", "none", "software", "videotoolbox", "nvenc", "qsv", "vaapi", "amf"}
 
 // applyStreaming validates a streaming patch and applies it to c.
 func (s *Server) applyStreaming(r *http.Request, c *config.StreamingConfig, p *streamingPatch) error {
@@ -409,7 +431,15 @@ func (s *Server) applyStreaming(r *http.Request, c *config.StreamingConfig, p *s
 		c.PerQuality = *p.PerQuality
 	}
 	if p.Usenet != nil {
-		c.Usenet = *p.Usenet
+		c.Usenet, c.PlayFirst = *p.Usenet, ""
+	}
+	if p.PlayFirst != nil {
+		switch *p.PlayFirst {
+		case config.FirstUsenet, config.FirstDebrid, config.FirstBest:
+			c.PlayFirst, c.Usenet = *p.PlayFirst, *p.PlayFirst == config.FirstUsenet
+		default:
+			return fmt.Errorf("play first is %s, %s or %s", config.FirstUsenet, config.FirstDebrid, config.FirstBest)
+		}
 	}
 	if p.Indexers != nil || p.NewsServers != nil {
 		ixs, nss, err := usenetFromPatch(c, p.Indexers, p.NewsServers)
@@ -536,9 +566,16 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 			UPnP       *bool `json:"upnp"`
 			PublicPort *int  `json:"publicPort"`
 		} `json:"remoteAccess"`
+		opsPatch
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	// Fewer copies, or another folder, would be a way around keys not being
+	// allowed near the backups.
+	if byKey(r) && req.Backup != nil {
+		writeErr(w, http.StatusForbidden, "API keys can't change how backups are kept")
 		return
 	}
 	// The patch is made on a copy and takes effect all at once, or (when
@@ -551,12 +588,25 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		if req.PublicURL != nil {
 			c.PublicURL = strings.TrimSpace(*req.PublicURL)
 		}
-		if req.HWAccel != nil {
+		// Only a real change needs a restart: the settings page sends some
+		// values back with every save.
+		if req.HWAccel != nil && *req.HWAccel != c.Transcode.HWAccel {
+			if !slices.Contains(hwaccels, *req.HWAccel) {
+				return &fieldError{"hwaccel", "Unknown hardware acceleration."}
+			}
 			c.Transcode.HWAccel = *req.HWAccel
 			restart = true
 		}
-		if req.TMDBAPIKey != nil {
+		if req.TMDBAPIKey != nil && strings.TrimSpace(*req.TMDBAPIKey) != c.Metadata.TMDBAPIKey {
 			c.Metadata.TMDBAPIKey = strings.TrimSpace(*req.TMDBAPIKey)
+			restart = true
+		}
+		memory, language := c.Storage.MemoryMB, c.Metadata.Language
+		if err := req.opsPatch.apply(c); err != nil {
+			return err
+		}
+		// Both are read once, at startup.
+		if c.Storage.MemoryMB != memory || c.Metadata.Language != language {
 			restart = true
 		}
 		if req.OMDbAPIKey != nil {
@@ -585,18 +635,18 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Streaming != nil {
 			if err := s.applyStreaming(r, &c.Streaming, req.Streaming); err != nil {
-				return err
+				return &fieldError{"streaming", err.Error()}
 			}
 		}
 		if req.LiveTV != nil {
 			var err error
 			if liveRefetch, liveRegroup, err = applyLiveTV(&c.LiveTV, req.LiveTV); err != nil {
-				return err
+				return &fieldError{"liveTv", err.Error()}
 			}
 		}
 		if u := req.UserDefaults; u != nil {
 			if u.MaxStreams < 0 || u.MaxDownloads < 0 {
-				return errors.New("limits can't be negative")
+				return &fieldError{"userDefaults", "limits can't be negative"}
 			}
 			c.Users = *u
 		}
@@ -607,6 +657,14 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 				old[h.URL] = h.Secret
 			}
 			hooks := *req.Webhooks
+			for _, h := range hooks {
+				if _, saved := old[h.URL]; saved {
+					continue
+				}
+				if _, err := netguard.CheckURL(h.URL); err != nil {
+					return &fieldError{"webhooks", err.Error()}
+				}
+			}
 			for i := range hooks {
 				if hooks[i].Secret == "••••••" {
 					hooks[i].Secret = old[hooks[i].URL]
@@ -632,7 +690,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			if ra.PublicPort != nil {
 				if *ra.PublicPort < 0 || *ra.PublicPort > 65535 {
-					return errors.New("public port must be between 1 and 65535 (0 for automatic)")
+					return &fieldError{"remoteAccess.publicPort", "public port must be between 1 and 65535 (0 for automatic)"}
 				}
 				c.RemoteAccess.PublicPort = *ra.PublicPort
 			}
@@ -640,7 +698,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeErr(w, 400, err.Error())
+		writeSettingsErr(w, err)
 		return
 	}
 	if kickMarkers && s.Markers != nil {
@@ -657,9 +715,9 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	} else if liveRegroup {
 		s.LiveTV.Regroup()
 	}
-	v := s.settings()
+	v := s.settingsFor(r)
 	v.RestartRequired = restart
-	go s.heartbeat()
+	safe.Go("account heartbeat", s.heartbeat)
 	writeJSON(w, 200, v)
 }
 

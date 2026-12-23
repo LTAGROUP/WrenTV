@@ -21,6 +21,9 @@ final class MPVController {
     var onTracks: (([MPVTrack]) -> Void)?
     var onBuffering: ((Bool) -> Void)?
     var onError: ((String) -> Void)?
+    /// The picture started, or started again after a seek.
+    var onStarted: (() -> Void)?
+    var onSeek: (() -> Void)?
 
     private var position = 0.0
     private var duration = 0.0
@@ -117,6 +120,10 @@ final class MPVController {
             case MPV_EVENT_PROPERTY_CHANGE:
                 guard let prop = e.data?.assumingMemoryBound(to: mpv_event_property.self).pointee else { continue }
                 handleProperty(prop)
+            case MPV_EVENT_SEEK:
+                DispatchQueue.main.async { self.onSeek?() }
+            case MPV_EVENT_PLAYBACK_RESTART:
+                DispatchQueue.main.async { self.onStarted?() }
             case MPV_EVENT_FILE_LOADED:
                 publishTracks()
             case MPV_EVENT_END_FILE:

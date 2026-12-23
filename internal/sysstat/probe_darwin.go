@@ -6,13 +6,17 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 // darwinProbe reads ps for CPU and the process tree, and vm_stat for memory:
 // the server builds without cgo, so the Mach host calls aren't available.
-type darwinProbe struct{ inf Info }
+type darwinProbe struct {
+	inf Info
+	net netCounter
+}
 
 func newProbe() probe {
 	p := &darwinProbe{inf: baseInfo()}
@@ -65,6 +69,10 @@ func (p *darwinProbe) sample() Sample {
 		s.ProcCPU = clamp(cpu / n)
 	}
 	s.Mem = vmUsed()
+	if out, err := exec.Command("netstat", "-ibn").Output(); err == nil {
+		down, up := parseNetstat(string(out))
+		s.NetDown, s.NetUp = p.net.rates(down, up, time.Now())
+	}
 	return s
 }
 

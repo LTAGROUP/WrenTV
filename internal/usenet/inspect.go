@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Video is a playable file found in a post.
@@ -33,6 +35,9 @@ type head struct {
 
 // ErrUnplayable means a post has no video that can be streamed.
 var ErrUnplayable = errors.New("no streamable video in this post")
+
+// errCrashed stands for the result of a worker that panicked.
+var errCrashed = errors.New("reading the post crashed")
 
 // Inspect lists the videos in a post, reading the first article of each
 // file. RAR volumes are looked into; compressed or protected archives,
@@ -87,8 +92,10 @@ func Inspect(ctx context.Context, pool *Pool, nzb *NZB, keep func(name string) b
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
+				defer safe.Recover("usenet inspection")
 				sem <- struct{}{}
 				defer func() { <-sem }()
+				heads[i] = head{err: errCrashed}
 				heads[i] = readHead(ctx, pool, nzb.Files[i])
 			}(i)
 		}
@@ -373,8 +380,10 @@ func rarVideos(ctx context.Context, pool *Pool, nzb *NZB, heads []head, names []
 		wg.Add(1)
 		go func(k int) {
 			defer wg.Done()
+			defer safe.Recover("usenet archive")
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			errs[k] = errCrashed
 			infos[k], errs[k] = readRARVolume(fileReader{f: f, file: k}, lay.Files[k].Size)
 		}(k)
 	}
@@ -434,7 +443,12 @@ func rarVideos(ctx context.Context, pool *Pool, nzb *NZB, heads []head, names []
 		var e1, e2 error
 		var fw sync.WaitGroup
 		fw.Add(1)
-		go func() { defer fw.Done(); e1 = fill(a, m) }()
+		go func() {
+			defer fw.Done()
+			defer safe.Recover("usenet archive")
+			e1 = errCrashed
+			e1 = fill(a, m)
+		}()
 		e2 = fill(m, b)
 		fw.Wait()
 		return errors.Join(e1, e2)
@@ -569,6 +583,8 @@ func statSpread(ctx context.Context, pool *Pool, all []string, samples int) (boo
 		wg.Add(1)
 		go func(l int, ids []string) {
 			defer wg.Done()
+			defer safe.Recover("usenet check")
+			errs[l] = errCrashed
 			results[l], errs[l] = pool.Stat(sctx, ids[:1])
 			if results[l] && len(ids) > 1 {
 				results[l], errs[l] = pool.Stat(sctx, ids[1:])

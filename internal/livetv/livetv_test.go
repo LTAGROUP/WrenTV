@@ -131,9 +131,6 @@ func TestXtreamURLs(t *testing.T) {
 	if got := GuideURLs(src, nil); len(got) != 1 || !strings.HasPrefix(got[0], "http://provider.tv:8080/xmltv.php?") {
 		t.Errorf("guide url: %v", got)
 	}
-	if r := redact("Get \"http://p/get.php?password=pw&username=me\": EOF"); strings.Contains(r, "pw") || strings.Contains(r, "me\"") {
-		t.Errorf("redact: %s", r)
-	}
 }
 
 func TestTidyDropsOverlaps(t *testing.T) {

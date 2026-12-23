@@ -21,6 +21,7 @@ type linuxProbe struct {
 	prevBusy, prevTotal float64
 	prevProc            float64 // CPU seconds
 	prevAt              time.Time
+	net                 netCounter
 }
 
 const clkTck = 100 // USER_HZ, fixed at 100 on Linux
@@ -72,6 +73,11 @@ func (p *linuxProbe) sample() Sample {
 		}
 	}
 	p.prevProc, p.prevAt = procSecs, now
+	if b, err := os.ReadFile("/proc/net/dev"); err == nil {
+		down, up := parseNetDev(string(b))
+		s.NetDown, s.NetUp = p.net.rates(down, up, now)
+	}
+	s.GPU = gpuBusy("/sys/class/drm")
 	return s
 }
 
@@ -249,4 +255,19 @@ func processTree(root int) (secs float64, mem uint64) {
 		}
 	}
 	return
+}
+
+// gpuBusy reads the busiest card's load where the driver offers it for free
+// (amdgpu does; others don't).
+func gpuBusy(root string) *float64 {
+	paths, _ := filepath.Glob(root + "/card*/device/gpu_busy_percent")
+	var busiest *float64
+	for _, path := range paths {
+		if n, ok := readUint(path); ok {
+			if v := clamp(float64(n)); busiest == nil || v > *busiest {
+				busiest = &v
+			}
+		}
+	}
+	return busiest
 }

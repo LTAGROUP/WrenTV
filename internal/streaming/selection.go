@@ -148,12 +148,19 @@ func bigEnough(rels []Release, runtime int) []Release {
 	}
 	out := rels[:0:0]
 	for _, r := range rels {
-		if per := minMBPerMin[QualityOf(r.Text)]; r.Size > 0 && r.Size < per*int64(runtime)<<20 {
-			continue
+		if !tooShort(r, runtime) {
+			out = append(out, r)
 		}
-		out = append(out, r)
 	}
 	return out
+}
+
+// reasonTooShort is why bigEnough drops a release.
+const reasonTooShort = "too small to be the whole film"
+
+func tooShort(r Release, runtime int) bool {
+	per := minMBPerMin[QualityOf(r.Text)]
+	return runtime > 0 && r.Size > 0 && r.Size < per*int64(runtime)<<20
 }
 
 // RankOptions are the owner's choices that Rank applies.
@@ -180,25 +187,62 @@ func Rank(rels []Release, quality string, maxSize int64, season int) []Release {
 // words: posts from a higher indexer, then releases with preferred words, go
 // ahead of others in the same language and pack standing.
 func RankWith(rels []Release, quality string, o RankOptions) []Release {
-	maxSize, season := o.MaxSize, o.Season
-	type scored struct {
-		r       Release
-		foreign int
-		pack    bool
-		prefer  int
-		indexer int
-		score   int
+	list, _ := explain(rels, quality, o)
+	return releasesOf(list)
+}
+
+// scored is a release with what it's ordered by.
+type scored struct {
+	r       Release
+	foreign int
+	pack    bool
+	prefer  int
+	indexer int
+	score   int
+}
+
+// rejected is a release of the right quality that a filter turned down.
+type rejected struct {
+	r      Release
+	reason string
+}
+
+func releasesOf(list []scored) []Release {
+	out := make([]Release, len(list))
+	for i, s := range list {
+		out[i] = s.r
 	}
-	var list []scored
+	return out
+}
+
+func gb(n int64) string { return strconv.FormatFloat(float64(n)/(1<<30), 'f', -1, 64) + " GB" }
+
+// explain is RankWith that also says what it turned down and why. Releases
+// of other qualities are neither.
+func explain(rels []Release, quality string, o RankOptions) (list []scored, out []rejected) {
+	maxSize, season := o.MaxSize, o.Season
 	for _, r := range rels {
-		if QualityOf(r.Text) != quality || isJunk(r.Name) || isJunk(r.FileName) || unplayableRE.MatchString(r.Name) ||
-			unplayableRE.MatchString(r.FileName) {
+		if QualityOf(r.Text) != quality {
+			continue
+		}
+		drop := func(reason string) { out = append(out, rejected{r, reason}) }
+		if isJunk(r.Name) || isJunk(r.FileName) {
+			drop("a camera copy, screener, sample or trailer")
+			continue
+		}
+		if unplayableRE.MatchString(r.Name) || unplayableRE.MatchString(r.FileName) {
+			drop("a format players can't play")
 			continue
 		}
 		pack := isPack(r.Name, season)
 		// Packs report the whole torrent's size; their file is checked once picked.
 		whole := pack || multiSeasonRE.MatchString(r.Name)
-		if maxSize > 0 && r.Size > maxSize && !whole || o.MinSize > 0 && r.Size > 0 && r.Size < o.MinSize && !whole {
+		if maxSize > 0 && r.Size > maxSize && !whole {
+			drop("over the " + gb(maxSize) + " size limit")
+			continue
+		}
+		if o.MinSize > 0 && r.Size > 0 && r.Size < o.MinSize && !whole {
+			drop("under the " + gb(o.MinSize) + " minimum size")
 			continue
 		}
 		t := strings.ToLower(r.Text)
@@ -241,11 +285,7 @@ func RankWith(rels []Release, quality string, o RankOptions) []Release {
 		}
 		return a.score > b.score
 	})
-	out := make([]Release, len(list))
-	for i, s := range list {
-		out[i] = s.r
-	}
-	return out
+	return list, out
 }
 
 // PickFile finds the video for a movie (season 0) or one episode in a

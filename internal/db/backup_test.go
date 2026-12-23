@@ -15,24 +15,24 @@ func TestBackupBeforeUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.Close()
 	if m, _ := filepath.Glob(filepath.Join(dir, "*.before-v*")); len(m) != 0 {
 		t.Fatalf("a new database was backed up: %v", m)
+	}
+	// Start over with a database the last migration hasn't reached.
+	last := len(migrations)
+	dir = t.TempDir()
+	all := migrations
+	migrations = all[:last-1]
+	d, err = Open(dir)
+	migrations = all
+	if err != nil {
+		t.Fatal(err)
 	}
 	ctx := context.Background()
 	u := &User{Username: "ann", DisplayName: "Ann"}
 	if err := d.CreateUser(ctx, u); err != nil {
 		t.Fatal(err)
-	}
-	// Pretend the last migration hasn't run yet.
-	last := len(migrations)
-	if _, err := d.ExecContext(ctx, `DELETE FROM schema_version WHERE v=?`, last); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{`ALTER TABLE play_history DROP COLUMN source_kind`, `ALTER TABLE play_history DROP COLUMN source_provider`,
-		`ALTER TABLE play_history DROP COLUMN source_addon`, `DROP TABLE news_usage`} {
-		if _, err := d.ExecContext(ctx, q); err != nil {
-			t.Fatal(err)
-		}
 	}
 	d.Close()
 

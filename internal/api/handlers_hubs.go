@@ -110,22 +110,61 @@ func (s *Server) handleLayoutConfig(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	_, hasDefault, _ := s.DB.Layout(ctx, sc.key, "")
-	entries, custom, err := s.DB.Layout(ctx, sc.key, uid)
+	resp, err := s.layoutConfig(r.Context(), r, sc, uid)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// Who a row is for is the admin's business.
+	if !principal(r).IsAdmin() {
+		me := principal(r).User.ID
+		kept := []layoutOption{}
+		for _, o := range resp.Entries {
+			if o.Options != nil {
+				if !o.Options.Audience.Includes(me) {
+					continue
+				}
+				opts := *o.Options
+				opts.Audience = nil
+				o.Options = &opts
+			}
+			kept = append(kept, o)
+		}
+		resp.Entries = kept
+	}
+	writeJSON(w, 200, resp)
+}
+
+// layoutConfig is a page's layout for an editor.
+type layoutConfig struct {
+	Entries    []layoutOption `json:"entries"`
+	Custom     bool           `json:"custom"`
+	HasDefault bool           `json:"hasDefault"`
+	Options    []layoutOption `json:"options"`
+}
+
+// layoutConfig reads uid's layout of a page ("" is the default) as r's
+// viewer would be offered it.
+func (s *Server) layoutConfig(ctx context.Context, r *http.Request, sc *pageScope, uid string) (layoutConfig, error) {
+	def, hasDefault, _ := s.DB.Layout(ctx, sc.key, "")
+	entries, custom, err := s.DB.Layout(ctx, sc.key, uid)
+	if err != nil {
+		return layoutConfig{}, err
+	}
 	if !custom {
 		// A user starts from the default; the default starts from the built-in.
 		if uid != "" && hasDefault {
-			entries, _, _ = s.DB.Layout(ctx, sc.key, "")
+			entries = def
 		} else {
 			entries = s.builtinLayout(r, sc)
 		}
 	}
-	entries = withNewCollections(entries, s.scopeCollections(ctx, r, sc))
+	// The default is everyone's: its editor lists collections whoever they're for.
+	keep := func(c *db.Collection) bool { return rowCollection(r, c) }
+	if uid == "" {
+		keep = func(c *db.Collection) bool { return c.ActiveOn(time.Now()) && visibleCollection(r, c) }
+	}
+	entries = withNewCollections(entries, s.scopeCollections(ctx, sc, keep))
 	options := s.layoutOptions(ctx, r, sc)
 	byKey := map[string]layoutOption{}
 	for _, o := range options {
@@ -137,10 +176,10 @@ func (s *Server) handleLayoutConfig(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			continue // gone: a deleted hub or collection
 		}
-		o.Hidden = e.Hidden
+		o.Hidden, o.Options = e.Hidden, e.Options
 		out = append(out, o)
 	}
-	writeJSON(w, 200, map[string]any{"entries": out, "custom": custom, "hasDefault": hasDefault, "options": options})
+	return layoutConfig{Entries: out, Custom: custom, HasDefault: hasDefault, Options: options}, nil
 }
 
 func (s *Server) layoutOptions(ctx context.Context, r *http.Request, sc *pageScope) []layoutOption {
@@ -175,6 +214,75 @@ func (s *Server) layoutOptions(ctx context.Context, r *http.Request, sc *pageSco
 
 var layoutTypes = map[string]bool{"shelf": true, "hub": true, "category": true, "collection": true}
 
+// cleanEntries checks the rows of a layout being saved and drops repeats.
+func cleanEntries(in []db.LayoutEntry) ([]db.LayoutEntry, error) {
+	if len(in) > 100 {
+		return nil, errors.New("too many rows")
+	}
+	seen := map[string]bool{}
+	entries := []db.LayoutEntry{}
+	for _, e := range in {
+		e.Ref = strings.TrimSpace(e.Ref)
+		if !layoutTypes[e.Type] || e.Ref == "" {
+			return nil, errors.New("unknown row " + e.Type + ":" + e.Ref)
+		}
+		o, err := cleanRowOptions(e.Options)
+		if err != nil {
+			return nil, err
+		}
+		e.Options = o
+		if k := e.Type + "|" + e.Ref; !seen[k] {
+			seen[k] = true
+			entries = append(entries, e)
+		}
+	}
+	return entries, nil
+}
+
+// cleanRowOptions checks a row's rules. An empty set stays, as that's how
+// an editor says to clear the rules a row had.
+func cleanRowOptions(o *db.RowOptions) (*db.RowOptions, error) {
+	if o == nil {
+		return nil, nil
+	}
+	out := *o
+	if a := out.Audience; a != nil {
+		switch a.Mode {
+		case "", "everyone":
+			out.Audience = nil
+		case "only", "except":
+		default:
+			return nil, errors.New(`an audience is "everyone", "only" or "except"`)
+		}
+	}
+	if sc := out.Schedule; sc != nil {
+		if (sc.From == "") != (sc.Until == "") {
+			return nil, errors.New("set both schedule dates, or neither")
+		}
+		for _, d := range []string{sc.From, sc.Until} {
+			if d != "" {
+				if _, err := time.Parse("01-02", d); err != nil {
+					return nil, errors.New("schedule dates must be MM-DD")
+				}
+			}
+		}
+		for _, d := range sc.Weekdays {
+			if d < 0 || d > 6 {
+				return nil, errors.New("weekdays run from 0 (Sunday) to 6")
+			}
+		}
+		if sc.StartHour < 0 || sc.StartHour > 24 || sc.EndHour < 0 || sc.EndHour > 24 {
+			return nil, errors.New("hours run from 0 to 24")
+		}
+	}
+	out.MinItems = min(max(out.MinItems, 0), 100)
+	out.Title = strings.TrimSpace(out.Title)
+	if len([]rune(out.Title)) > 80 {
+		return nil, errors.New("a row's title can be at most 80 characters")
+	}
+	return &out, nil
+}
+
 func (s *Server) handleSetLayout(w http.ResponseWriter, r *http.Request) {
 	sc, ok := s.pageScope(w, r)
 	if !ok {
@@ -191,21 +299,17 @@ func (s *Server) handleSetLayout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if len(req.Entries) > 100 {
-		writeErr(w, 400, "too many rows")
+	entries, err := cleanEntries(req.Entries)
+	if err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
-	seen := map[string]bool{}
-	entries := []db.LayoutEntry{}
-	for _, e := range req.Entries {
-		e.Ref = strings.TrimSpace(e.Ref)
-		if !layoutTypes[e.Type] || e.Ref == "" {
-			writeErr(w, 400, "unknown row "+e.Type+":"+e.Ref)
-			return
-		}
-		if k := e.Type + "|" + e.Ref; !seen[k] {
-			seen[k] = true
-			entries = append(entries, e)
+	// Older editors send rows without their rules; saving mustn't drop them.
+	before, _, _ := s.DB.Layout(r.Context(), sc.key, uid)
+	rules := rowOptions(before)
+	for i, e := range entries {
+		if e.Options == nil {
+			entries[i].Options = rules[e.Type+"|"+e.Ref]
 		}
 	}
 	if err := s.DB.SetLayout(r.Context(), sc.key, uid, entries); err != nil {
@@ -315,12 +419,17 @@ func (s *Server) handleUpdateHub(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "hub not found")
 		return
 	}
-	id, created := h.ID, h.CreatedAt
+	id, created, shelves := h.ID, h.CreatedAt, h.Shelves
+	// Decoding over the old rows would keep any field a new one leaves out.
+	h.Shelves = nil
 	if err := decode(r, h); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
 	h.ID, h.CreatedAt = id, created
+	if h.Shelves == nil {
+		h.Shelves = shelves
+	}
 	if msg := validHub(h); msg != "" {
 		writeErr(w, 400, msg)
 		return

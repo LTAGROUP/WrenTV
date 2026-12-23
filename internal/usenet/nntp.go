@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 var (
@@ -135,7 +137,7 @@ func (c *conn) deadline(ctx context.Context, d time.Duration) (stop func()) {
 	_ = c.nc.SetDeadline(c.soon(time.Now()))
 	c.dl.Unlock()
 	done := make(chan struct{})
-	go func() {
+	safe.Go("news connection deadline", func() {
 		select {
 		case <-ctx.Done():
 			c.dl.Lock()
@@ -151,7 +153,7 @@ func (c *conn) deadline(ctx context.Context, d time.Duration) (stop func()) {
 			c.dl.Unlock()
 		case <-done:
 		}
-	}()
+	})
 	return func() {
 		c.dl.Lock()
 		close(done)
@@ -290,8 +292,12 @@ type Pool struct {
 	once    sync.Once
 	// cache keeps decoded articles for every stream; see Cache.
 	cache *Cache
-	// OnFetch, when set, is told each article a server sent and its size.
-	OnFetch func(server string, bytes int)
+	// OnFetch, when set, is told each article a server sent and its size;
+	// background is set for work nobody is waiting on.
+	OnFetch func(server string, bytes int, background bool)
+	// OnDial, when set, is told how each login went: nil, or why it failed.
+	// Refusals for too many connections aren't faults and aren't reported.
+	OnDial func(server string, err error)
 }
 
 type server struct {
@@ -316,6 +322,85 @@ type server struct {
 	// downUntil pauses a server that refused logins or connections.
 	downUntil time.Time
 	lastErr   error
+	dialed    func(server string, err error)
+	// gone are articles this server said it lacks, and when.
+	gone map[string]time.Time
+}
+
+// goneFor is how long a server's "no such article" is believed: several
+// readers ask for the same one, and each asking again costs half a second.
+const goneFor = 2 * time.Minute
+
+// goneKept bounds how many are remembered.
+const goneKept = 20000
+
+func (s *server) lacks(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.gone[id]
+	return ok && time.Since(t) < goneFor
+}
+
+func (s *server) miss(ids ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gone == nil || len(s.gone) > goneKept {
+		s.gone = map[string]time.Time{}
+	}
+	for _, id := range ids {
+		s.gone[id] = time.Now()
+	}
+}
+
+// ServerStatus is what a server is doing now.
+type ServerStatus struct {
+	Host      string
+	Open      int // connections logged in
+	Max       int // the most it may open: what was set, or what the account turned out to allow
+	Limited   bool
+	DownUntil time.Time
+	Error     string
+}
+
+// Status reports on every server.
+func (p *Pool) Status() []ServerStatus {
+	if p == nil {
+		return nil
+	}
+	var out []ServerStatus
+	for _, s := range p.servers {
+		s.mu.Lock()
+		st := ServerStatus{Host: s.Host, Open: s.open - s.dialing, Max: s.capacity(), Limited: s.capacity() < s.MaxConns}
+		if time.Now().Before(s.downUntil) && s.lastErr != nil {
+			st.DownUntil, st.Error = s.downUntil, s.lastErr.Error()
+		}
+		s.mu.Unlock()
+		out = append(out, st)
+	}
+	return out
+}
+
+// Forget drops what the pool remembers about missing articles and refused
+// logins, so they're tried again now.
+func (p *Pool) Forget() {
+	if p == nil {
+		return
+	}
+	for _, s := range p.servers {
+		s.mu.Lock()
+		s.gone, s.downUntil = nil, time.Time{}
+		s.release()
+		s.mu.Unlock()
+	}
+}
+
+// wake lets waiting requests look again, such as one that just turned urgent.
+func (p *Pool) wake() {
+	for _, s := range p.servers {
+		s.mu.Lock()
+		s.release()
+		s.mu.Unlock()
+	}
 }
 
 // learnFor is how long a discovered connection limit is kept.
@@ -361,7 +446,14 @@ func NewPool(servers []Server) *Pool {
 		}
 	}
 	p.stop = make(chan struct{})
-	go p.reap()
+	for _, s := range p.servers {
+		s.dialed = func(host string, err error) {
+			if p.OnDial != nil {
+				p.OnDial(host, err)
+			}
+		}
+	}
+	safe.Go("news connections", p.reap)
 	return p
 }
 
@@ -572,7 +664,13 @@ func (s *server) acquire(ctx context.Context) error {
 	for {
 		urgent := isUrgent(ctx) // read-ahead can turn urgent while it waits
 		s.mu.Lock()
-		if s.busy < s.MaxConns && (urgent || s.urgent == 0) {
+		// One connection is kept for what a player is waiting on, when
+		// there is more than one to share out.
+		free := s.MaxConns
+		if n := s.capacity(); !urgent && n >= 2 {
+			free = n - 1
+		}
+		if s.busy < free && (urgent || s.urgent == 0) {
 			s.busy++
 			s.mu.Unlock()
 			return nil
@@ -633,6 +731,7 @@ func (s *server) get(ctx context.Context) (*conn, bool, error) {
 					return nil, false, ctx.Err()
 				}
 				s.mu.Unlock()
+				s.note(nil)
 				return c, true, nil
 			}
 			s.open--
@@ -660,6 +759,7 @@ func (s *server) get(ctx context.Context) (*conn, bool, error) {
 				err = fmt.Errorf("%s: %w", s.Host, err)
 				s.downUntil, s.lastErr = time.Now().Add(aside), err
 				s.mu.Unlock()
+				s.note(err)
 				return nil, true, err
 			case ours > 0:
 				// Ours are all the account allows: use them.
@@ -690,6 +790,12 @@ func (s *server) get(ctx context.Context) (*conn, bool, error) {
 	}
 }
 
+func (s *server) note(err error) {
+	if s.dialed != nil {
+		s.dialed(s.Host, err)
+	}
+}
+
 // Body fetches an article from the first server that has it.
 func (p *Pool) Body(ctx context.Context, id string) ([]byte, error) {
 	if p.Empty() {
@@ -697,6 +803,9 @@ func (p *Pool) Body(ctx context.Context, id string) ([]byte, error) {
 	}
 	var last error = ErrMissing
 	for _, s := range p.servers {
+		if s.lacks(id) {
+			continue
+		}
 		var b []byte
 		err := s.with(ctx, func(c *conn) (err error) {
 			b, err = c.body(id)
@@ -704,9 +813,12 @@ func (p *Pool) Body(ctx context.Context, id string) ([]byte, error) {
 		})
 		if err == nil {
 			if p.OnFetch != nil {
-				p.OnFetch(s.Host, len(b))
+				p.OnFetch(s.Host, len(b), ctx.Value(bgKey{}) != nil)
 			}
 			return b, nil
+		}
+		if errors.Is(err, ErrMissing) {
+			s.miss(id)
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -729,9 +841,24 @@ func (p *Pool) Stat(ctx context.Context, ids []string) (bool, error) {
 	remaining := ids
 	var lastErr error
 	ask := func(s *server, ids []string) (missing []string, err error) {
+		var unsure []string
+		for _, id := range ids {
+			if s.lacks(id) {
+				missing = append(missing, id)
+			} else {
+				unsure = append(unsure, id)
+			}
+		}
+		if len(unsure) == 0 {
+			return missing, nil
+		}
 		t := time.Now()
-		err = s.with(ctx, func(c *conn) (err error) {
-			missing, err = c.stats(ids)
+		err = s.with(ctx, func(c *conn) error {
+			gone, err := c.stats(unsure)
+			if err == nil {
+				s.miss(gone...)
+				missing = append(missing, gone...)
+			}
 			return err
 		})
 		slog.Debug("usenet stat", "server", s.Host, "asked", len(ids), "missing", len(missing), "err", err, "took", time.Since(t).Round(time.Millisecond))
@@ -784,6 +911,9 @@ func (p *Pool) Check(ctx context.Context) error {
 	}
 	for _, s := range p.servers {
 		if err := s.with(ctx, func(*conn) error { return nil }); err != nil {
+			if strings.HasPrefix(err.Error(), s.Host+": ") {
+				return err
+			}
 			return fmt.Errorf("%s: %w", s.Host, err)
 		}
 	}

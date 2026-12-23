@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -27,16 +28,21 @@ import (
 
 	"github.com/LTAGROUP/wrentv/internal/api"
 	"github.com/LTAGROUP/wrentv/internal/auth"
+	"github.com/LTAGROUP/wrentv/internal/backup"
 	"github.com/LTAGROUP/wrentv/internal/config"
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/direct"
+	"github.com/LTAGROUP/wrentv/internal/idle"
 	"github.com/LTAGROUP/wrentv/internal/images"
 	"github.com/LTAGROUP/wrentv/internal/library"
 	"github.com/LTAGROUP/wrentv/internal/livetv"
+	"github.com/LTAGROUP/wrentv/internal/logbuf"
 	"github.com/LTAGROUP/wrentv/internal/markers"
 	"github.com/LTAGROUP/wrentv/internal/metadata/omdb"
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
 	"github.com/LTAGROUP/wrentv/internal/onlinesubs"
+	"github.com/LTAGROUP/wrentv/internal/ops"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 	"github.com/LTAGROUP/wrentv/internal/simkl"
 	"github.com/LTAGROUP/wrentv/internal/stream"
 	"github.com/LTAGROUP/wrentv/internal/streaming"
@@ -49,6 +55,11 @@ import (
 
 var version = "0.1.0-dev"
 
+var logs *logbuf.Buffer
+
+// errRestart ends the run so the service manager or Docker starts it again.
+var errRestart = errors.New("restart requested")
+
 func main() {
 	dataDir := flag.String("data", config.DefaultDataDir(), "data directory")
 	verbose := flag.Bool("v", false, "debug logging")
@@ -58,7 +69,11 @@ func main() {
 	if *verbose || config.Getenv("DEBUG") != "" {
 		level = slog.LevelDebug
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	// The latest records are also kept, with secrets removed, for the console.
+	var levelVar slog.LevelVar
+	levelVar.Set(level)
+	logs = logbuf.New(&levelVar)
+	slog.SetDefault(slog.New(logs.Handler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: &levelVar}))))
 
 	prg := &program{dataDir: *dataDir}
 	svcArgs := []string{"-data", *dataDir}
@@ -70,6 +85,7 @@ func main() {
 		Option: service.KeyValue{
 			"UserService": false,
 			"Restart":     "on-failure",
+			"OnFailure":   "restart", // Windows: start again after a crash
 		},
 	})
 	if err != nil {
@@ -121,7 +137,10 @@ func (p *program) Start(s service.Service) error {
 	ready := make(chan error, 1)
 	go func() {
 		defer close(p.done)
-		if err := run(ctx, p.dataDir, ready); err != nil {
+		if err := run(ctx, p.dataDir, ready); errors.Is(err, errRestart) {
+			// A failing exit is what brings a service or container back.
+			os.Exit(3)
+		} else if err != nil {
 			slog.Error("server error", "err", err)
 			if service.Interactive() {
 				os.Exit(1)
@@ -159,6 +178,17 @@ func (p *program) Stop(s service.Service) error {
 }
 
 func run(ctx context.Context, dataDir string, ready chan<- error) error {
+	// A restore chosen in the console is put in place before anything reads
+	// the settings or opens the database.
+	restored, err := backup.ApplyPending(dataDir)
+	if err != nil {
+		slog.Error("couldn't restore the backup", "err", err)
+		ready <- err
+		return err
+	}
+	if restored {
+		slog.Info("restored from a backup")
+	}
 	cfg, err := config.Load(dataDir)
 	if err != nil {
 		ready <- err
@@ -173,6 +203,16 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 	}
 	defer d.Close()
 
+	events := ops.New(d)
+	opsCtx, stopOps := context.WithCancel(context.Background())
+	go events.Run(opsCtx)
+	// Last out: what shutting down records is still written.
+	defer func() { stopOps(); events.Wait(5 * time.Second) }()
+	safe.OnPanic(func(task string, err error, _ string) {
+		events.Record(ops.Event{Level: ops.Error, Area: ops.Server, Kind: ops.Crash, Key: task,
+			Message: "A background task crashed and was restarted: " + task, Link: "/problems/logs", Detail: map[string]any{"error": err.Error()}})
+	})
+
 	tm := tmdb.New(cfg.Metadata.TMDBAPIKey, cfg.Metadata.Language, d)
 	if !tm.Enabled() {
 		slog.Warn("no TMDB API key configured: items will use names parsed from files (set metadata.tmdb_api_key)")
@@ -183,21 +223,38 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 	})
 	analyzer := markers.New(d, cfg.Transcode.FFmpegPath, func() bool { return cfg.Snapshot().Markers.Fingerprint })
 	scanner.OnProbed = analyzer.Kick
-	go analyzer.Run(ctx)
 	scanner.Start(ctx)
 
 	watcher := library.NewWatcher(scanner, d, time.Duration(cfg.Scanner.PollSec)*time.Second)
 	if cfg.Scanner.Watch {
-		go watcher.Run(ctx)
+		safe.Loop(ctx, "folder watcher", watcher.Run)
 	}
 	if cfg.Scanner.IntervalMin > 0 {
-		go scanner.Periodic(ctx, time.Duration(cfg.Scanner.IntervalMin)*time.Minute)
+		safe.Loop(ctx, "library scans", func(ctx context.Context) {
+			scanner.Periodic(ctx, time.Duration(cfg.Scanner.IntervalMin)*time.Minute)
+		})
 	}
 
 	hw := stream.DetectHW(cfg.Transcode.FFmpegPath, cfg.Transcode.HWAccel, cfg.Transcode.VAAPIDevice)
+	var srv *api.Server // set below; sessions only exist once it serves
 	streams := stream.NewManager(stream.Config{
-		FFmpeg: cfg.Transcode.FFmpegPath, FFprobe: cfg.Transcode.FFprobePath, ScratchDir: cfg.Transcode.ScratchDir, HW: hw,
+		OnEnd: func(s *stream.Session, why string) {
+			if srv != nil {
+				srv.SessionEnded(s, why)
+			}
+		},
+		OnSourceFailed: func(s *stream.Session, err error) bool { return srv != nil && srv.SourceFailed(s, err) },
+		FFmpeg:         cfg.Transcode.FFmpegPath, FFprobe: cfg.Transcode.FFprobePath, ScratchDir: cfg.Transcode.ScratchDir, HW: hw,
 		SubtitleDir: filepath.Join(cfg.DataDir, "cache", "subtitles"),
+		Ops:         events,
+		Limits: func() stream.Limits {
+			t := cfg.Snapshot().Transcode
+			return stream.Limits{MaxTranscodes: t.MaxTranscodes, AheadSec: t.AheadSec, KeepBehindSec: t.KeepBehindSec}
+		},
+		Detect: func() stream.HW {
+			t := cfg.Snapshot().Transcode
+			return stream.DetectHW(t.FFmpegPath, t.HWAccel, t.VAAPIDevice)
+		},
 	})
 
 	_, portStr, _ := net.SplitHostPort(cfg.Listen)
@@ -213,7 +270,7 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 		return webhook.Server{ID: cfg.MachineID, Name: snap.ServerName, URL: url}
 	}
 	hooks := webhook.New(func() []config.WebhookConfig { return cfg.Snapshot().Webhooks })
-	streamer := streaming.New(streaming.Deps{Cfg: cfg, DB: d, TMDB: tm, Scanner: scanner, Hub: hub, Hooks: hooks, Server: serverInfo, HTTPPort: port})
+	streamer := streaming.New(streaming.Deps{Cfg: cfg, DB: d, TMDB: tm, Scanner: scanner, Hub: hub, Hooks: hooks, Server: serverInfo, HTTPPort: port, Ops: events})
 	streamer.Start(ctx)
 	tracker := tracking.New(d, simkl.New(func() string { return cfg.Snapshot().Simkl.ClientID }, version), hooks, serverInfo)
 	tracker.Trakt = trakt.New(func() string { return cfg.Snapshot().Trakt.ClientID }, func() string { return cfg.Snapshot().Trakt.ClientSecret }, version)
@@ -233,16 +290,39 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 
 	live := livetv.New(cfg, dataDir)
 	live.FFmpeg = cfg.Transcode.FFmpegPath
+	live.Ops = events
 	live.Start(ctx)
 
-	srv := &api.Server{
+	srv = &api.Server{
 		Version: version, Cfg: cfg, DB: d, Scanner: scanner, Watcher: watcher, TMDB: tm, Streams: streams,
 		OMDb: omdb.New(func() string { return cfg.Snapshot().Metadata.OMDbAPIKey }, d), Markers: analyzer,
 		Community: markers.NewCommunity(d, func() bool { return cfg.Snapshot().Markers.Community }),
 		Subtitles: onlinesubs.New(func() config.SubtitlesConfig { return cfg.Snapshot().Subtitles }, "WrenTV v"+version),
 		Streaming: streamer, LiveTV: live, Hub: hub, Hooks: hooks, Tracking: tracker, Images: images.New(filepath.Join(dataDir, "images")),
 		Thumbs: thumbs.New(filepath.Join(cfg.DataDir, "cache", "thumbs"), cfg.Transcode.FFmpegPath),
-		Sys:    sysstat.Start(),
+		Sys:    sysstat.Start(), Ops: events,
+	}
+	srv.Idle = &idle.Gate{
+		Watching: func() bool { return streams.Playing() > 0 || len(live.Sessions()) > 0 },
+		Enabled:  func() bool { return cfg.Snapshot().Maintenance.WaitForIdle },
+	}
+	scanner.SetIdle(srv.Idle)
+	analyzer.Gate, srv.Thumbs.Gate = srv.Idle, srv.Idle
+	safe.Loop(ctx, "intro detection", analyzer.Run)
+	streamer.SetIdle(srv.Idle)
+	sysInfo := srv.Sys.Info()
+	streaming.SetMemoryLimit(cfg.Snapshot().Storage.MemoryMB, sysInfo.MemTotal, sysInfo.MemLimit)
+	srv.Console.Logs = logs
+	restart := make(chan struct{}, 1)
+	// Only where something starts the server again. Windows services
+	// installed by earlier versions have no restart-on-failure set.
+	if _, err := os.Stat("/.dockerenv"); err == nil || (!service.Interactive() && runtime.GOOS != "windows") {
+		srv.Console.Restart = func() {
+			select {
+			case restart <- struct{}{}:
+			default:
+			}
+		}
 	}
 	srv.Supa = auth.NewSupabase(d, cfg)
 	// Local accounts work alongside Wren TV accounts: admins can add
@@ -262,23 +342,25 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 			"claim_code", cfg.Snapshot().Auth.Supabase.ClaimCode)
 	}
 	srv.Direct = direct.New(cfg, func() []string { return api.LocalURLs(cfg) }, func() { go srv.HeartbeatNow() })
-	go srv.Direct.Run(ctx)
-	go srv.RunHeartbeat(ctx)
-	go srv.RunOnlineSubtitleSweep(ctx)
-	go srv.RunMaintenance(ctx)
+	safe.Loop(ctx, "remote access", srv.Direct.Run)
+	safe.Loop(ctx, "account heartbeat", srv.RunHeartbeat)
+	safe.Loop(ctx, "subtitle search", srv.RunOnlineSubtitleSweep)
+	safe.Loop(ctx, "maintenance", srv.RunMaintenance)
+	safe.Loop(ctx, "playback records", srv.RunPlayback)
+	safe.Loop(ctx, "collection refresh", srv.RunCollectionSync)
 	// TVs and other devices linked by code or QR code from a signed-in device.
 	srv.Devices = auth.NewDevices(d, cfg.Auth.SigningKey, srv.Local, srv.Supa)
 	srv.Auth = auth.WithDevices(srv.Auth, srv.Devices)
 
 	// Startup scan of every library (incremental: unchanged files are skipped).
-	go func() {
+	safe.Go("startup scan", func() {
 		libs, _ := d.ListLibraries(ctx)
 		for _, l := range libs {
 			if _, err := scanner.ScanLibrary(ctx, l); err != nil {
 				slog.Warn("startup scan", "library", l.Name, "err", err)
 			}
 		}
-	}()
+	})
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Listen,
@@ -294,6 +376,7 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 		return err
 	}
 	ready <- nil
+	defer srv.StartOps(ctx)() // records the stop as a clean one
 	for _, u := range api.LocalURLs(cfg) {
 		slog.Info("listening", "url", u)
 	}
@@ -309,34 +392,41 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 		ln = plain
 	}
 	go func() { errc <- httpSrv.Serve(ln) }()
+	var ended error // nil, or errRestart
 	select {
+	case <-restart:
+		ended = errRestart
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		// Ending the playback sessions stops their ffmpeg runs (which would
-		// otherwise outlive the server where nothing cleans up after it) and
-		// lets the requests they hold finish.
-		streams.Close()
-		live.Close()
-		tlsDone := make(chan struct{})
-		go func() {
-			defer close(tlsDone)
-			if tlsSrv != nil {
-				_ = tlsSrv.Shutdown(shutdown)
-			}
-		}()
-		err := httpSrv.Shutdown(shutdown)
-		<-tlsDone
-		if errors.Is(err, context.DeadlineExceeded) {
-			// A long transfer was still going: close it rather than fail.
-			_ = httpSrv.Close()
-			if tlsSrv != nil {
-				_ = tlsSrv.Close()
-			}
-			return nil
-		}
-		return err
 	case err := <-errc:
 		return err
 	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Ending the playback sessions stops their ffmpeg runs (which would
+	// otherwise outlive the server where nothing cleans up after it) and
+	// lets the requests they hold finish.
+	srv.PrepareShutdown(shutdown) // sessions carry on after the restart
+	streams.Close()
+	live.Close()
+	tlsDone := make(chan struct{})
+	go func() {
+		defer close(tlsDone)
+		if tlsSrv != nil {
+			_ = tlsSrv.Shutdown(shutdown)
+		}
+	}()
+	err = httpSrv.Shutdown(shutdown)
+	<-tlsDone
+	if errors.Is(err, context.DeadlineExceeded) {
+		// A long transfer was still going: close it rather than fail.
+		_ = httpSrv.Close()
+		if tlsSrv != nil {
+			_ = tlsSrv.Close()
+		}
+		return ended
+	}
+	if err != nil {
+		return err
+	}
+	return ended
 }

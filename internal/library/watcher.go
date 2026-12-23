@@ -14,6 +14,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Watcher picks up new/removed files within seconds.
@@ -84,7 +85,7 @@ func (w *Watcher) Run(ctx context.Context) {
 	if runtime.GOOS != "darwin" {
 		if fsw, err := fsnotify.NewWatcher(); err == nil {
 			w.fsw = fsw
-			go w.notifyLoop(ctx)
+			safe.Loop(ctx, "folder notifications", w.notifyLoop)
 		} else {
 			slog.Warn("filesystem notifications unavailable, polling only", "err", err)
 		}

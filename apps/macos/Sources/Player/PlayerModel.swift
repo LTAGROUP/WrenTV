@@ -148,11 +148,17 @@ final class PlayerModel {
     /// The AVKit subtitle the viewer had on, kept across stream restarts.
     @ObservationIgnored private var keptSubtitle: String?
     @ObservationIgnored private var sessionId: String?
-    @ObservationIgnored private var lastAutoRetry: Date?
+    @ObservationIgnored private var recovery = RecoveryLimit()
+    /// A broken stream is being started again; further errors are the same break.
+    @ObservationIgnored private var recovering = false
+    @ObservationIgnored private var timing = PlaybackStats()
+    /// Where this stream was started, the spot to keep if it never showed a picture.
+    @ObservationIgnored private var resumeAt = 0.0
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var statusSub: AnyCancellable?
+    @ObservationIgnored private var healthSubs: Set<AnyCancellable> = []
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var avSubtitleGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var mpvLayer: MPVLayer?
@@ -166,6 +172,8 @@ final class PlayerModel {
     @ObservationIgnored private var freshLink = false
     /// The version that failed, so the server tries another first.
     @ObservationIgnored private var failedFile: String?
+    /// Looking into a failure, or waiting for the server to come back.
+    @ObservationIgnored private var recoveryTask: Task<Void, Never>?
 
     init(target: PlayTarget, api: WrenTVAPI) {
         self.api = api
@@ -180,6 +188,9 @@ final class PlayerModel {
 
     var isOffline: Bool { localFile != nil }
 
+    private var spot: Double { timing.firstFrameMs == nil ? resumeAt : position }
+    private var health: PlaybackHealth { PlaybackHealth(sessionId: sessionId, stats: timing) }
+
     // MARK: Lifecycle
 
     func start(at override: Double? = nil) {
@@ -189,6 +200,8 @@ final class PlayerModel {
 
     private func run(startAt: Double?) async {
         phase = .loading
+        timing = PlaybackStats()
+        resumeAt = startAt ?? 0
         if let localFile {
             // mpv plays any container, so downloads never need the server.
             engine = "mpv"
@@ -199,16 +212,38 @@ final class PlayerModel {
             return
         }
         var resp: PlayResponse
+        // Only the first answered ask says it's a retry.
+        let restarting = freshLink
+        var retry = freshLink ? true : nil
+        var failed = failedFile
+        freshLink = false
+        failedFile = nil
+        var busy = 0, away = 0
         while true {
             if Task.isCancelled || stopped { return }
             do {
                 var req = PlayRequest(fileId: fileId, audioIndex: audioIndex, caps: .current())
-                if freshLink { req.retry = true }
-                req.failedFileId = failedFile
-                freshLink = false
-                failedFile = nil
+                req.retry = retry
+                req.failedFileId = failed
                 resp = try await api.play(itemId, req)
+                retry = nil
+                failed = nil
             } catch {
+                if Task.isCancelled || stopped { return }
+                // The server is full: say so and ask a few more times.
+                if let e = error as? WrenTVError, e.status == 429 || e.status == 503, busy < 5 {
+                    busy += 1
+                    phase = .pending(e.message)
+                    try? await Task.sleep(for: .seconds(4))
+                    continue
+                }
+                // Starting a broken stream again while the server restarts.
+                if restarting, away < 6, RecoveryLimit.serverAway(error) {
+                    away += 1
+                    phase = .pending("Reconnecting to the server…")
+                    try? await Task.sleep(for: .seconds(5))
+                    continue
+                }
                 phase = .error(error.localizedDescription)
                 return
             }
@@ -293,10 +328,11 @@ final class PlayerModel {
         loadTask?.cancel()
         versionsTask?.cancel()
         let (pos, dur, sid, item) = (position, duration, sessionId, itemId)
+        let health = self.health
         let api = self.api
         if isOffline { onLocalProgress?(item, pos, dur) }
         Task.detached {
-            if pos > 5 { await api.reportProgress(item, position: pos, duration: dur) }
+            if pos > 5 { await api.reportProgress(item, position: pos, duration: dur, health: health) }
             if let sid { await api.stopSession(sid) }
         }
         teardownEngines()
@@ -304,7 +340,10 @@ final class PlayerModel {
 
     private func teardownEngines() {
         progressTask?.cancel()
+        recoveryTask?.cancel()
+        recovering = false
         statusSub = nil
+        healthSubs = []
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         if let avPlayer {
@@ -328,6 +367,7 @@ final class PlayerModel {
     // MARK: AVPlayer
 
     private func startAV(_ url: URL, start: Double, subtitle: Int?, direct: Bool) {
+        resumeAt = start
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
         player.appliesMediaSelectionCriteriaAutomatically = false
@@ -344,6 +384,12 @@ final class PlayerModel {
                 self?.failed(item.error?.localizedDescription ?? "Playback failed")
             }
         }
+        watchHealth(item, player, &healthSubs)
+        NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+            .receive(on: DispatchQueue.main).sink { [weak self] n in
+                let err = n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                self?.failed(err?.localizedDescription ?? "Playback failed")
+            }.store(in: &healthSubs)
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.finished() }
         }
@@ -384,6 +430,26 @@ final class PlayerModel {
         }
     }
 
+    /// Times the first picture and the rebuffers, and notices a session the
+    /// server no longer has (410), which AVPlayer may only log.
+    private func watchHealth(_ item: AVPlayerItem, _ player: AVPlayer, _ subs: inout Set<AnyCancellable>) {
+        player.publisher(for: \.timeControlStatus).receive(on: DispatchQueue.main).sink { [weak self, weak player] s in
+            switch s {
+            case .playing: self?.timing.playing()
+            case .paused: self?.timing.endStall()
+            default: if player?.reasonForWaitingToPlay == .toMinimizeStalls { self?.timing.waiting() }
+            }
+        }.store(in: &subs)
+        NotificationCenter.default.publisher(for: AVPlayerItem.timeJumpedNotification, object: item)
+            .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.timing.sought() }.store(in: &subs)
+        NotificationCenter.default.publisher(for: AVPlayerItem.newErrorLogEntryNotification, object: item)
+            .receive(on: DispatchQueue.main).sink { [weak self, weak item] _ in
+                guard let e = item?.errorLog()?.events.last,
+                      e.errorStatusCode == 410 || e.errorComment?.contains("HTTP 410") == true else { return }
+                self?.failed("The server no longer has this stream.")
+            }.store(in: &subs)
+    }
+
     private func tick(_ t: Double) {
         guard t.isFinite else { return }
         position = t
@@ -396,14 +462,24 @@ final class PlayerModel {
     // MARK: mpv
 
     private func startMPV(_ url: URL, start: Double, audioTrack: Int?, subtitleTrack: Int?) {
+        resumeAt = start
         let c = MPVController()
+        c.onStarted = { [weak self] in self?.timing.playing() }
+        c.onSeek = { [weak self] in self?.timing.sought() }
         c.onTime = { [weak self] t, d in
             self?.position = t
             if d > 0 { self?.duration = d }
             self?.updateSkip()
         }
-        c.onPause = { [weak self] in self?.paused = $0 }
-        c.onBuffering = { [weak self] in self?.buffering = $0 }
+        c.onPause = { [weak self] in
+            self?.paused = $0
+            if $0 { self?.timing.endStall() }
+        }
+        c.onBuffering = { [weak self] in
+            guard let self else { return }
+            buffering = $0
+            if !$0 { timing.endStall() } else if !paused { timing.waiting() }
+        }
         c.onTracks = { [weak self] in self?.mpvTracks = $0 }
         c.onEnd = { [weak self] in
             guard let self else { return }
@@ -501,28 +577,107 @@ final class PlayerModel {
         freshLink = true
         let old = sessionId
         sessionId = nil
+        let at = spot
         teardownEngines()
         if let old { Task { await api.stopSession(old) } }
-        start(at: position > 0 ? position : nil)
+        start(at: at > 0 ? at : nil)
     }
 
-    /// A stream that fails partway is tried again from the same spot once:
-    /// the server drops a post that lost articles and hands out another.
+    /// A stream that fails partway is started again from the same spot, a few
+    /// times at most: the server resolves a fresh link or plays another version.
+    /// A server that stopped answering is waited for instead, since the file
+    /// did nothing wrong.
     private func failed(_ message: String) {
-        guard phase == .playing else { return }
-        // Reported with the next play, whether it's the automatic retry or Try Again.
-        if !isOffline { failedFile = fileId }
-        if !isOffline, lastAutoRetry.map({ Date().timeIntervalSince($0) > 120 }) ?? true {
-            lastAutoRetry = Date()
-            // The server owner may have stopped it: say so rather than starting again.
-            Task {
-                if let msg = await api.reportProgress(itemId, position: position, duration: duration, paused: true) {
-                    stoppedByServer(msg)
+        guard phase == .playing, !recovering else { return }
+        guard !isOffline else {
+            phase = .error(message)
+            return
+        }
+        recovering = true
+        let (item, sid) = (itemId, sessionId)
+        // The server owner may have stopped it: say so rather than starting again.
+        recoveryTask = Task {
+            var away = false
+            switch await api.report(item, position: spot, duration: duration, paused: true, health: health) {
+            case .stopped(let why):
+                if !Task.isCancelled, !stopped, item == itemId, sid == sessionId { stoppedByServer(why) }
+                return
+            case .away:
+                away = true
+            case .sent:
+                // A server that is stopping still answers, but not for streams.
+                if let path = response?.url { away = await api.streamState(path) == .away }
+            }
+            guard !Task.isCancelled else { return }
+            recovering = false
+            guard !stopped, item == itemId, sid == sessionId, phase == .playing else { return }
+            if away {
+                waitForServer()
+                return
+            }
+            // Reported with the next play, whether it's this retry or Try Again.
+            failedFile = fileId
+            if recovery.allow() { retry() } else { fail(message) }
+        }
+    }
+
+    /// Waits out a server that is restarting or unreachable, then carries on in
+    /// the same session. Only one the server no longer has is asked for again.
+    private func waitForServer() {
+        guard let resp = response, let path = resp.url else {
+            retry()
+            return
+        }
+        let at = spot
+        let off = sideSubtitle != nil || (!avSubtitles.isEmpty && avSubtitle == nil)
+        let kept = avSubtitle?.displayName
+        let tracks = mpvTracks
+        teardownEngines()
+        keptSubtitle = kept
+        phase = .pending("Waiting for the server…")
+        let (item, sid) = (itemId, sessionId)
+        recoveryTask = Task {
+            let state = await api.waitForStream(path)
+            guard !Task.isCancelled, !stopped, item == itemId, sid == sessionId else { return }
+            switch state {
+            case .there:
+                if engine == "mpv" {
+                    // The tracks that were on, else what the server picked.
+                    var aid = resp.method == "direct" ? (audioIndex ?? resp.decision?.audioIndex).map { $0 + 1 } : nil
+                    var sub = resp.method == "direct" ? resp.subtitleIndex.flatMap { $0 >= 0 ? $0 + 1 : nil } : nil
+                    if !tracks.isEmpty {
+                        aid = tracks.first { $0.type == "audio" && $0.selected }?.id ?? aid
+                        sub = tracks.first { $0.type == "sub" && $0.selected }?.id
+                    }
+                    startMPV(api.absolute(path), start: at, audioTrack: aid, subtitleTrack: sub)
+                } else {
+                    startAV(api.absolute(path), start: at,
+                            subtitle: off ? nil : resp.subtitleIndex.flatMap { $0 >= 0 ? $0 : nil }, direct: resp.method == "direct")
+                }
+                phase = .playing
+                startProgressLoop()
+            case .gone:
+                // It may be gone because the server owner stopped it.
+                let outcome = await api.report(item, position: at, duration: duration, health: health)
+                guard !Task.isCancelled, !stopped, item == itemId, sid == sessionId else { return }
+                if case .stopped(let why) = outcome {
+                    sessionId = nil
+                    phase = .error(why)
                 } else {
                     retry()
                 }
+            default:
+                phase = .error("Couldn't reach the server.")
             }
-            return
+        }
+    }
+
+    /// Gives up on this stream, telling the server why.
+    private func fail(_ message: String) {
+        if !isOffline, sessionId != nil {
+            let (api, item, pos, dur) = (api, itemId, spot, duration)
+            let report = PlaybackHealth(sessionId: sessionId, stats: timing, error: message)
+            Task { await api.reportProgress(item, position: pos, duration: dur, health: report) }
         }
         phase = .error(message)
     }
@@ -635,7 +790,7 @@ final class PlayerModel {
                     continue
                 }
                 // Reported while paused too, so the dashboard shows it paused.
-                if let msg = await self.api.reportProgress(self.itemId, position: self.position, duration: self.duration, paused: self.paused) {
+                if let msg = await self.api.reportProgress(self.itemId, position: self.position, duration: self.duration, paused: self.paused, health: self.health) {
                     self.stoppedByServer(msg)
                 }
             }
@@ -645,10 +800,10 @@ final class PlayerModel {
     private func finished() {
         guard phase == .playing else { return }
         phase = .ended
-        let (api, id, dur) = (api, itemId, duration)
+        let (api, id, dur, health) = (api, itemId, duration, self.health)
         if let n = nextEpisode { upNext = n }
         Task {
-            await api.reportProgress(id, position: dur, duration: dur)
+            await api.reportProgress(id, position: dur, duration: dur, health: health)
             if upNext != nil { return }
             if let d = try? await api.item(id), d.item.kind == "episode", let showId = d.item.showId,
                let show = try? await api.item(showId), let next = show.nextEpisode, next.id != id {
@@ -660,16 +815,16 @@ final class PlayerModel {
     func playNext() {
         guard let next = upNext else { return }
         // Moving on counts as finishing this one.
-        let (api, id, dur) = (api, itemId, duration)
-        if phase == .playing { Task { await api.reportProgress(id, position: dur, duration: dur) } }
+        let (api, id, dur, health) = (api, itemId, duration, self.health)
+        if phase == .playing { Task { await api.reportProgress(id, position: dur, duration: dur, health: health) } }
         switchTo(next)
     }
 
     /// Plays another episode picked from the episode list.
     func playEpisode(_ ep: Item) {
         guard ep.id != itemId else { return }
-        let (api, id, pos, dur) = (api, itemId, position, duration)
-        if phase == .playing, pos > 5 { Task { await api.reportProgress(id, position: pos, duration: dur) } }
+        let (api, id, pos, dur, health) = (api, itemId, position, duration, self.health)
+        if phase == .playing, pos > 5 { Task { await api.reportProgress(id, position: pos, duration: dur, health: health) } }
         switchTo(ep)
     }
 

@@ -17,10 +17,12 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/LTAGROUP/wrentv/internal/apikey"
 	"github.com/LTAGROUP/wrentv/internal/auth"
 	"github.com/LTAGROUP/wrentv/internal/config"
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/direct"
+	"github.com/LTAGROUP/wrentv/internal/idle"
 	"github.com/LTAGROUP/wrentv/internal/images"
 	"github.com/LTAGROUP/wrentv/internal/library"
 	"github.com/LTAGROUP/wrentv/internal/livetv"
@@ -28,6 +30,7 @@ import (
 	"github.com/LTAGROUP/wrentv/internal/metadata/omdb"
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
 	"github.com/LTAGROUP/wrentv/internal/onlinesubs"
+	"github.com/LTAGROUP/wrentv/internal/ops"
 	"github.com/LTAGROUP/wrentv/internal/stream"
 	"github.com/LTAGROUP/wrentv/internal/streaming"
 	"github.com/LTAGROUP/wrentv/internal/sysstat"
@@ -60,6 +63,10 @@ type Server struct {
 	thumbJobs sync.Map
 	Direct    *direct.Manager  // automatic HTTPS addresses (supabase mode)
 	Sys       *sysstat.Sampler // CPU and memory for the stats dashboard
+	Ops       *ops.Log         // what happens to the server: outages, failures, recoveries
+	Idle      *idle.Gate       // holds background work while someone watches
+	// ArrCalendar is what Sonarr and Radarr expect, when any are set up.
+	ArrCalendar func(ctx context.Context, from, to time.Time) ([]ArrRelease, error)
 
 	// activity keeps each playback's latest progress and the streams an
 	// admin stopped.
@@ -83,6 +90,11 @@ type Server struct {
 
 	playLog   *playLog // streamed files each viewer was handed, for failure reports
 	playsOnce sync.Once
+
+	Console Console // health, backups, maintenance, notifications, integrations
+
+	pbState *playbackState // attempts, saved sessions and the like
+	pbOnce  sync.Once
 }
 
 type ctxKey int
@@ -102,7 +114,7 @@ func (s *Server) Router() http.Handler {
 	r.Use(requestLog, s.requireHTTPS)
 	s.checkProxies()
 
-	r.Get("/api/health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
+	r.Get("/api/health", s.handleHealth)
 	r.Get("/api/server", s.handleServerInfo)
 	r.Post("/api/setup/claim", s.handleClaim)
 	r.Post("/api/auth/login", s.handleLogin)
@@ -114,11 +126,26 @@ func (s *Server) Router() http.Handler {
 	// Capability URLs: the session id is the credential (players can't send headers reliably).
 	r.Get("/stream/{sid}/thumbs/{n}", s.serveThumb)
 	r.HandleFunc("/stream/{sid}/*", func(w http.ResponseWriter, r *http.Request) {
-		sess := s.Streams.Get(chi.URLParam(r, "sid"))
+		sid := chi.URLParam(r, "sid")
+		sess := s.Streams.Get(sid)
+		if _, killed := s.act().killed(sid); sess == nil && !killed {
+			sess = s.restoreSession(r, sid) // saved before a restart
+		}
+		if sess != nil {
+			s.sessionSeen(sid)
+			if s.askReplay(w, r, sid, chi.URLParam(r, "*")) {
+				return
+			}
+		}
 		if sess == nil {
 			msg := "session expired"
 			if k, ok := s.act().killed(chi.URLParam(r, "sid")); ok {
 				msg = k
+			} else if s.pb().stopping.Load() {
+				// It carries on after the restart, so it isn't gone.
+				w.Header().Set("Retry-After", "3")
+				http.Error(w, "the server is restarting", http.StatusServiceUnavailable)
+				return
 			}
 			http.Error(w, msg, http.StatusGone)
 			return
@@ -161,7 +188,7 @@ func (s *Server) Router() http.Handler {
 	})
 
 	r.Group(func(r chi.Router) {
-		r.Use(s.authenticate, interactive)
+		r.Use(s.authenticate, interactive, s.restrict)
 		r.Get("/api/me", s.handleMe)
 		r.Post("/api/me/signout-everywhere", s.handleRevokeMine)
 		r.Post("/api/pair/{code}/approve", s.handleApprovePair)
@@ -228,9 +255,17 @@ func (s *Server) Router() http.Handler {
 		r.Delete("/api/layouts/{scope}", s.handleResetLayout)
 		r.Get("/api/hubs", s.handleHubs)
 		r.Get("/api/hubs/{id}", s.handleHub)
+		s.routesPlaybackUser(r)
+		s.routesSourcesUser(r)
+		s.routesOpsUser(r)
+		s.routesContentUser(r)
 
 		r.Group(func(r chi.Router) {
-			r.Use(adminOnly)
+			r.Use(adminOnly, s.audit)
+			s.routesPlaybackAdmin(r)
+			s.routesSourcesAdmin(r)
+			s.routesOpsAdmin(r)
+			s.routesContentAdmin(r)
 			r.Post("/api/libraries", s.handleCreateLibrary)
 			r.Patch("/api/libraries/{id}", s.handleUpdateLibrary)
 			r.Delete("/api/libraries/{id}", s.handleDeleteLibrary)
@@ -302,6 +337,10 @@ func interactive(next http.Handler) http.Handler {
 
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if key := apikey.FromRequest(r); key != "" {
+			s.authenticateKey(w, r, next, key)
+			return
+		}
 		tok := auth.BearerToken(r)
 		if tok == "" {
 			writeErr(w, http.StatusUnauthorized, "sign in required")
@@ -356,9 +395,9 @@ func (s *Server) integrationAuth(next http.Handler) http.Handler {
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-WrenTV-Token, X-WrenTV-Key, X-WrenTV-Client, Range")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-WrenTV-Token, X-WrenTV-Key, X-WrenTV-Client, X-WrenTV-Device, X-WrenTV-Version, X-Api-Key, Range")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD")
-		w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges, X-Subtitle-Complete")
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges, X-Subtitle-Complete, X-WrenTV-Next")
 		if r.Method == http.MethodOptions {
 			// Private Network Access: lets public HTTPS pages (watch.wrentv.com)
 			// reach this server at its LAN address.
@@ -372,18 +411,43 @@ func cors(next http.Handler) http.Handler {
 	})
 }
 
+// loggedPath is a request's path without the credential some carry.
+func loggedPath(r *http.Request) string {
+	for _, root := range []string{"/stream/", "/live/", "/download/"} {
+		if strings.HasPrefix(r.URL.Path, root) {
+			return root + "…"
+		}
+	}
+	return r.URL.Path
+}
+
 func requestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		next.ServeHTTP(ww, r)
+		logSlow(r, time.Since(start), ww.Status())
 		if strings.HasPrefix(r.URL.Path, "/stream/") || strings.HasPrefix(r.URL.Path, "/live/") || strings.HasPrefix(r.URL.Path, "/api/images/") || r.URL.Path == "/api/events" {
 			if ww.Status() < 400 {
 				return
 			}
 		}
-		slog.Debug("http", "method", r.Method, "path", r.URL.Path, "status", ww.Status(), "took", time.Since(start).Round(time.Millisecond))
+		slog.Debug("http", "method", r.Method, "path", loggedPath(r), "status", ww.Status(), "took", time.Since(start).Round(time.Millisecond))
 	})
+}
+
+// slowRequest is how long an API request may take before it's noted.
+const slowRequest = 500 * time.Millisecond
+
+// logSlow warns about a slow API request. Streams, downloads, live events and
+// waiting on purpose (play, pairing) are long by nature.
+func logSlow(r *http.Request, took time.Duration, status int) {
+	p := r.URL.Path
+	if took < slowRequest || !strings.HasPrefix(p, "/api/") || p == "/api/events" || strings.HasPrefix(p, "/api/images/") ||
+		strings.HasSuffix(p, "/play") || strings.HasSuffix(p, "/poll") {
+		return
+	}
+	slog.Warn("slow request", "method", r.Method, "path", p, "status", status, "took", took.Round(time.Millisecond))
 }
 
 // ---------- helpers ----------

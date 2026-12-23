@@ -3,12 +3,11 @@ package api
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -160,7 +159,17 @@ func (s *Server) collectionItems(ctx context.Context, r *http.Request, c *db.Col
 	if c.Kind == "tmdb" {
 		return s.tmdbCollectionItems(ctx, r, c, q)
 	}
+	most := q.Limit
+	if filtersItems(c) {
+		q.Limit = 0 // count after leaving things out
+	}
 	items, _, err := s.DB.QueryItems(ctx, q)
+	if filtersItems(c) {
+		items = slices.DeleteFunc(items, func(it *db.Item) bool { return !keepItem(c, it) })
+		if most > 0 && len(items) > most {
+			items = items[:most]
+		}
+	}
 	return nonNil(items), []titleView{}, err
 }
 
@@ -186,6 +195,9 @@ func (s *Server) collectionQuery(r *http.Request, c *db.Collection, limit int) (
 	}
 	uid := principal(r).User.ID
 	q := db.ItemQuery{LibraryIDs: ids, Kind: "movie,show", Sort: c.Sort, Limit: limit, UserID: uid}
+	if c.Kind != "tmdb" {
+		q.ExcludeGenres = excludeOf(c).Genres
+	}
 	switch c.Kind {
 	case "manual":
 		q.CollectionID = c.ID
@@ -197,7 +209,7 @@ func (s *Server) collectionQuery(r *http.Request, c *db.Collection, limit int) (
 		if ru.Kind == "movie" || ru.Kind == "show" {
 			q.Kind = ru.Kind
 		}
-		q.AnyGenres, q.ExcludeGenres = ru.Genres, ru.ExcludeGenres
+		q.AnyGenres, q.ExcludeGenres = ru.Genres, append(slices.Clone(ru.ExcludeGenres), q.ExcludeGenres...)
 		q.YearFrom, q.YearTo, q.MinRating = ru.YearFrom, ru.YearTo, ru.MinRating
 		q.ContentRatings, q.Unwatched, q.MinHeight, q.HDR = ru.ContentRatings, ru.Unwatched, ru.MinHeight, ru.HDR
 		q.Search = ru.TitleContains
@@ -211,7 +223,17 @@ func (s *Server) collectionQuery(r *http.Request, c *db.Collection, limit int) (
 // collectionTitles is every title of a TMDB collection in its own order,
 // linked to the library items the caller can see.
 func (s *Server) collectionTitles(ctx context.Context, r *http.Request, c *db.Collection) []titleView {
-	return nonNil(s.linkLibrary(ctx, r, uniqueTitles(c), false))
+	views := s.linkLibrary(ctx, r, uniqueTitles(c), false)
+	if filtersItems(c) {
+		// Some rules can only be checked against the library's copy.
+		views = slices.DeleteFunc(views, func(v titleView) bool {
+			if v.Item == nil {
+				return c.Rules.MaxMinutes > 0
+			}
+			return !keepItem(c, v.Item)
+		})
+	}
+	return nonNil(views)
 }
 
 // uniqueTitles is a TMDB collection's titles in order, not yet linked to
@@ -219,7 +241,11 @@ func (s *Server) collectionTitles(ctx context.Context, r *http.Request, c *db.Co
 func uniqueTitles(c *db.Collection) []titleView {
 	views := make([]titleView, 0, len(c.Titles))
 	seen := map[string]bool{}
+	exclude := excludeOf(c)
 	for _, t := range c.Titles {
+		if !keepTitle(exclude, t) {
+			continue
+		}
 		// Lists can name a title twice; it's shown once.
 		k := t.MediaType + strconv.Itoa(t.TMDBID)
 		if seen[k] {
@@ -245,6 +271,8 @@ func (s *Server) tmdbCollectionItems(ctx context.Context, r *http.Request, c *db
 	missing := []titleView{}
 	for _, v := range views {
 		switch {
+		case v.Item != nil && !keepItem(c, v.Item):
+		case v.Item == nil && c.Rules.MaxMinutes > 0:
 		case v.Item == nil:
 			missing = append(missing, v)
 		case streaming || len(q.LibraryIDs) == 0 || containsStr(q.LibraryIDs, v.Item.LibraryID):
@@ -290,12 +318,13 @@ func containsStr(list []string, v string) bool {
 }
 
 // visibleCollection reports whether the caller may see a collection now.
+// Admins see every one in the libraries they can reach, to manage them.
 func visibleCollection(r *http.Request, c *db.Collection) bool {
 	p := principal(r)
 	if c.LibraryID != "" && !p.CanAccess(c.LibraryID) {
 		return false
 	}
-	return p.IsAdmin() || c.ActiveOn(time.Now())
+	return p.IsAdmin() || (c.ActiveOn(time.Now()) && c.For(p.User.ID))
 }
 
 func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
@@ -336,7 +365,7 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 		}
 		c.ItemCount = len(items)
 		if c.Kind == "tmdb" && s.canStream(r) {
-			c.ItemCount = len(c.Titles)
+			c.ItemCount = len(uniqueTitles(c))
 			if c.ItemLimit > 0 {
 				c.ItemCount = min(c.ItemCount, c.ItemLimit)
 			}
@@ -352,7 +381,7 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		c.Group = c.GroupOf()
-		out = append(out, c)
+		out = append(out, shownCollection(r, c))
 	}
 	// Grouped into shelves, each in the usual order.
 	sort.SliceStable(out, func(i, j int) bool { return db.GroupRank(out[i].Group) < db.GroupRank(out[j].Group) })
@@ -398,7 +427,7 @@ func (s *Server) handleCollection(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, 200, map[string]any{"collection": c, "entries": entries, "total": total, "offset": offset, "countLabel": label})
+	writeJSON(w, 200, map[string]any{"collection": shownCollection(r, c), "entries": entries, "total": total, "offset": offset, "countLabel": label})
 }
 
 // writeWholeCollection is a collection's items, and its titles when
@@ -410,7 +439,7 @@ func (s *Server) writeWholeCollection(w http.ResponseWriter, r *http.Request, c 
 		return
 	}
 	c.ItemCount = len(items)
-	resp := map[string]any{"collection": c, "items": items, "missing": missing}
+	resp := map[string]any{"items": items, "missing": missing}
 	// When streaming, a TMDB collection is everything in it, in its order.
 	if c.Kind == "tmdb" && s.canStream(r) {
 		titles := s.collectionTitles(r.Context(), r, c)
@@ -434,6 +463,7 @@ func (s *Server) writeWholeCollection(w http.ResponseWriter, r *http.Request, c 
 			}
 		}
 	}
+	resp["collection"] = shownCollection(r, c)
 	writeJSON(w, 200, resp)
 }
 
@@ -463,19 +493,23 @@ func (s *Server) collectionEntries(ctx context.Context, r *http.Request, c *db.C
 	}
 	switch {
 	case c.Kind == "tmdb" && s.canStream(r):
-		views := uniqueTitles(c)
+		views, linked := uniqueTitles(c), false
+		if filtersItems(c) {
+			views, linked = s.collectionTitles(ctx, r, c), true
+		}
 		if c.ItemLimit > 0 && len(views) > c.ItemLimit {
 			views = views[:c.ItemLimit]
 		}
 		// Titles and years are known without the library; other orders
 		// need every title linked first.
-		linked := false
 		switch c.Sort {
 		case "", "custom":
 		case "title", "year", "year_asc":
 			sortViews(views, c.Sort)
 		default:
-			views = s.linkLibrary(ctx, r, views, false)
+			if !linked {
+				views = s.linkLibrary(ctx, r, views, false)
+			}
 			sortViews(views, c.Sort)
 			linked = true
 		}
@@ -501,6 +535,18 @@ func (s *Server) collectionEntries(ctx context.Context, r *http.Request, c *db.C
 		}
 		from, to := window(len(all))
 		return all[from:to], len(all), label, nil
+	}
+	if filtersItems(c) {
+		items, _, err := s.collectionItems(ctx, r, c, 0)
+		if err != nil {
+			return nil, 0, "", err
+		}
+		from, to := window(len(items))
+		out := make([]titleView, 0, to-from)
+		for _, it := range items[from:to] {
+			out = append(out, itemView(it))
+		}
+		return out, len(items), strconv.Itoa(len(items)) + " in your library", nil
 	}
 	q, err := s.collectionQuery(r, c, 0)
 	if err != nil {
@@ -605,6 +651,9 @@ type collectionReq struct {
 	VisibleFrom  *string             `json:"visibleFrom"`
 	VisibleUntil *string             `json:"visibleUntil"`
 	ItemIDs      []string            `json:"itemIds"`
+	// BackdropPath and Options are for the console's editor.
+	BackdropPath *string               `json:"backdropPath"`
+	Options      *db.CollectionOptions `json:"options"`
 }
 
 func (req collectionReq) apply(c *db.Collection) error {
@@ -621,6 +670,13 @@ func (req collectionReq) apply(c *db.Collection) error {
 	set(&c.Sort, req.Sort)
 	set(&c.VisibleFrom, req.VisibleFrom)
 	set(&c.VisibleUntil, req.VisibleUntil)
+	if req.BackdropPath != nil {
+		if p := strings.TrimSpace(*req.BackdropPath); p == "" || tmdbImagePath.MatchString(p) {
+			c.BackdropPath = p
+		} else {
+			return errors.New("the backdrop must be a TMDB image path, like /abc123.jpg")
+		}
+	}
 	if req.Rules != nil {
 		c.Rules = *req.Rules
 	}
@@ -641,6 +697,22 @@ func (req collectionReq) apply(c *db.Collection) error {
 	}
 	if req.LibraryOrder != nil {
 		c.LibraryOrder = *req.LibraryOrder
+	}
+	if req.Options != nil {
+		o, err := cleanOptions(c.Kind, req.Options)
+		if err != nil {
+			return err
+		}
+		c.Options = o
+	}
+	if c.Opts().WatchOrder {
+		// Watch order is the list's own; a library rule's is oldest first.
+		switch {
+		case c.Kind != "smart":
+			c.Sort = ""
+		case c.Sort == "":
+			c.Sort = "year_asc"
+		}
 	}
 	switch {
 	case c.Name == "" && c.Kind != "tmdb":
@@ -675,7 +747,13 @@ func (s *Server) handleCreateCollection(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if err := restoreRefs(c, nil); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	ownWatchlist(r, c, db.CollectionRules{})
+	ownSourceWatchlists(r, c, nil)
+	s.resolveExclude(r.Context(), c)
 	if c.Kind == "tmdb" {
 		if err := s.syncCollection(r.Context(), c); err != nil {
 			writeErr(w, 502, err.Error())
@@ -692,7 +770,7 @@ func (s *Server) handleCreateCollection(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	writeJSON(w, 201, c)
+	writeJSON(w, 201, shownCollection(r, c))
 }
 
 func (s *Server) handleUpdateCollection(w http.ResponseWriter, r *http.Request) {
@@ -706,13 +784,21 @@ func (s *Server) handleUpdateCollection(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, err.Error())
 		return
 	}
-	before := c.Rules
+	before, beforeSources := c.Rules, allSources(c)
 	if err := req.apply(c); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if err := restoreRefs(c, beforeSources); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	ownWatchlist(r, c, before)
-	if c.Kind == "tmdb" && (req.Rules != nil && (before.Source != c.Rules.Source || before.SourceID != c.Rules.SourceID || before.MediaType != c.Rules.MediaType || before.SourceRef != c.Rules.SourceRef)) {
+	ownSourceWatchlists(r, c, beforeSources)
+	if req.Options != nil {
+		s.resolveExclude(r.Context(), c)
+	}
+	if c.Kind == "tmdb" && !slices.Equal(beforeSources, allSources(c)) {
 		if err := s.syncCollection(r.Context(), c); err != nil {
 			writeErr(w, 502, err.Error())
 			return
@@ -722,7 +808,7 @@ func (s *Server) handleUpdateCollection(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, c)
+	writeJSON(w, 200, shownCollection(r, c))
 }
 
 func (s *Server) handleDeleteCollection(w http.ResponseWriter, r *http.Request) {
@@ -783,12 +869,9 @@ func (s *Server) handleSyncCollection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.Kind == "tmdb" {
-		if err := s.syncCollection(r.Context(), c); err != nil {
-			c.SyncError = err.Error()
-		}
-		_ = s.DB.SaveCollection(r.Context(), c)
+		s.refreshNow(r.Context(), c)
 	}
-	writeJSON(w, 200, c)
+	writeJSON(w, 200, shownCollection(r, c))
 }
 
 // handleItemCollections lists the manual collections containing an item.
@@ -833,106 +916,6 @@ func ownWatchlist(r *http.Request, c *db.Collection, before db.CollectionRules) 
 	}
 }
 
-// syncCollection refreshes a TMDB collection's title list.
-func (s *Server) syncCollection(ctx context.Context, c *db.Collection) error {
-	if !s.TMDB.Enabled() {
-		return errors.New("TMDB collections need a TMDB key (Settings)")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	ru := c.Rules
-	mt := "movie"
-	if ru.MediaType == "show" {
-		mt = "tv"
-	}
-	var titles []tmdb.Title
-	switch ru.Source {
-	case "mdblist", "simkl", "trakt":
-		var name string
-		var ts []db.CollectionTitle
-		var err error
-		switch ru.Source {
-		case "mdblist":
-			name, ts, err = mdblistTitles(ctx, ru.SourceRef)
-		case "trakt":
-			name, ts, err = s.traktTitles(ctx, ru.SourceRef, ru.SimklUser)
-		default:
-			name, ts, err = s.simklTitles(ctx, ru.SourceRef, ru.SimklUser)
-		}
-		if err != nil {
-			return err
-		}
-		if n := titleCap(c, 0); n > 0 && len(ts) > n {
-			ts = ts[:n]
-		}
-		s.withPosters(ctx, ts)
-		if c.Name == "" {
-			c.Name = name
-		}
-		c.Titles, c.SyncedAt, c.SyncError = ts, db.Now(), ""
-		return nil
-	case "collection":
-		f, err := s.TMDB.Collection(ctx, ru.SourceID)
-		if err != nil {
-			return err
-		}
-		titles = f.Parts
-		sort.SliceStable(titles, func(i, j int) bool {
-			a, b := titles[i].ReleaseDate, titles[j].ReleaseDate
-			return a != "" && (b == "" || a < b)
-		})
-		if c.Name == "" {
-			c.Name = f.Name
-		}
-		if c.Description == "" {
-			c.Description = f.Overview
-		}
-		if c.PosterPath == "" {
-			c.PosterPath = f.PosterPath
-		}
-		if c.BackdropPath == "" {
-			c.BackdropPath = f.BackdropPath
-		}
-	case "list":
-		l, err := s.TMDB.List(ctx, ru.SourceID, titleCap(c, 0))
-		if err != nil {
-			return err
-		}
-		titles = l.Items
-		if c.Name == "" {
-			c.Name = l.Name
-		}
-		if c.Description == "" {
-			c.Description = l.Description
-		}
-	default:
-		n := titleCap(c, chartDefault)
-		ts, err := s.TMDB.Chart(ctx, ru.Source, mt, (n+19)/20)
-		if err != nil {
-			return err
-		}
-		if len(ts) > n {
-			ts = ts[:n]
-		}
-		titles = ts
-		if c.Name == "" {
-			c.Name = chartName(ru.Source, mt)
-		}
-	}
-	c.Titles = c.Titles[:0]
-	for _, t := range titles {
-		if t.MediaType != "movie" && t.MediaType != "tv" {
-			continue
-		}
-		v := viewOf(t, "")
-		c.Titles = append(c.Titles, db.CollectionTitle{TMDBID: v.TMDBID, MediaType: v.MediaType, Title: v.Title, Year: v.Year,
-			PosterPath: v.PosterPath, BackdropPath: v.BackdropPath, GenreIDs: t.GenreIDs})
-	}
-	c.SyncedAt = db.Now()
-	c.SyncError = ""
-	return nil
-}
-
 func chartName(source, mt string) string {
 	kind := "Movies"
 	if mt == "tv" {
@@ -953,33 +936,6 @@ func chartName(source, mt string) string {
 		return "On the Air"
 	}
 	return "TMDB " + kind
-}
-
-var collectionSyncRunning atomic.Bool
-
-// syncStaleCollections refreshes TMDB collections older than 12 hours in the background.
-func (s *Server) syncStaleCollections() {
-	if !s.TMDB.Enabled() || !collectionSyncRunning.CompareAndSwap(false, true) {
-		return
-	}
-	go func() {
-		defer collectionSyncRunning.Store(false)
-		ctx := context.Background()
-		cs, err := s.DB.ListCollections(ctx)
-		if err != nil {
-			return
-		}
-		for _, c := range cs {
-			if c.Kind != "tmdb" || db.Now()-c.SyncedAt < 12*3600 {
-				continue
-			}
-			if err := s.syncCollection(ctx, c); err != nil {
-				c.SyncError = err.Error()
-				slog.Debug("collection sync", "collection", c.Name, "err", err)
-			}
-			_ = s.DB.SaveCollection(ctx, c)
-		}
-	}()
 }
 
 // handleAutoFranchises creates a TMDB collection for every franchise with at
@@ -1043,6 +999,28 @@ func (s *Server) handleAutoFranchises(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]int{"created": created})
 }
 
+// ownSourceWatchlists does for combined sources what ownWatchlist does for
+// the main one.
+func ownSourceWatchlists(r *http.Request, c *db.Collection, before []db.CollectionSource) {
+	if c.Options == nil {
+		return
+	}
+	for i := range c.Options.Sources {
+		src := &c.Options.Sources[i]
+		switch {
+		case !rulesOf(*src).IsWatchlist():
+			src.SimklUser = ""
+		default:
+			src.SimklUser = principal(r).User.ID
+			for _, b := range before {
+				if b.Source == src.Source && b.SourceRef == src.SourceRef && b.SimklUser != "" {
+					src.SimklUser = b.SimklUser
+				}
+			}
+		}
+	}
+}
+
 // homeCollections are the collections promoted to the home screen.
 func (s *Server) homeCollections(ctx context.Context, r *http.Request) []map[string]any {
 	out := []map[string]any{}
@@ -1051,9 +1029,8 @@ func (s *Server) homeCollections(ctx context.Context, r *http.Request) []map[str
 		return out
 	}
 	s.syncStaleCollections()
-	now := time.Now()
 	for _, c := range cs {
-		if !c.ShowOnHome || !c.ActiveOn(now) || !visibleCollection(r, c) {
+		if !c.ShowOnHome || !rowCollection(r, c) {
 			continue
 		}
 		items, missing, err := s.collectionItems(ctx, r, c, 24)
@@ -1065,7 +1042,7 @@ func (s *Server) homeCollections(ctx context.Context, r *http.Request) []map[str
 		if len(missing) > 12 {
 			missing = missing[:12]
 		}
-		out = append(out, map[string]any{"collection": c, "items": items, "missing": missing})
+		out = append(out, map[string]any{"collection": shownCollection(r, c), "items": startAtUpNext(c, items), "missing": missing})
 	}
 	return out
 }
@@ -1085,10 +1062,9 @@ func (s *Server) handleLibraryRows(w http.ResponseWriter, r *http.Request) {
 	}
 	s.syncStaleCollections()
 	sort.SliceStable(cs, func(i, j int) bool { return cs[i].LibraryOrder < cs[j].LibraryOrder })
-	now := time.Now()
 	out := []map[string]any{}
 	for _, c := range cs {
-		if !c.ShowInLibrary || c.LibraryID != lib || !c.ActiveOn(now) || !visibleCollection(r, c) {
+		if !c.ShowInLibrary || c.LibraryID != lib || !rowCollection(r, c) {
 			continue
 		}
 		items, missing, err := s.collectionItems(ctx, r, c, 30)
@@ -1099,7 +1075,7 @@ func (s *Server) handleLibraryRows(w http.ResponseWriter, r *http.Request) {
 		if len(missing) > 30 {
 			missing = missing[:30]
 		}
-		out = append(out, map[string]any{"collection": c, "items": items, "missing": missing})
+		out = append(out, map[string]any{"collection": shownCollection(r, c), "items": startAtUpNext(c, items), "missing": missing})
 	}
 	writeJSON(w, 200, out)
 }
@@ -1176,6 +1152,6 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 	recent, _ := s.DB.RecentHistory(ctx, since, "", 25)
 	added, _ := s.DB.RecentlyAdded(ctx, 24)
-	writeJSON(w, 200, map[string]any{"days": days, "stats": stats, "library": lib, "nowPlaying": s.nowPlaying(ctx), "recent": recent,
+	writeJSON(w, 200, map[string]any{"days": days, "stats": stats, "library": lib, "nowPlaying": s.nowPlayingFor(r), "recent": recent,
 		"recentlyAdded": added})
 }

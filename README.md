@@ -26,6 +26,10 @@ Wren TV accounts for Plex-style sharing and automatic remote access. Open source
 - **Fast scans.** New episodes show up in seconds, and metadata fills in while you browse.
 - **Optional debrid streaming.** With TorBox, AllDebrid or Real-Debrid, search any movie or show and play it
   Stremio-style, with per-user limits.
+- **Playback that keeps going.** Films carry on through a server restart, a crashed converter or a dead source. Every
+  play is recorded, so when something did go wrong you can see why.
+- **A console for the owner.** Who's watching, server health, sources, viewers, release rules, cache, a release
+  calendar, collections, home screens, notifications and nightly backups, from any browser.
 - **Built for backends.** Integration API, signed webhooks, and one static Go binary that runs on Docker, Linux,
   macOS and Windows.
 
@@ -75,6 +79,13 @@ docker compose -f deploy/docker/docker-compose.yml up -d
 Then open `http://<server>:32500`, create the owner account, and add a library (for example `/media/Movies`).
 A free [TMDB API key](https://www.themoviedb.org/settings/api) in **Settings** gives you posters and metadata.
 
+| Address | What it is |
+|---|---|
+| `http://<server>:32500/` | The console, for admins: manage the server |
+| `http://<server>:32500/watch` | The web player, for everyone |
+
+People who aren't admins go straight to the player. Links to the old addresses still work.
+
 To update:
 
 ```bash
@@ -101,7 +112,7 @@ Unit files: `deploy/systemd/wrentv.service`, `deploy/launchd/com.wrentv.server.p
 
 | Platform | Get it |
 |---|---|
-| Web | Built into the server at `http://<server>:32500` |
+| Web | Built into the server at `http://<server>:32500/watch` |
 | macOS | [WrenTV-macOS.dmg](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-macOS.dmg) (updates itself) |
 | Windows | [WrenTV-Windows-Setup.exe](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-Windows-Setup.exe) |
 | Android | [WrenTV-Android.apk](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-Android.apk) |
@@ -114,7 +125,7 @@ Full docs: [wrentv.com/docs](https://wrentv.com/docs/).
 
 - **Wren TV accounts** (see [below](#wren-tv-accounts)): people sign in with their email, and the apps find their
   servers automatically. Owners share by email.
-- **Local accounts**, if you want them: admins add them under **Sharing → Local accounts** for people who don't want
+- **Local accounts**, if you want them: admins add them under **Viewers → Add local account** for people who don't want
   a Wren TV account. In the apps, choose **Connect to a server by address**, enter the address, then sign in with
   the username and password.
 
@@ -208,7 +219,10 @@ Environment overrides: `WRENTV_DATA_DIR`, `WRENTV_LISTEN`, `WRENTV_SERVER_NAME`,
 
 ## Streaming
 
-Turn it on in **Settings → Streaming** in the web app or Mac app, add a debrid API key, and keep at least one addon.
+Turn it on under **Sources** in the console, add a debrid API key, and keep at least one addon. You can add more than
+one debrid account, news server, indexer or addon: the server watches how each one is doing and moves to the next when
+one fails. **Releases** decides which version plays (qualities, sizes, words to skip or prefer, profiles per viewer),
+and lets you pin or block a release.
 Everyone who may stream (on by default, set per user) then sees two extra libraries, *Streaming Movies* and
 *Streaming Shows*, and search results for titles the server doesn't have.
 
@@ -224,6 +238,15 @@ Everyone who may stream (on by default, set per user) then sees two extra librar
 Upgrading from a version with torrent support removes the torrent engine and its `/api/torrents` and
 `/api/integration/torrents` endpoints, and deletes torrent-backed items. A Real-Debrid key from the old
 `torrents.debrid` setting carries over.
+
+## Looking after the server
+
+- **Overview** shows what's playing and anything that needs you, with what to do about it. **Problems** keeps the
+  list, the logs and a record of who changed what.
+- **Notifications** tells you by Discord, Telegram, ntfy, email or a webhook.
+- **Maintenance → Backups** saves the database and settings every night (not your media). Restoring one can be undone.
+- **Integrations** connects Sonarr, Radarr, Overseerr or Jellyseerr, Trakt and Simkl, and makes API keys with only the
+  access you choose.
 
 ## Integration API (for backend services)
 
@@ -277,7 +300,7 @@ Every server signs people in with the hosted Wren TV account service; there's no
 sign in, and claim the server with the claim code printed in the server log. (`supabase/migrations/` is that
 service's schema: profiles, server claiming, and sharing and invites.)
 
-Local accounts keep working in this mode. Admins create them under **Sharing → Local accounts** (or `POST /api/users`),
+Local accounts keep working in this mode. Admins create them under **Viewers → Add local account** (or `POST /api/users`),
 and those people sign in by entering the server's address in the app and then their username and password.
 `GET /api/server` reports `"localAccounts": true` so apps know to offer the username form.
 

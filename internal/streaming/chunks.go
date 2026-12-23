@@ -2,12 +2,15 @@ package streaming
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // The remuxer cuts each six-second segment with its own ffmpeg runs, one
@@ -55,6 +58,16 @@ type chunkCache struct {
 	mu     sync.Mutex
 	chunks map[int64]*chunk
 	tick   int64
+	// max is this file's share of the chunk budget; 0 is chunksKept.
+	max int
+}
+
+// limit sets how many chunks are kept, dropping the extra ones.
+func (c *chunkCache) limit(n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.max = n
+	c.evict()
 }
 
 func newChunkCache(ctx context.Context, size int64, t throttle, fetch func(ctx context.Context, rng string) (*http.Response, error)) *chunkCache {
@@ -96,7 +109,7 @@ func (c *chunkCache) startRun(i int64) {
 		c.chunks[j] = ch
 		run = append(run, ch)
 	}
-	go c.fill(i, run)
+	safe.Go("stream read-ahead", func() { c.fill(i, run) })
 }
 
 func (c *chunkCache) fill(first int64, run []*chunk) {
@@ -117,14 +130,22 @@ func (c *chunkCache) fill(first int64, run []*chunk) {
 			}
 		}
 	}
+	// Readers waiting on a chunk must hear of it even if this crashes.
+	defer func() {
+		if k < len(run) {
+			fail(errors.New("reading ahead stopped"))
+		}
+	}()
 	resp, err := c.fetch(ctx, "bytes="+strconv.FormatInt(start, 10)+"-"+strconv.FormatInt(end, 10))
 	if err != nil {
 		fail(err)
+		k = len(run)
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusPartialContent {
 		fail(fmt.Errorf("range request: %s", resp.Status))
+		k = len(run)
 		return
 	}
 	body := &throttledReader{ctx: ctx, r: resp.Body, t: c.t}
@@ -133,6 +154,7 @@ func (c *chunkCache) fill(first int64, run []*chunk) {
 		buf := make([]byte, min(chunkSize, c.size-off))
 		if _, err := io.ReadFull(body, buf); err != nil {
 			fail(err)
+			k = len(run)
 			return
 		}
 		run[k].data = buf
@@ -140,11 +162,15 @@ func (c *chunkCache) fill(first int64, run []*chunk) {
 	}
 }
 
-// evict drops the least recently read chunks past chunksKept. Chunks still
+// evict drops the least recently read chunks past the cache's share. Chunks still
 // being fetched stay; a reader holding a dropped one keeps its bytes. c.mu
 // is held.
 func (c *chunkCache) evict() {
-	for len(c.chunks) > chunksKept {
+	keep := c.max
+	if keep <= 0 {
+		keep = chunksKept
+	}
+	for len(c.chunks) > keep {
 		var oldest int64 = -1
 		for i, ch := range c.chunks {
 			if ch.done() && (oldest < 0 || ch.used < c.chunks[oldest].used) {

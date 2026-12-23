@@ -7,10 +7,19 @@ using System.Text.Json.Serialization;
 
 namespace WrenTV.Core;
 
-public sealed class WrenTVException(string message, int status = 0) : Exception(message)
+public sealed class WrenTVException(string message, int status = 0, bool unreachable = false) : Exception(message)
 {
     public int Status { get; } = status;
+    /// The server didn't answer (restarting, say), as opposed to this PC being offline.
+    public bool Unreachable { get; } = unreachable;
 }
+
+/// What became of a progress report: Stopped says why the server owner ended the
+/// stream; Away means the server didn't answer.
+public readonly record struct ReportOutcome(string? Stopped = null, bool Away = false);
+
+/// Whether a session's stream can still be read.
+public enum StreamState { There, Gone, Away }
 
 static class Json
 {
@@ -41,6 +50,16 @@ public sealed class WrenTVApi
 
     public const string ClientName = "Wren TV for Windows";
 
+    /// A random id for this install (not tied to the hardware), so the server
+    /// can remember what this player couldn't play.
+    static readonly Lazy<string> deviceId = new(() =>
+    {
+        if (Store.Get<string>("deviceId") is { Length: > 0 } id) return id;
+        id = Guid.NewGuid().ToString();
+        Store.Set("deviceId", id);
+        return id;
+    });
+
     public WrenTVApi(Uri baseUrl, TokenSource? auth = null)
     {
         BaseUrl = baseUrl;
@@ -70,13 +89,14 @@ public sealed class WrenTVApi
     {
         using var req = new HttpRequestMessage(method, Url(path, query));
         req.Headers.Add("X-WrenTV-Client", ClientName);
+        req.Headers.Add("X-WrenTV-Device", deviceId.Value);
         if (Auth != null) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await Auth.Token());
         if (body != null) req.Content = new StringContent(JsonSerializer.Serialize(body, body.GetType(), Json.Options), Encoding.UTF8, "application/json");
         using var cts = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(30));
         HttpResponseMessage resp;
         try { resp = await Http.SendAsync(req, cts.Token); }
-        catch (OperationCanceledException) { throw new WrenTVException("The server took too long to answer."); }
-        catch (HttpRequestException e) { throw new WrenTVException(e.Message); }
+        catch (OperationCanceledException) { throw new WrenTVException("The server took too long to answer.", unreachable: true); }
+        catch (HttpRequestException e) { throw new WrenTVException(e.Message, unreachable: e.HttpRequestError != HttpRequestError.NameResolutionError); }
         using (resp)
         {
             var text = await resp.Content.ReadAsStringAsync();
@@ -207,11 +227,63 @@ public sealed class WrenTVApi
             new { provider = sub.Provider, id = sub.Id, language = sub.Language, name = sub.Name, sessionId }, TimeSpan.FromSeconds(60));
 
     /// Null, or why the server owner stopped this stream.
-    public async Task<string?> ReportProgress(string id, double position, double duration, bool? paused = null)
+    public async Task<string?> ReportProgress(string id, double position, double duration, bool? paused = null, PlaybackHealth? health = null) =>
+        (await Report(id, position, duration, paused, health)).Stopped;
+
+    /// An answer that means a proxy couldn't reach the server, or that it is stopping.
+    public static bool AwayStatus(int status) => status is >= 502 and <= 504 or >= 520 and <= 599;
+
+    /// ReportProgress, also telling whether the server answered at all.
+    public async Task<ReportOutcome> Report(string id, double position, double duration, bool? paused = null, PlaybackHealth? health = null)
     {
-        try { await Send(HttpMethod.Post, $"/api/items/{id}/progress", body: new { position, duration, state = paused switch { true => "paused", false => "playing", null => null } }); }
-        catch (WrenTVException e) when (e.Status == 410) { return e.Message; }
+        var h = health ?? new PlaybackHealth();
+        try
+        {
+            await Send(HttpMethod.Post, $"/api/items/{id}/progress", body: new
+            {
+                position, duration, state = paused switch { true => "paused", false => "playing", null => null },
+                sessionId = h.SessionId, firstFrameMs = h.FirstFrameMs, stalls = h.Stalls, stallMs = h.StallMs, error = h.Error,
+            });
+        }
+        catch (WrenTVException e) when (e.Status == 410) { return new(Stopped: e.Message); }
+        catch (WrenTVException e) { return new(Away: e.Status == 0 || AwayStatus(e.Status)); }
         catch { }
+        return new();
+    }
+
+    /// Asks for a session's stream without reading it. The server brings back a
+    /// session saved before a restart here, which can take a while.
+    public async Task<StreamState> StreamStateOf(string path, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, Absolute(path));
+        req.Headers.Add("X-WrenTV-Client", ClientName);
+        req.Headers.Add("X-WrenTV-Device", deviceId.Value);
+        req.Headers.Range = new RangeHeaderValue(0, 0);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(70));
+        try
+        {
+            using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            return (int)resp.StatusCode switch { 404 or 410 => StreamState.Gone, 503 => StreamState.Away, _ => StreamState.There };
+        }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { return StreamState.Away; }
+    }
+
+    /// Waits up to 5 minutes for a server that stopped answering, then says
+    /// whether the session is still there. Null when it never came back, or the
+    /// wait was cancelled.
+    public async Task<StreamState?> WaitForStream(string path, CancellationToken ct)
+    {
+        var until = Environment.TickCount64 + 300_000;
+        while (Environment.TickCount64 < until)
+        {
+            try { await Task.Delay(2000, ct); } catch (OperationCanceledException) { return null; }
+            try { await Send(HttpMethod.Get, "/api/server", timeout: TimeSpan.FromSeconds(8)); }
+            catch { continue; }
+            var state = await StreamStateOf(path, ct);
+            if (ct.IsCancellationRequested) return null;
+            if (state != StreamState.Away) return state;
+        }
         return null;
     }
 

@@ -2,6 +2,8 @@ package com.wrentv.tv.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.job
@@ -31,6 +33,21 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
 class WrenTVException(message: String, val status: Int = 0) : Exception(message)
+
+/** An answer that means a proxy couldn't reach the server, or that it is stopping. */
+fun awayStatus(status: Int) = status in 502..504 || status in 520..599
+
+/** What became of a progress report. */
+sealed interface ReportOutcome {
+    data object Sent : ReportOutcome
+    /** The server didn't answer: it says nothing about the file. */
+    data object Away : ReportOutcome
+    /** The server owner stopped this stream, and said why. */
+    data class Stopped(val why: String) : ReportOutcome
+}
+
+/** Whether a session's stream can still be read. */
+enum class StreamState { There, Gone, Away }
 
 val json = Json {
     ignoreUnknownKeys = true
@@ -87,7 +104,7 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     }
 
     suspend fun send(method: String, path: String, query: Map<String, String> = emptyMap(), body: JsonElement? = null, http: OkHttpClient = Http.client): String {
-        val b = Request.Builder().url(url(path, query)).header("X-WrenTV-Client", CLIENT_NAME)
+        val b = Request.Builder().url(url(path, query)).header("X-WrenTV-Client", CLIENT_NAME).header("X-WrenTV-Device", Client.deviceId)
         auth?.let { b.header("Authorization", "Bearer ${it.token()}") }
         val rb = body?.toString()?.toRequestBody(jsonType) ?: if (method == "GET" || method == "DELETE") null else "".toRequestBody(jsonType)
         b.method(method, rb)
@@ -226,7 +243,7 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
 
     /** The theme for a movie or show (a season or episode gets its show's), saved to [into]; null when it has none. */
     suspend fun theme(id: String, into: java.io.File): java.io.File? {
-        val b = Request.Builder().url(url("/api/items/$id/theme")).header("X-WrenTV-Client", CLIENT_NAME)
+        val b = Request.Builder().url(url("/api/items/$id/theme")).header("X-WrenTV-Client", CLIENT_NAME).header("X-WrenTV-Device", Client.deviceId)
         auth?.let { b.header("Authorization", "Bearer ${it.token()}") }
         val resp = Http.client.newCall(b.build()).await()
         return resp.use { r ->
@@ -284,7 +301,7 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     /** Downloads a search result to the server and returns it as a track of session [sid]. */
     /** A subtitle file the app draws itself, and whether the server is done lining it up with the file. */
     suspend fun subtitleText(path: String): Pair<String, Boolean> {
-        val b = Request.Builder().url(absolute(path)).header("X-WrenTV-Client", CLIENT_NAME)
+        val b = Request.Builder().url(absolute(path)).header("X-WrenTV-Client", CLIENT_NAME).header("X-WrenTV-Device", Client.deviceId)
         auth?.let { b.header("Authorization", "Bearer ${it.token()}") }
         return Http.client.newCall(b.build()).await().use { r ->
             val text = withContext(Dispatchers.IO) { r.body?.string() ?: "" }
@@ -300,15 +317,70 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
         }, http = Http.slow))
 
     /** Null, or why the server owner stopped this stream. */
-    suspend fun reportProgress(id: String, position: Double, duration: Double, paused: Boolean = false): String? = try {
+    suspend fun reportProgress(id: String, position: Double, duration: Double, paused: Boolean = false, health: PlaybackHealth = PlaybackHealth()): String? =
+        (report(id, position, duration, paused, health) as? ReportOutcome.Stopped)?.why
+
+    /** [reportProgress], also telling whether the server answered at all. */
+    suspend fun report(id: String, position: Double, duration: Double, paused: Boolean = false, health: PlaybackHealth = PlaybackHealth()): ReportOutcome = try {
         send("POST", "/api/items/$id/progress", body = buildJsonObject {
             put("position", position); put("duration", duration); put("state", if (paused) "paused" else "playing")
+            health.sessionId?.let { put("sessionId", it) }
+            health.firstFrameMs?.let { put("firstFrameMs", it) }
+            if (health.stalls > 0) { put("stalls", health.stalls); put("stallMs", health.stallMs) }
+            health.error?.let { put("error", it.take(200)) }
         })
-        null
+        ReportOutcome.Sent
     } catch (e: WrenTVException) {
-        if (e.status == 410) e.message else null
+        when {
+            e.status == 410 -> ReportOutcome.Stopped(e.message.orEmpty())
+            awayStatus(e.status) -> ReportOutcome.Away
+            else -> ReportOutcome.Sent
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: IOException) {
+        ReportOutcome.Away
     } catch (e: Exception) {
-        null
+        ReportOutcome.Sent
+    }
+
+    /**
+     * Asks for a session's stream without reading it. The server brings back a
+     * session saved before a restart here, which can take a while.
+     */
+    suspend fun streamState(path: String): StreamState = try {
+        val req = Request.Builder().url(absolute(path)).header("Range", "bytes=0-0")
+            .header("X-WrenTV-Client", CLIENT_NAME).header("X-WrenTV-Device", Client.deviceId).build()
+        Http.slow.newCall(req).await().use {
+            when (it.code) {
+                404, 410 -> StreamState.Gone
+                503 -> StreamState.Away
+                else -> StreamState.There
+            }
+        }
+    } catch (e: IOException) {
+        StreamState.Away
+    }
+
+    /**
+     * Waits up to 5 minutes for a server that stopped answering, then says
+     * whether the session is still there. Null when it never came back.
+     */
+    suspend fun waitForStream(path: String): StreamState? = withTimeoutOrNull<StreamState>(300_000) {
+        var state = StreamState.Away
+        while (state == StreamState.Away) {
+            delay(2_000)
+            if (serverUp()) state = streamState(path)
+        }
+        state
+    }
+
+    private suspend fun serverUp(): Boolean = try {
+        withTimeoutOrNull(8_000) { send("GET", "/api/server") } != null
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
     }
 
     suspend fun setWatched(id: String, watched: Boolean) {
@@ -436,12 +508,23 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     }
 }
 
+/** The optional part of a progress report; older servers ignore it. [error] is set only when playback failed. */
+data class PlaybackHealth(
+    val sessionId: String? = null,
+    val firstFrameMs: Long? = null,
+    val stalls: Int = 0,
+    val stallMs: Long = 0,
+    val error: String? = null,
+)
+
 /** Which app this is: the TV app and the phone app share this code. */
 object Client {
     var name = "Wren TV for Android TV"
     /** The account service's name for the platform, on sign-in codes. */
     var platform = "androidtv"
     var fallbackDevice = "Android TV"
+    /** A random id for this install (not tied to the hardware), so the server can remember what it couldn't play. */
+    var deviceId = ""
 }
 
 fun deviceName(): String {

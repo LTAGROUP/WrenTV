@@ -3,7 +3,6 @@ package redact
 
 import (
 	"errors"
-	"fmt"
 	"net/url"
 )
 
@@ -16,7 +15,16 @@ func URL(err error) error {
 		if u, perr := url.Parse(ue.URL); perr == nil && u.Host != "" {
 			host = u.Host
 		}
-		return fmt.Errorf("%s %s: %w", ue.Op, host, ue.Err)
+		return &hostError{ue.Op, host, ue.Err}
 	}
 	return err
 }
+
+// hostError is a failed request that names only the host.
+type hostError struct {
+	op, host string
+	err      error
+}
+
+func (e *hostError) Error() string { return e.op + " " + e.host + ": " + e.err.Error() }
+func (e *hostError) Unwrap() error { return e.err }

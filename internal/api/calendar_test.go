@@ -85,7 +85,7 @@ func TestCalendar(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.handleCalendar(w, req)
 	var out struct {
-		Episodes []calendarEpisode `json:"episodes"`
+		Episodes []calendarEntry `json:"episodes"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 {
 		t.Fatalf("status %d: %s", w.Code, w.Body)

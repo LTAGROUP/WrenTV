@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,8 +21,10 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/LTAGROUP/wrentv/internal/breaker"
 	"github.com/LTAGROUP/wrentv/internal/config"
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 	"github.com/LTAGROUP/wrentv/internal/usenet"
 )
 
@@ -44,15 +47,6 @@ type usenetState struct {
 	// way, so a post read while its NZB is fetched ahead waits for it.
 	nzbs     map[string]*usenet.NZB
 	fetching map[string]chan struct{}
-	// dead are stored streams that failed a play or turned out not to be
-	// the title, by release key. Spot checks can miss a post's holes, so
-	// they aren't tried again for a while.
-	dead map[string]time.Time
-	// missing are posts a check found articles gone from, by release
-	// key and episode, so later lookups don't read them again. They're
-	// for the servers in missingKey: others may still have them.
-	missing    map[string]time.Time
-	missingKey string
 	// packs are season searches for packs, by indexer and season, shared
 	// by that season's episode lookups.
 	packs map[string]*packSearch
@@ -81,48 +75,18 @@ const deadFor = 7 * 24 * time.Hour
 // Takedowns don't come back.
 const missingFor = 3 * 24 * time.Hour
 
-func missingKey(r Release, season, episode int) string {
-	return fmt.Sprintf("%s|%d|%d", releaseKey(r), season, episode)
-}
-
-// wasMissing reports whether a check already found articles gone from r,
-// for this episode or (a season pack) the whole season.
-func (u *usenetState) wasMissing(r Release, season, episode int) bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	for _, ep := range []int{episode, 0} {
-		if t, ok := u.missing[missingKey(r, season, ep)]; ok && time.Since(t) < missingFor {
-			return true
-		}
-	}
-	return false
-}
-
-func (u *usenetState) markMissing(r Release, season, episode int) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.missing == nil {
-		u.missing = map[string]time.Time{}
-	}
-	u.missing[missingKey(r, season, episode)] = time.Now()
-	for k, t := range u.missing {
-		if time.Since(t) > missingFor {
-			delete(u.missing, k)
-		}
-	}
-}
-
-func (u *usenetState) isDead(r Release) bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	t, ok := u.dead[releaseKey(r)]
-	return ok && time.Since(t) < deadFor
+// newsPaused reports whether a news server that may have what the others
+// lack is paused.
+func (s *Service) newsPaused() bool {
+	return slices.ContainsFunc(s.cfg().NewsServers, func(n config.NewsServerConfig) bool {
+		return n.Enabled && n.Host != "" && s.health.isPaused(SourceID(KindUsenet, n.Host))
+	})
 }
 
 // dropPost forgets a stored post that can't play and looks for another.
 func (s *Service) dropPost(st *db.Stream, why error) {
 	slog.Warn("usenet post dropped", "stream", st.ID, "release", st.Release, "err", why)
-	s.drop(st)
+	s.drop(st, BadCorrupt, "broke while it was read")
 }
 
 // Reject forgets a stored stream whose file isn't the title, such as a
@@ -135,24 +99,13 @@ func (s *Service) Reject(streamID, why string) {
 		return
 	}
 	slog.Warn("stream rejected", "stream", st.ID, "release", st.Release, "why", why)
-	s.drop(st)
+	s.drop(st, BadWrongTitle, why)
 }
 
 // drop deletes a stored stream, skips its release for a while and looks
 // for another.
-func (s *Service) drop(st *db.Stream) {
-	u := &s.usenet
-	u.mu.Lock()
-	if u.dead == nil {
-		u.dead = map[string]time.Time{}
-	}
-	u.dead[releaseKey(Release{InfoHash: st.InfoHash, Link: st.Link, NZB: st.NZB})] = time.Now()
-	for link, t := range u.dead {
-		if time.Since(t) > deadFor {
-			delete(u.dead, link)
-		}
-	}
-	u.mu.Unlock()
+func (s *Service) drop(st *db.Stream, class, why string) {
+	s.markBad(st, class, why)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = s.DB.DeleteStream(ctx, st.ID)
@@ -164,35 +117,41 @@ func (s *Service) drop(st *db.Stream) {
 
 func (s *Service) newsPool() *usenet.Pool {
 	var servers []usenet.Server
-	var key strings.Builder
+	var key, accounts strings.Builder
 	for _, ns := range s.cfg().NewsServers {
 		if !ns.Enabled || ns.Host == "" {
 			continue
 		}
+		account := fmt.Sprintf("%s|%d|%v|%s|%s|%d|%v;", ns.Host, ns.Port, ns.TLS, ns.Username, ns.Password, ns.Connections, ns.Backup)
+		accounts.WriteString(account)
+		if s.health.isPaused(SourceID(KindUsenet, ns.Host)) {
+			continue
+		}
 		servers = append(servers, usenet.Server{Host: ns.Host, Port: ns.Port, TLS: ns.TLS, User: ns.Username, Pass: ns.Password,
 			MaxConns: max(ns.Connections, 1), Backup: ns.Backup})
-		fmt.Fprintf(&key, "%s|%d|%v|%s|%s|%d|%v;", ns.Host, ns.Port, ns.TLS, ns.Username, ns.Password, ns.Connections, ns.Backup)
+		key.WriteString(account)
 	}
 	memMB, diskGB := s.cfg().UsenetCacheMB, s.cfg().UsenetDiskCacheGB
 	if memMB <= 0 {
 		memMB = 256
 	}
+	// What was missing from other accounts may be on these.
+	s.bad.useServers(digest("", accounts.String()))
 	u := &s.usenet
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if ck := fmt.Sprintf("%d|%g", memMB, diskGB); u.cache == nil || u.cacheKey != ck {
 		u.cache = usenet.NewCache(int64(memMB)<<20, filepath.Join(s.Cfg.DataDir, "cache", "articles"), int64(diskGB*(1<<30)))
 		u.cacheKey, u.key = ck, "" // the pool picks up the new cache
+		u.cache.Room = s.hasRoom
 	}
 	if u.pool == nil || u.key != key.String() {
 		if u.pool != nil {
 			u.pool.Close()
 		}
-		if u.missingKey != key.String() {
-			u.missing, u.missingKey = nil, key.String()
-		}
 		u.key, u.pool = key.String(), usenet.NewPool(servers).WithCache(u.cache)
-		u.pool.OnFetch = s.newsUsage.add
+		u.pool.OnFetch = s.fetched
+		u.pool.OnDial = s.newsDialed
 	}
 	return u.pool
 }
@@ -226,7 +185,12 @@ func (s *Service) usenetOff() string {
 		}
 		return "no indexer is turned on"
 	}
-	if s.newsPool().Empty() {
+	// Building the pool also forgets what other servers were missing, before
+	// anything is ruled out for it.
+	s.newsPool()
+	// Paused servers still count as set up: pausing one mustn't hide the
+	// streaming libraries.
+	if !slices.ContainsFunc(c.NewsServers, func(n config.NewsServerConfig) bool { return n.Enabled && n.Host != "" }) {
 		return "no news server is turned on"
 	}
 	return ""
@@ -234,50 +198,54 @@ func (s *Service) usenetOff() string {
 
 // searchIndexers asks every indexer for posts of a title.
 func (s *Service) searchIndexers(ctx context.Context, q usenet.Query) []Release {
-	ixs := s.indexers()
-	ch := make(chan []Release, len(ixs))
-	for _, ix := range ixs {
-		go func(ix usenet.Indexer) {
-			// An episode search finds only that episode's posts, so the
-			// season is searched as well for packs of it.
-			var ps *packSearch
-			if q.Season > 0 && q.Episode > 0 {
-				ps = s.seasonPacks(ix, q)
-			}
-			res, _ := searchIndexer(ctx, ix, q)
-			var packs []usenet.Result
-			if ps != nil {
-				select {
-				case <-ps.done:
-					packs = ps.res
-				case <-time.After(packWait):
-					slog.Info("season pack search still going", "indexer", ix.Name, "title", q.Title, "season", q.Season)
-				case <-ctx.Done():
-				}
-			}
-			have := map[string]bool{}
-			for _, r := range res {
-				have[r.NZB] = true
-			}
-			for _, r := range packs {
-				if !have[r.NZB] {
-					have[r.NZB] = true
-					res = append(res, r)
-				}
-			}
-			var rels []Release
-			for _, r := range res {
-				rels = append(rels, Release{Name: r.Title, Text: r.Title, NZB: r.NZB, Indexer: ix.Name, Usenet: true,
-					FileIdx: -1, Size: r.Size, Seeders: r.Grabs, Addon: ix.Name, Posted: r.PubDate})
-			}
-			ch <- rels
-		}(ix)
-	}
 	var out []Release
-	for range ixs {
-		out = append(out, <-ch...)
+	for _, a := range s.gather(ctx, queryKey(q), s.usable(ctx, s.indexerJobs(q))) {
+		out = append(out, a.rels...)
 	}
 	return out
+}
+
+func queryKey(q usenet.Query) string {
+	return fmt.Sprint(q.IMDB, "|", q.Title, "|", q.Year, "|", q.Season, "|", q.Episode)
+}
+
+// searchOneIndexer asks one indexer for a title's posts and packs.
+func (s *Service) searchOneIndexer(ctx context.Context, ix usenet.Indexer, q usenet.Query) ([]Release, error) {
+	// An episode search finds only that episode's posts, so the season is
+	// searched as well for packs of it.
+	var ps *packSearch
+	if q.Season > 0 && q.Episode > 0 {
+		ps = s.seasonPacks(ix, q)
+	}
+	began := time.Now()
+	res, err := searchIndexer(ctx, ix, q)
+	s.report(ctx, SourceID(KindIndexer, ix.Name), ix.Name, indexerFailure(err), began)
+	var packs []usenet.Result
+	if ps != nil {
+		select {
+		case <-ps.done:
+			packs = ps.res
+		case <-time.After(packWait):
+			slog.Info("season pack search still going", "indexer", ix.Name, "title", q.Title, "season", q.Season)
+		case <-ctx.Done():
+		}
+	}
+	have := map[string]bool{}
+	for _, r := range res {
+		have[r.NZB] = true
+	}
+	for _, r := range packs {
+		if !have[r.NZB] {
+			have[r.NZB] = true
+			res = append(res, r)
+		}
+	}
+	var rels []Release
+	for _, r := range res {
+		rels = append(rels, Release{Name: r.Title, Text: r.Title, NZB: r.NZB, Indexer: ix.Name, Usenet: true,
+			FileIdx: -1, Size: r.Size, Seeders: r.Grabs, Addon: ix.Name, Posted: r.PubDate})
+	}
+	return rels, err
 }
 
 // seasonPacks returns the search of a season for packs on one indexer,
@@ -300,7 +268,7 @@ func (s *Service) seasonPacks(ix usenet.Indexer, q usenet.Query) *packSearch {
 	}
 	ps := &packSearch{done: make(chan struct{}), at: time.Now()}
 	u.packs[key] = ps
-	go func() {
+	safe.Go("season pack search", func() {
 		defer close(ps.done)
 		// Not the lookup's context: a lookup that ends early shouldn't
 		// leave the season's other episodes a cancelled search.
@@ -322,7 +290,7 @@ func (s *Service) seasonPacks(ix usenet.Indexer, q usenet.Query) *packSearch {
 			}
 		}
 		slog.Info("indexer search for season packs", "indexer", ix.Name, "title", q.Title, "season", q.Season, "packs", len(ps.res))
-	}()
+	})
 	return ps
 }
 
@@ -339,7 +307,9 @@ func searchIndexer(ctx context.Context, ix usenet.Indexer, q usenet.Query) ([]us
 	// New posts often aren't tagged with an IMDb ID yet, so a search
 	// by ID finds few: search by name too, keeping posts named for
 	// this title.
-	if q.IMDB != "" && len(res) < byNameBelow && ctx.Err() == nil {
+	// An indexer that is itself failing isn't asked a second time: its failure
+	// is reported while the search still has time to.
+	if q.IMDB != "" && len(res) < byNameBelow && indexerFailure(err) == nil && ctx.Err() == nil {
 		byName := q
 		byName.IMDB = ""
 		more, err := ix.Search(ctx, byName)
@@ -543,7 +513,10 @@ func (s *Service) nzb(ctx context.Context, link string) (*usenet.NZB, error) {
 	}()
 	path := s.nzbPath(link)
 	data, err := os.ReadFile(path)
-	if err != nil {
+	if err == nil {
+		now := time.Now() // pruning drops the longest unused first
+		_ = os.Chtimes(path, now, now)
+	} else {
 		var ix *usenet.Indexer
 		for _, x := range s.indexers() {
 			if x.Owns(link) {
@@ -554,12 +527,20 @@ func (s *Service) nzb(ctx context.Context, link string) (*usenet.NZB, error) {
 		if ix == nil {
 			return nil, errors.New("the indexer this post came from isn't set up any more")
 		}
-		if data, err = ix.FetchNZB(ctx, link); err != nil {
+		id := SourceID(KindIndexer, ix.Name)
+		if s.health.isPaused(id) {
+			return nil, fmt.Errorf("%s is paused: %w", ix.Name, errSourceDown)
+		}
+		if !s.health.breaker(id, ix.Name).Allow() && !userWaiting(ctx) {
+			return nil, fmt.Errorf("%s: %w", ix.Name, errSourceDown)
+		}
+		began := time.Now()
+		data, err = ix.FetchNZB(ctx, link)
+		s.report(ctx, id, ix.Name, indexerFailure(err), began)
+		if err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
-			_ = os.WriteFile(path, data, 0o644)
-		}
+		s.keepNZB(path, data)
 	}
 	n, err := usenet.ParseNZB(data)
 	if err != nil {
@@ -580,7 +561,7 @@ func (s *Service) nzb(ctx context.Context, link string) (*usenet.NZB, error) {
 func (s *Service) prefetchNZBs(ctx context.Context, posts []Release, season, episode int) {
 	slots := make(chan struct{}, nzbFetches)
 	for _, r := range posts {
-		if r.NZB == "" || s.usenet.wasMissing(r, season, episode) || s.usenet.isDead(r) {
+		if r.NZB == "" || s.wasMissing(r, season, episode) || s.isDead(r) {
 			continue
 		}
 		select {
@@ -588,14 +569,15 @@ func (s *Service) prefetchNZBs(ctx context.Context, posts []Release, season, epi
 		case <-ctx.Done():
 			return
 		}
-		go func(link string) {
+		link := r.NZB
+		safe.Go("nzb prefetch", func() {
 			defer func() { <-slots }()
 			fctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			if _, err := s.nzb(fctx, link); err != nil {
 				slog.Debug("nzb prefetch", "err", err)
 			}
-		}(r.NZB)
+		})
 	}
 }
 
@@ -617,8 +599,8 @@ func (s *Service) addPost(ctx context.Context, r Release, season, episode int, m
 		slog.Info("usenet post skipped", "release", r.Name, "step", step, "err", err, "took", time.Since(t).Round(time.Millisecond), "nzb", nzbTook.Round(time.Millisecond))
 		return nil, true
 	}
-	if s.usenet.isDead(r) {
-		return fail("check", errors.New("lost articles during a play"))
+	if s.isDead(r) {
+		return fail("check", errors.New("on the blocked list"))
 	}
 	nzb, err := s.nzb(ctx, r.NZB)
 	nzbTook = time.Since(t)
@@ -645,7 +627,7 @@ func (s *Service) addPost(ctx context.Context, r Release, season, episode int, m
 			if pack && whole {
 				ep = 0
 			}
-			s.usenet.markMissing(r, season, ep)
+			s.markMissing(r, season, ep)
 		}
 		if err == nil {
 			err = errors.New("articles missing from the news server")
@@ -777,8 +759,8 @@ func (s *usenetSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil && r.Context().Err() == nil {
 		slog.Warn("usenet stream failed", "file", s.name, "offset", start, "err", err)
 		// More holes than can be filled: the next play gets another post.
-		if errors.Is(err, usenet.ErrMissing) && s.dropped.CompareAndSwap(false, true) {
-			go s.svc.dropPost(s.st, err)
+		if errors.Is(err, usenet.ErrMissing) && !s.svc.newsPaused() && s.dropped.CompareAndSwap(false, true) {
+			safe.Go("usenet drop", func() { s.svc.dropPost(s.st, err) })
 		}
 	}
 	slog.Debug("usenet read", "offset", start, "bytes", n, "first", fw.at.Sub(t0).Round(time.Millisecond), "took", time.Since(t0).Round(time.Millisecond))
@@ -856,13 +838,15 @@ func (s *Service) usenetPlay(ctx context.Context, st *db.Stream, release func())
 		// with holes is caught here instead of partway through the movie.
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		alive := make(chan error, 1)
-		go func() {
-			ok, err := f.Available(cctx, 24)
+		safe.Go("usenet check", func() {
+			err := errors.New("checking the post crashed")
+			defer func() { alive <- err }()
+			var ok bool
+			ok, err = f.Available(cctx, 24)
 			if err == nil && !ok {
 				err = usenet.ErrMissing
 			}
-			alive <- err
-		}()
+		})
 		_, err = f.ReadAtContext(cctx, make([]byte, 1), 0)
 		if aerr := <-alive; err == nil && errors.Is(aerr, usenet.ErrMissing) {
 			err = aerr
@@ -874,7 +858,7 @@ func (s *Service) usenetPlay(ctx context.Context, st *db.Stream, release func())
 			return nil, ctx.Err()
 		}
 		slog.Warn("usenet stream failed", "stream", st.ID, "file", st.FileName, "err", err)
-		if errors.Is(err, usenet.ErrMissing) || errors.Is(err, ErrUnavailable) {
+		if errors.Is(err, ErrUnavailable) || errors.Is(err, usenet.ErrMissing) && !s.newsPaused() {
 			s.dropPost(st, err)
 			return nil, ErrUnavailable
 		}
@@ -935,6 +919,30 @@ type newsTally struct {
 	writing bool
 }
 
+// fetched counts an article a news server sent.
+func (s *Service) fetched(server string, n int, background bool) {
+	s.newsUsage.add(server, n)
+	id, purpose := SourceID(KindUsenet, server), PurposePlay
+	if background {
+		purpose = PurposeBackground
+	}
+	s.health.count(id, purpose, 1, 0, 0, int64(n))
+	s.health.breaker(id, server).Success()
+}
+
+// newsDialed records how a login to a news server went. The pool itself
+// decides when to try again; this is what the owner is shown.
+func (s *Service) newsDialed(server string, err error) {
+	id := SourceID(KindUsenet, server)
+	b := s.health.breaker(id, server)
+	if err == nil {
+		b.Success()
+		return
+	}
+	s.health.count(id, PurposeBackground, 0, 1, 0, 0)
+	b.Fail(breaker.Failure{Message: err.Error(), Auth: errors.Is(err, usenet.ErrAuth)})
+}
+
 func (t *newsTally) add(server string, n int) {
 	if t == nil || t.db == nil {
 		return
@@ -956,7 +964,7 @@ func (t *newsTally) add(server string, n int) {
 	if !t.writing && time.Since(t.flushed) >= time.Minute {
 		batch := t.pending
 		t.pending, t.flushed, t.writing = map[[2]string]*[2]int64{}, time.Now(), true
-		go t.write(batch)
+		safe.Go("news server usage", func() { t.write(batch) })
 	}
 }
 

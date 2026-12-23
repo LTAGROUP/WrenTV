@@ -16,6 +16,7 @@ import (
 
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/library"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Server downloads save a stream as a real file in a library (download
@@ -170,7 +171,8 @@ func (s *Service) downloadLoop(ctx context.Context) {
 }
 
 func (s *Service) startDownloads(ctx context.Context) {
-	if !s.Active() {
+	// New downloads wait for whoever is watching; the next tick looks again.
+	if !s.Active() || s.idleGate().Busy() {
 		return
 	}
 	limit := max(s.cfg().Limits.MaxDownloads, 1)
@@ -199,7 +201,7 @@ func (s *Service) startDownloads(ctx context.Context) {
 		s.dlRunning[dl.ID] = run
 		s.mu.Unlock()
 		running++
-		go func(dl *db.Download) {
+		safe.Go("download", func() {
 			defer func() {
 				cancel()
 				s.mu.Lock()
@@ -208,7 +210,7 @@ func (s *Service) startDownloads(ctx context.Context) {
 				s.kickDownloads()
 			}()
 			s.runDownload(dctx, dl, run)
-		}(dl)
+		})
 	}
 }
 

@@ -58,6 +58,9 @@ func (c *Config) Update(fn func(next *Config) error) error {
 	c.Streaming, c.LiveTV, c.Users = next.Streaming, next.LiveTV, next.Users
 	c.Webhooks, c.Simkl, c.Trakt = next.Webhooks, next.Simkl, next.Trakt
 	c.Markers, c.Subtitles = next.Markers, next.Subtitles
+	c.Transcode.MaxTranscodes, c.Transcode.AheadSec, c.Transcode.KeepBehindSec = next.Transcode.MaxTranscodes, next.Transcode.AheadSec, next.Transcode.KeepBehindSec
+	c.Storage, c.Backup, c.Maintenance = next.Storage, next.Backup, next.Maintenance
+	c.Playback, c.Arr, c.HeartbeatURL = next.Playback, next.Arr, next.HeartbeatURL
 	mu.Unlock()
 	return c.save()
 }
@@ -112,6 +115,15 @@ type Config struct {
 	Scanner      ScannerConfig      `yaml:"scanner"`
 	Markers      MarkersConfig      `yaml:"markers"`
 	Subtitles    SubtitlesConfig    `yaml:"subtitles"`
+	Storage      StorageConfig      `yaml:"storage"`
+	Backup       BackupConfig       `yaml:"backup"`
+	Maintenance  MaintenanceConfig  `yaml:"maintenance"`
+	Playback     PlaybackConfig     `yaml:"playback"`
+	// Arr are the Sonarr, Radarr and Seerr servers to work with.
+	Arr []ArrConfig `yaml:"arr,omitempty"`
+	// HeartbeatURL is an uptime service's address, called every minute, so
+	// the owner hears when the server itself is down.
+	HeartbeatURL string `yaml:"heartbeat_url,omitempty"`
 
 	// LegacyTorrents is read from configs written before streaming replaced
 	// torrents, so a Real-Debrid key carries over. Never written back.
@@ -282,6 +294,63 @@ type TranscodeConfig struct {
 	VAAPIDevice string `yaml:"vaapi_device"`
 	// ScratchDir defaults to <data>/transcode.
 	ScratchDir string `yaml:"scratch_dir"`
+	// MaxTranscodes caps video encodes at once. 0 works it out from the hardware.
+	MaxTranscodes int `yaml:"max_transcodes,omitempty"`
+	// AheadSec is how far ahead of the viewer an encode runs before it
+	// pauses, and KeepBehindSec how much watched video stays on disk.
+	AheadSec      int `yaml:"ahead_sec,omitempty"`
+	KeepBehindSec int `yaml:"keep_behind_sec,omitempty"`
+}
+
+// StorageConfig bounds what the server keeps on disk. 0 is the default.
+type StorageConfig struct {
+	NZBMaxGB   float64 `yaml:"nzb_max_gb,omitempty"`   // 2
+	ImageMaxGB float64 `yaml:"image_max_gb,omitempty"` // 20
+	ThumbMaxGB float64 `yaml:"thumb_max_gb,omitempty"` // 5
+	// MinFreeGB stops caches growing before the disk fills. 0 is the
+	// smaller of 10 GB and 5% of the disk.
+	MinFreeGB float64 `yaml:"min_free_gb,omitempty"`
+	// HistoryDays is how long events and play attempts are kept (90).
+	HistoryDays int `yaml:"history_days,omitempty"`
+	// MemoryMB is the server's own memory target. 0 works it out.
+	MemoryMB int `yaml:"memory_mb,omitempty"`
+}
+
+// BackupConfig is the nightly copy of the database and settings.
+type BackupConfig struct {
+	Enabled bool `yaml:"enabled"`
+	Keep    int  `yaml:"keep"`
+	// Dir defaults to <data>/backups.
+	Dir string `yaml:"dir,omitempty"`
+}
+
+// MaintenanceConfig is when heavy upkeep may run, in the server's own time.
+type MaintenanceConfig struct {
+	StartHour int `yaml:"start_hour"`
+	EndHour   int `yaml:"end_hour"`
+	// WaitForIdle holds scans, thumbnails and the like while someone watches.
+	WaitForIdle bool `yaml:"wait_for_idle"`
+}
+
+// PlaybackConfig is what every play starts from.
+type PlaybackConfig struct {
+	// AudioLanguage and SubtitleLanguage apply to viewers who haven't chosen.
+	AudioLanguage    string `yaml:"audio_language,omitempty"`
+	SubtitleLanguage string `yaml:"subtitle_language,omitempty"`
+	// MaxSwitches is how many times one play may change to another stream (6).
+	MaxSwitches int `yaml:"max_switches,omitempty"`
+}
+
+// ArrConfig is a Sonarr, Radarr or Seerr server.
+type ArrConfig struct {
+	ID      string `yaml:"id"`
+	Kind    string `yaml:"kind"` // sonarr, radarr, seerr
+	Name    string `yaml:"name"`
+	URL     string `yaml:"url"`
+	APIKey  string `yaml:"api_key"`
+	Enabled bool   `yaml:"enabled"`
+	// CanAdd lets the console add titles; off, it only reads.
+	CanAdd bool `yaml:"can_add,omitempty"`
 }
 
 // LiveTVConfig sets up live TV from IPTV playlists (M3U, or an Xtream Codes
@@ -295,6 +364,12 @@ type LiveTVConfig struct {
 	// MaxStreams caps channels playing at once, as providers limit
 	// connections. 0 is no limit.
 	MaxStreams int `yaml:"max_streams,omitempty"`
+	// HiddenChannels are single channels left out, by id.
+	HiddenChannels []string `yaml:"hidden_channels,omitempty"`
+	// TopChannels are listed before the others, in this order.
+	TopChannels []string `yaml:"top_channels,omitempty"`
+	// GuideMap matches a channel id to a guide channel id the owner picked.
+	GuideMap map[string]string `yaml:"guide_map,omitempty"`
 }
 
 type LiveTVSource struct {
@@ -334,8 +409,11 @@ type StreamingConfig struct {
 	// PerQuality is how many streams each quality keeps for users to choose
 	// from; the first plays by default.
 	PerQuality int `yaml:"per_quality"`
-	// Usenet plays Usenet posts before torrents.
-	Usenet bool `yaml:"usenet"`
+	// PlayFirst is the kind of source that plays when both have a title, the
+	// other being its backup: FirstUsenet, FirstDebrid or FirstBest. Empty
+	// follows Usenet, the setting it replaced; read it through First.
+	PlayFirst string `yaml:"play_first,omitempty"`
+	Usenet    bool   `yaml:"usenet"`
 	// Indexers are searched for Usenet posts, which play straight from
 	// NewsServers: articles are fetched as the player reads them.
 	Indexers    []IndexerConfig    `yaml:"indexers"`
@@ -386,6 +464,23 @@ type IndexerConfig struct {
 	URL     string `yaml:"url" json:"url"`
 	APIKey  string `yaml:"api_key" json:"-"`
 	Enabled bool   `yaml:"enabled" json:"enabled"`
+}
+
+const (
+	FirstUsenet = "usenet"
+	FirstDebrid = "debrid"
+	FirstBest   = "best" // whichever has the better release
+)
+
+// First is which kind of source plays first.
+func (c StreamingConfig) First() string {
+	switch {
+	case c.PlayFirst != "":
+		return c.PlayFirst
+	case c.Usenet:
+		return FirstUsenet
+	}
+	return FirstBest
 }
 
 // NewsServerConfig is a Usenet provider account. Servers are used in
@@ -505,9 +600,11 @@ func defaults() Config {
 			DownloadQuality: "2160p",
 			Limits:          StreamingLimits{MaxDownloads: 2, PrefetchWorkers: 2, MinFreeGB: 20},
 		},
-		Users:   UserLimitsConfig{DeviceDownloads: true, MaxDownloads: 2},
-		Scanner: ScannerConfig{Watch: true, IntervalMin: 30, ProbeWorkers: 4},
-		Markers: MarkersConfig{Fingerprint: true, Community: true},
+		Users:       UserLimitsConfig{DeviceDownloads: true, MaxDownloads: 2},
+		Scanner:     ScannerConfig{Watch: true, IntervalMin: 30, ProbeWorkers: 4},
+		Markers:     MarkersConfig{Fingerprint: true, Community: true},
+		Backup:      BackupConfig{Enabled: true, Keep: 7},
+		Maintenance: MaintenanceConfig{StartHour: 2, EndHour: 6, WaitForIdle: true},
 	}
 }
 

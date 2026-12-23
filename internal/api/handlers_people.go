@@ -115,6 +115,15 @@ func (s *Server) handlePerson(w http.ResponseWriter, r *http.Request) {
 		views = append(views, viewOf(byKey[k].c.Title, ""))
 	}
 	views = s.linkLibrary(ctx, r, views, false)
+	// Titles the viewer may not see are gone: match what's left by title.
+	order = order[:0]
+	for _, v := range views {
+		kind := v.MediaType
+		if kind == "show" {
+			kind = "tv"
+		}
+		order = append(order, kind+":"+strconv.Itoa(v.TMDBID))
+	}
 	credits := make([]creditView, len(views))
 	for i, v := range views {
 		credits[i] = creditView{titleView: v, Role: strings.Join(byKey[order[i]].roles, " / ")}

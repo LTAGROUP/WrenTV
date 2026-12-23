@@ -14,6 +14,7 @@ import (
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/images"
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Pages are made of rows: built-in shelves (Continue Watching, a TMDB
@@ -39,6 +40,8 @@ type layoutRow struct {
 	More bool `json:"more,omitempty"`
 	// HubID is set on a single hub's row, which opens the hub.
 	HubID string `json:"hubId,omitempty"`
+	// Why says why the row shows, in the console's preview only.
+	Why string `json:"why,omitempty"`
 }
 
 // hubCard is a hub as a tile in a row.
@@ -209,7 +212,7 @@ func (s *Server) builtinLayout(r *http.Request, sc *pageScope) []db.LayoutEntry 
 		return out
 	}
 	category := func(ref string) []db.LayoutEntry { return []db.LayoutEntry{{Type: "category", Ref: ref}} }
-	cols := s.scopeCollections(r.Context(), r, sc)
+	cols := s.scopeCollections(r.Context(), sc, func(c *db.Collection) bool { return rowCollection(r, c) })
 	var out []db.LayoutEntry
 	add := func(e ...[]db.LayoutEntry) {
 		for _, x := range e {
@@ -227,7 +230,7 @@ func (s *Server) builtinLayout(r *http.Request, sc *pageScope) []db.LayoutEntry 
 			shelf("chart:popular:movie", "chart:popular:tv"), category(db.GenresCategoryID),
 			shelf("chart:now_playing:movie", "chart:airing:tv", "chart:top_rated:movie", "chart:top_rated:tv"))
 	case sc.home():
-		add(shelf("continue", "watchlist", "trending"), cols, shelf("recentlyAdded", "topRated"), category(genresRef(sc)))
+		add(shelf("continue", "watchlist", "trending"), cols, shelf("recentlyAdded", "because", "topRated"), category(genresRef(sc)))
 	case sc.lib == nil || streaming:
 		// Library shelves drop out by themselves when the server streams.
 		add(shelf("continue"), category(genresRef(sc)), shelf("recentlyAdded"), cols, shelf(charts[sc.kind]...))
@@ -238,8 +241,8 @@ func (s *Server) builtinLayout(r *http.Request, sc *pageScope) []db.LayoutEntry 
 }
 
 // scopeCollections are the collections an admin put on the page (Home, or
-// a library's own rows), in their order.
-func (s *Server) scopeCollections(ctx context.Context, r *http.Request, sc *pageScope) []db.LayoutEntry {
+// a library's own rows), in their order, that keep accepts.
+func (s *Server) scopeCollections(ctx context.Context, sc *pageScope, keep func(*db.Collection) bool) []db.LayoutEntry {
 	cs, err := s.DB.ListCollections(ctx)
 	if err != nil {
 		return nil
@@ -247,14 +250,13 @@ func (s *Server) scopeCollections(ctx context.Context, r *http.Request, sc *page
 	if !sc.home() {
 		sort.SliceStable(cs, func(i, j int) bool { return cs[i].LibraryOrder < cs[j].LibraryOrder })
 	}
-	now := time.Now()
 	var out []db.LayoutEntry
 	for _, c := range cs {
 		on := c.ShowOnHome
 		if !sc.home() {
 			on = c.ShowInLibrary && slices.Contains(sc.ids, c.LibraryID)
 		}
-		if on && c.ActiveOn(now) && visibleCollection(r, c) {
+		if on && keep(c) {
 			out = append(out, db.LayoutEntry{Type: "collection", Ref: c.ID})
 		}
 	}
@@ -267,13 +269,50 @@ func (s *Server) scopeCollections(ctx context.Context, r *http.Request, sc *page
 func (s *Server) effectiveLayout(ctx context.Context, r *http.Request, sc *pageScope) (entries []db.LayoutEntry, custom bool) {
 	uid := principal(r).User.ID
 	entries, custom, _ = s.DB.Layout(ctx, sc.key, uid)
-	if !custom {
-		var ok bool
-		if entries, ok, _ = s.DB.Layout(ctx, sc.key, ""); !ok {
-			return s.builtinLayout(r, sc), false
+	def, hasDefault, _ := s.DB.Layout(ctx, sc.key, "")
+	switch {
+	case custom:
+		entries = underDefault(entries, def, uid)
+	case hasDefault:
+		entries = def
+	default:
+		return s.builtinLayout(r, sc), false
+	}
+	return withNewCollections(entries, s.scopeCollections(ctx, sc, func(c *db.Collection) bool { return rowCollection(r, c) })), custom
+}
+
+// underDefault applies the default layout's row rules to a viewer's own
+// page: a row kept from them stays so however they arrange it, and a row
+// they haven't set rules on keeps the default's.
+func underDefault(own, def []db.LayoutEntry, userID string) []db.LayoutEntry {
+	rules := rowOptions(def)
+	for i, e := range own {
+		o := rules[e.Type+"|"+e.Ref]
+		if o == nil {
+			continue
+		}
+		if !o.Audience.Includes(userID) {
+			own[i].Hidden = true
+		}
+		if e.Options == nil {
+			own[i].Options = o
+			continue
+		}
+		mine := *e.Options
+		mine.Audience, mine.Schedule = o.Audience, o.Schedule
+		own[i].Options = &mine
+	}
+	return own
+}
+
+func rowOptions(entries []db.LayoutEntry) map[string]*db.RowOptions {
+	out := map[string]*db.RowOptions{}
+	for _, e := range entries {
+		if e.Options != nil {
+			out[e.Type+"|"+e.Ref] = e.Options
 		}
 	}
-	return withNewCollections(entries, s.scopeCollections(ctx, r, sc)), custom
+	return out
 }
 
 func withNewCollections(entries, cols []db.LayoutEntry) []db.LayoutEntry {
@@ -305,9 +344,10 @@ func (s *Server) resolveLayout(ctx context.Context, r *http.Request, sc *pageSco
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer safe.Recover("page row") // a broken row drops out alone
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			parts[i] = s.resolveEntry(ctx, r, sc, e)
+			parts[i], _ = s.resolveEntry(ctx, r, sc, e)
 		}()
 	}
 	wg.Wait()
@@ -324,7 +364,54 @@ func (s *Server) resolveLayout(ctx context.Context, r *http.Request, sc *pageSco
 	return out
 }
 
-func (s *Server) resolveEntry(ctx context.Context, r *http.Request, sc *pageScope, e db.LayoutEntry) []layoutRow {
+// resolveEntry is an entry's rows under its own rules, or why it has none.
+func (s *Server) resolveEntry(ctx context.Context, r *http.Request, sc *pageScope, e db.LayoutEntry) ([]layoutRow, string) {
+	o := db.RowOptions{}
+	if e.Options != nil {
+		o = *e.Options
+	}
+	if !o.Audience.Includes(principal(r).User.ID) {
+		return nil, "not in this row's audience"
+	}
+	if !o.Schedule.ActiveAt(time.Now()) {
+		return nil, "outside this row's schedule"
+	}
+	if e.Type == "collection" {
+		c, err := s.DB.GetCollection(ctx, e.Ref)
+		switch {
+		case err != nil:
+			return nil, "the collection no longer exists"
+		case !c.For(principal(r).User.ID):
+			return nil, "not in the collection's audience"
+		case !c.ActiveOn(time.Now()):
+			return nil, "the collection is out of season"
+		case !visibleCollection(r, c):
+			return nil, "no access to the collection's library"
+		}
+	}
+	rows := s.entryRows(ctx, r, sc, e)
+	if len(rows) == 0 {
+		return nil, "nothing to show"
+	}
+	if o.MinItems > 0 {
+		rows = slices.DeleteFunc(rows, func(row layoutRow) bool { return rowSize(row) < o.MinItems })
+		if len(rows) == 0 {
+			return nil, fmt.Sprintf("fewer than %d titles", o.MinItems)
+		}
+	}
+	if o.Title != "" {
+		for i := range rows {
+			rows[i].Title = o.Title
+		}
+	}
+	return rows, ""
+}
+
+func rowSize(row layoutRow) int {
+	return len(row.Items) + len(row.Titles) + len(row.Hubs) + len(row.Missing)
+}
+
+func (s *Server) entryRows(ctx context.Context, r *http.Request, sc *pageScope, e db.LayoutEntry) []layoutRow {
 	switch e.Type {
 	case "shelf":
 		return s.builtinRows(ctx, r, sc, e.Ref)
@@ -345,7 +432,7 @@ func (s *Server) resolveEntry(ctx context.Context, r *http.Request, sc *pageScop
 		}
 	case "collection":
 		c, err := s.DB.GetCollection(ctx, e.Ref)
-		if err != nil || !c.ActiveOn(time.Now()) || !visibleCollection(r, c) {
+		if err != nil || !rowCollection(r, c) {
 			return nil
 		}
 		if row := s.collectionRow(ctx, r, c); row != nil {
@@ -364,7 +451,8 @@ func (s *Server) collectionRow(ctx context.Context, r *http.Request, c *db.Colle
 	more := len(items) > shown || len(missing) > shown
 	items, missing = items[:min(shown, len(items))], missing[:min(shown, len(missing))]
 	c.ItemCount, c.Active = len(items), true
-	return &layoutRow{ID: "collection:" + c.ID, Kind: "collection", Title: c.Name, Collection: c, Items: items, Missing: missing, More: more}
+	return &layoutRow{ID: "collection:" + c.ID, Kind: "collection", Title: c.Name, Collection: shownCollection(r, c),
+		Items: startAtUpNext(c, items), Missing: missing, More: more}
 }
 
 func (s *Server) builtinRows(ctx context.Context, r *http.Request, sc *pageScope, ref string) []layoutRow {
@@ -445,12 +533,16 @@ func (s *Server) builtinRows(ctx context.Context, r *http.Request, sc *pageScope
 		return []layoutRow{row}
 	case ref == "because":
 		var out []layoutRow
-		for _, it := range s.recentTitles(ctx, uid, sc.ids, 3) {
+		for _, it := range s.finishedTitles(ctx, uid, sc.ids, 3) {
 			ts, err := s.becauseYouWatched(it)(ctx)
 			if err != nil {
 				continue
 			}
-			if views := s.titleRow(ctx, r, ts, false); len(views) >= 4 {
+			// Nothing they've already seen.
+			views := slices.DeleteFunc(s.titleRow(ctx, r, ts, false), func(v titleView) bool {
+				return v.Watched || (v.Item != nil && v.Item.Progress != nil && v.Item.Progress.Watched)
+			})
+			if len(views) >= 4 {
 				out = append(out, layoutRow{ID: "because-" + it.ID, Kind: "titles", Title: "Because you watched " + it.Title, Titles: views})
 			}
 		}
@@ -560,7 +652,7 @@ func (s *Server) resolveShelf(ctx context.Context, r *http.Request, sh db.ShelfD
 		row.Kind, row.Items = "items", items
 	case "collection":
 		c, err := s.DB.GetCollection(ctx, sh.CollectionID)
-		if err != nil || !visibleCollection(r, c) {
+		if err != nil || !rowCollection(r, c) {
 			return nil
 		}
 		cr := s.collectionRow(ctx, r, c)
@@ -748,6 +840,7 @@ func (s *Server) genreCards(ctx context.Context, r *http.Request, kind, lib stri
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				defer safe.Recover("genre art")
 				choices[i] = s.hubArt(ctx, r, s.genreHub(ctx, r, kind, lib, g.name))
 			}()
 		}
@@ -793,6 +886,7 @@ func (s *Server) categoryRow(ctx context.Context, r *http.Request, ref string) *
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				defer safe.Recover("hub art")
 				choices[i] = s.hubArt(ctx, r, h)
 			}()
 		}
@@ -848,7 +942,19 @@ func (s *Server) baseCard(ctx context.Context, h *db.Hub) *hubCard {
 // hubArt is the backdrops a hub's tile could use, best first, remembered
 // for a while since a row of tiles would otherwise fetch every hub's shelves.
 func (s *Server) hubArt(ctx context.Context, r *http.Request, h *db.Hub) []string {
-	key := h.ID + fmt.Sprint(h.UpdatedAt, s.streams(r))
+	// The art comes from titles, so it's shared only by viewers who may see
+	// the same ones.
+	limit := "all"
+	if l := db.RatingLimitFrom(ctx); l != nil {
+		limit = fmt.Sprint(*l)
+	}
+	_, libs, _ := s.visibleLibraries(r)
+	slices.Sort(libs)
+	key := h.ID + fmt.Sprint(h.UpdatedAt, s.streams(r), limit, libs)
+	// A collection's art is only for its audience.
+	if slices.ContainsFunc(h.Shelves, func(sh db.ShelfDef) bool { return sh.Source == "collection" }) {
+		key += principal(r).User.ID
+	}
 	artCache.Lock()
 	e, ok := artCache.m[key]
 	artCache.Unlock()
@@ -870,7 +976,9 @@ func (s *Server) hubArt(ctx context.Context, r *http.Request, h *db.Hub) []strin
 // shelfArt is a shelf's backdrops. On a genre shelf, titles that are
 // mainly of the genre come first, so the art says which genre it is.
 func (s *Server) shelfArt(ctx context.Context, r *http.Request, sh db.ShelfDef) []string {
-	if sh.Source == "discover" && len(sh.GenreIDs) > 0 && s.TMDB.Enabled() {
+	// These titles' certificates aren't known, so a limited viewer's art
+	// comes from the shelf itself, which is filtered.
+	if sh.Source == "discover" && len(sh.GenreIDs) > 0 && s.TMDB.Enabled() && db.RatingLimitFrom(ctx) == nil {
 		ts, _, err := s.TMDB.DiscoverWith(ctx, tmdbType(sh.MediaType), tmdb.DiscoverQuery{Sort: sh.Sort, Genres: sh.GenreIDs, Providers: sh.Providers})
 		if err != nil {
 			return nil
@@ -985,6 +1093,7 @@ func (s *Server) resolveHub(ctx context.Context, r *http.Request, h *db.Hub) []l
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer safe.Recover("hub row")
 			rows[i] = s.resolveShelf(ctx, r, sh, 1)
 		}()
 	}

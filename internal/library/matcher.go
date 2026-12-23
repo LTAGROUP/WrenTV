@@ -11,6 +11,7 @@ import (
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/media"
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // Kick wakes the matcher and prober (e.g. after files are added).
@@ -44,12 +45,14 @@ func (s *Scanner) matchPending(ctx context.Context) {
 			break
 		}
 		s.parallel(ctx, items, func(it *db.Item) {
-			var err error
-			if it.Kind == "movie" {
-				err = s.matchMovie(ctx, it)
-			} else {
-				err = s.matchShow(ctx, it)
-			}
+			// A panic counts as no match, or the same title would be
+			// picked up and crash again forever.
+			err := safe.Call("metadata match", func() error {
+				if it.Kind == "movie" {
+					return s.matchMovie(ctx, it)
+				}
+				return s.matchShow(ctx, it)
+			})
 			if err != nil {
 				slog.Debug("match failed", "title", it.Title, "err", err)
 				it.MatchState = "unmatched"
@@ -96,6 +99,7 @@ func (s *Scanner) parallel(ctx context.Context, items []*db.Item, fn func(*db.It
 		go func(it *db.Item) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer safe.Recover("metadata match")
 			fn(it)
 		}(it)
 	}
@@ -320,7 +324,9 @@ func (s *Scanner) probePending(ctx context.Context) {
 			go func(f *db.MediaFile) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				if err := s.ProbeFile(ctx, f, f.Path); err != nil {
+				defer safe.Recover("file probe")
+				// A panic is a failed probe, so the file isn't tried forever.
+				if err := safe.Call("file probe", func() error { return s.ProbeFile(ctx, f, f.Path) }); err != nil {
 					mu.Lock()
 					failed++
 					mu.Unlock()

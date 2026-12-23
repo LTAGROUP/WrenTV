@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // discoverRow is one shelf of the streaming home page.
@@ -104,6 +106,7 @@ func (s *Server) handleDiscoverHome(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer safe.Recover("discover row")
 			ts, err := src.fetch(ctx)
 			if err != nil {
 				slog.Debug("discover row", "row", src.id, "err", err)
@@ -212,6 +215,39 @@ func (s *Server) recentTitles(ctx context.Context, userID string, ids []string, 
 	return out
 }
 
+// finishedTitles are the movies and shows the user most recently finished
+// something of, or what they've been playing when they've finished nothing.
+func (s *Server) finishedTitles(ctx context.Context, userID string, ids []string, n int) []*db.Item {
+	rows, err := s.DB.QueryContext(ctx, `SELECT CASE WHEN i.kind='episode' THEN i.show_id ELSE i.id END t, MAX(w.updated_at) m
+		FROM watch_state w JOIN items i ON i.id=w.item_id
+		WHERE w.user_id=? AND i.kind IN ('movie','episode') AND w.watched=1
+		GROUP BY t ORDER BY m DESC LIMIT ?`, userID, n*4)
+	if err != nil {
+		return nil
+	}
+	var found []string
+	for rows.Next() {
+		var id string
+		var m int64
+		if rows.Scan(&id, &m) == nil && id != "" {
+			found = append(found, id)
+		}
+	}
+	rows.Close()
+	var out []*db.Item
+	for _, id := range found {
+		if it, err := s.DB.GetItem(ctx, id); err == nil && it.TMDBID > 0 && slices.Contains(ids, it.LibraryID) {
+			if out = append(out, it); len(out) == n {
+				break
+			}
+		}
+	}
+	if len(out) == 0 {
+		return s.recentTitles(ctx, userID, ids, n)
+	}
+	return out
+}
+
 // handleDiscoverBrowse is the Movies and TV Shows pages when the server
 // streams: TMDB's whole catalog, a page at a time, linked to the library.
 // It also pages a studio's shelves (company).
@@ -260,9 +296,8 @@ func (s *Server) homeCollectionRows(ctx context.Context, r *http.Request) []disc
 	}
 	s.syncStaleCollections()
 	var out []discoverRow
-	now := time.Now()
 	for _, c := range cs {
-		if !c.ShowOnHome || !c.ActiveOn(now) || !visibleCollection(r, c) {
+		if !c.ShowOnHome || !rowCollection(r, c) {
 			continue
 		}
 		var views []titleView
@@ -276,6 +311,12 @@ func (s *Server) homeCollectionRows(ctx context.Context, r *http.Request) []disc
 			for _, it := range items {
 				views = append(views, titleView{TMDBID: it.TMDBID, MediaType: it.Kind, Title: it.Title, Year: it.Year,
 					PosterPath: it.PosterPath, BackdropPath: it.BackdropPath, Item: it})
+			}
+		}
+		if c.Opts().WatchOrder {
+			at := slices.IndexFunc(views, func(v titleView) bool { return v.Item == nil || v.Item.Progress == nil || !v.Item.Progress.Watched })
+			if at > 0 {
+				views = append(slices.Clone(views[at:]), views[:at]...)
 			}
 		}
 		if len(views) > 24 {

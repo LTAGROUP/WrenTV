@@ -6,7 +6,7 @@ const LS = {
 };
 
 export class ApiError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, field) { super(message); this.status = status; this.field = field; } // field: the setting that was refused
 }
 
 export const state = {
@@ -167,9 +167,12 @@ export async function api(path, { method = 'GET', body, form } = {}) {
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-  if (!res.ok) throw new ApiError(res.status, data?.error || res.statusText);
+  if (!res.ok) throw new ApiError(res.status, data?.error || res.statusText, data?.field);
   return data;
 }
+
+// The bare response, for files the server makes.
+export const fetchAuthed = (path, opts) => serverFetch(path, opts);
 
 // Server-sent events (streams found, library changes), read with fetch so
 // the sign-in goes in a header. Reconnects until the returned stop is called.

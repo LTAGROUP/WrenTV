@@ -16,6 +16,7 @@ import (
 	"github.com/LTAGROUP/wrentv/internal/auth"
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/media"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 func (s *Server) visibleLibraries(r *http.Request) ([]*db.Library, []string, error) {
@@ -47,6 +48,9 @@ func (s *Server) handleLibraries(w http.ResponseWriter, r *http.Request) {
 		libs = []*db.Library{}
 	}
 	hidePaths(principal(r), libs)
+	for _, l := range libs {
+		l.Scanning = s.Scanner.Scanning(l.ID)
+	}
 	writeJSON(w, 200, libs)
 }
 
@@ -115,7 +119,7 @@ func cleanPaths(in []string, _ bool) ([]string, error) {
 }
 
 func (s *Server) afterLibraryChange(lib *db.Library) {
-	go func() {
+	safe.Go("library scan", func() {
 		ctx := context.Background()
 		if _, err := s.Scanner.ScanLibrary(ctx, lib); err != nil {
 			slog.Warn("scan failed", "library", lib.Name, "err", err)
@@ -123,7 +127,7 @@ func (s *Server) afterLibraryChange(lib *db.Library) {
 		s.Watcher.Refresh(ctx)
 		s.heartbeat()
 		s.Markers.Kick()
-	}()
+	})
 }
 
 func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
@@ -168,10 +172,10 @@ func (s *Server) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	go func() {
+	safe.Go("library removal", func() {
 		s.Watcher.Refresh(context.Background())
 		s.heartbeat()
-	}()
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -181,12 +185,12 @@ func (s *Server) handleScanLibrary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "library not found")
 		return
 	}
-	go func() {
+	safe.Go("library scan", func() {
 		if _, err := s.Scanner.ScanLibrary(context.Background(), lib); err != nil {
 			slog.Warn("scan failed", "library", lib.Name, "err", err)
 		}
 		s.Markers.Kick()
-	}()
+	})
 	writeJSON(w, 202, map[string]string{"status": "scanning"})
 }
 
@@ -208,14 +212,24 @@ func (s *Server) handleLibraryItems(w http.ResponseWriter, r *http.Request) {
 	}
 	items, total, err := s.DB.QueryItems(r.Context(), db.ItemQuery{
 		LibraryID: id, Kind: kind, Sort: r.URL.Query().Get("sort"), Search: r.URL.Query().Get("q"), Genre: r.URL.Query().Get("genre"),
-		Unwatched: r.URL.Query().Get("unwatched") == "1",
-		Limit:     queryInt(r, "limit", 500), Offset: queryInt(r, "offset", 0), UserID: p.User.ID,
+		Unwatched:  r.URL.Query().Get("unwatched") == "1",
+		MatchState: matchFilter(r.URL.Query().Get("match")),
+		Limit:      queryInt(r, "limit", 500), Offset: queryInt(r, "offset", 0), UserID: p.User.ID,
 	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"items": nonNil(items), "total": total})
+}
+
+// matchFilter is the items filter for "?match=": only the unmatched can be
+// asked for, anything else lists everything.
+func matchFilter(v string) string {
+	if v == "unmatched" {
+		return v
+	}
+	return ""
 }
 
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
@@ -516,6 +530,12 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 		// State is "playing", "paused" or "buffering"; players that don't
 		// say are taken to be paused once their reports stop.
 		State string `json:"state"`
+		// How playback is going, which newer players report.
+		SessionID    string `json:"sessionId"`
+		FirstFrameMs int64  `json:"firstFrameMs"`
+		Stalls       int    `json:"stalls"`
+		StallMs      int64  `json:"stallMs"`
+		Error        string `json:"error"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -527,6 +547,14 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusGone, map[string]any{"error": msg, "stopped": true})
 		return
 	}
+	report := playerReport{firstFrameMs: req.FirstFrameMs, stalls: req.Stalls, stallMs: req.StallMs, err: strings.TrimSpace(req.Error),
+		state: req.State, position: req.Position}
+	// A player reporting that it broke may have no position to keep.
+	if report.err != "" && req.Position <= 0 {
+		s.followProgress(r, it, req.SessionID, req.Duration, report)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	s.act().progress(u.ID, it.ID, req.Position, req.Duration, req.State)
 	prefs, _ := s.DB.GetPrefs(r.Context(), u.ID)
 	at := prefs.WatchedAt()
@@ -536,6 +564,8 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.DB.TrackPlay(r.Context(), u.ID, it.ID, req.Position, req.Duration, at)
+	report.watched = req.Duration > 0 && req.Position/req.Duration >= at
+	s.followProgress(r, it, req.SessionID, req.Duration, report)
 	if justWatched {
 		s.playedThrough(r.Context(), u.ID, it.ID)
 	}
@@ -609,6 +639,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.pb().stop:
+			return
 		case <-ping.C:
 			fmt.Fprint(w, ": ping\n\n")
 			fl.Flush()
@@ -647,7 +679,7 @@ func (s *Server) playedThrough(ctx context.Context, userID, itemID string) {
 		if sess.UserID != userID || sess.ItemID != itemID {
 			continue
 		}
-		if f, err := s.DB.GetFile(ctx, sess.FileID); err == nil && f.StreamID != "" {
+		if f, err := s.DB.GetFile(ctx, currentFile(sess)); err == nil && f.StreamID != "" {
 			s.Streaming.PlayedThrough(ctx, f.StreamID)
 		}
 	}

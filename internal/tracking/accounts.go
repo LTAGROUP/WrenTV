@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 // A tracker is Simkl or Trakt as the shared sign-in and import code sees
@@ -158,7 +159,7 @@ func (s *Service) Link(ctx context.Context, trackerID, userID string) (*pendingL
 	}
 	s.links[k] = p
 	s.mu.Unlock()
-	go s.pollLink(pctx, t, userID, p, d)
+	safe.Go("tracker sign-in", func() { s.pollLink(pctx, t, userID, p, d) })
 	c := *p
 	return &c, nil
 }
@@ -321,7 +322,7 @@ func (s *Service) ImportFrom(trackerID, userID string) bool {
 	}
 	s.imports[k] = true
 	s.mu.Unlock()
-	go func() {
+	safe.Go("tracker import", func() {
 		defer func() {
 			s.mu.Lock()
 			delete(s.imports, k)
@@ -339,7 +340,7 @@ func (s *Service) ImportFrom(trackerID, userID string) bool {
 			slog.Info(trackerID+" import", "user", userID, "movies", movies, "episodes", eps)
 		}
 		_ = s.DB.SetTrackerImport(context.Background(), trackerID, userID, status, movies, eps)
-	}()
+	})
 	return true
 }
 

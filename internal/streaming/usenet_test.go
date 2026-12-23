@@ -3,6 +3,7 @@ package streaming
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -592,13 +593,13 @@ func TestMissingPackRememberedForSeason(t *testing.T) {
 		t.Fatal("a pack with articles gone was picked")
 	}
 	// Ruled out for the rest of the season, not for other seasons.
-	if !s.usenet.wasMissing(r, 1, 3) || s.usenet.wasMissing(r, 2, 1) {
-		t.Fatalf("missing for S01E03 = %v, S02E01 = %v", s.usenet.wasMissing(r, 1, 3), s.usenet.wasMissing(r, 2, 1))
+	if !s.wasMissing(r, 1, 3) || s.wasMissing(r, 2, 1) {
+		t.Fatalf("missing for S01E03 = %v, S02E01 = %v", s.wasMissing(r, 1, 3), s.wasMissing(r, 2, 1))
 	}
 	// A single episode's miss stays with that episode.
 	ep := Release{Name: "Show.S01E01.1080p.WEB-DL-X", NZB: "https://indexer.test/getnzb?id=ep", Usenet: true}
-	s.usenet.markMissing(ep, 1, 1)
-	if s.usenet.wasMissing(ep, 1, 2) {
+	s.markMissing(ep, 1, 1)
+	if s.wasMissing(ep, 1, 2) {
 		t.Fatal("an episode's missing articles ruled out another episode")
 	}
 }
@@ -663,5 +664,65 @@ func TestBackupIndexerOnlyWhenShort(t *testing.T) {
 				t.Fatalf("first indexer grabs = %d, want all 3 tried", firstGrabs.Load())
 			}
 		})
+	}
+}
+
+// Debrid first leaves posts alone while torrents fill the need, and reads
+// them once the debrid service can't be reached, keeping what was stored.
+func TestDebridFirstWithUsenetBackup(t *testing.T) {
+	ctx := context.Background()
+	video := make([]byte, 300_000)
+	rand.New(rand.NewSource(3)).Read(video)
+	copy(video, []byte{0x1a, 0x45, 0xdf, 0xa3})
+	const name = "Movie.2024.1080p.WEB-DL-POST"
+	ns := usenettest.New(t)
+	ns.Post(name+".mkv", video, 50_000)
+	var fetched atomic.Int32
+	ix := fakeIndexer(t, map[string][]byte{name: ns.NZB()}, map[string]int64{name: int64(len(video))}, &fetched)
+	hash := strings.Repeat("a", 40)
+	addon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"streams": []map[string]any{
+			{"infoHash": hash, "name": "Movie 1080p", "description": "Movie.2024.1080p.BluRay-TOR", "behaviorHints": map[string]any{"filename": "m.mkv"}}}})
+	}))
+	defer addon.Close()
+	d, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	cfg := &config.Config{DataDir: t.TempDir(), Streaming: config.StreamingConfig{Enabled: true, Qualities: []string{"1080p"}, PerQuality: 1, PlayFirst: config.FirstDebrid,
+		Addons:      []config.AddonConfig{{Name: "fake", URL: addon.URL + "/manifest.json", Enabled: true}},
+		Indexers:    []config.IndexerConfig{{Name: "fake", URL: ix.URL + "/api", APIKey: "ixkey", Enabled: true}},
+		NewsServers: []config.NewsServerConfig{{Host: ns.Host, Port: ns.Port, Username: "me", Password: "secret", Connections: 4, Enabled: true}}}}
+	s := New(Deps{Cfg: cfg, DB: d, TMDB: tmdb.New("test", "en-US", d), Hub: library.NewHub()})
+	s.testProviders = []Provider{&fakeProvider{cdn: "http://cdn", cached: map[string][]RemoteFile{hash: {{ID: "1", Name: "m.mkv", Size: 1000}}}}}
+	lib, _ := d.StreamLibrary(ctx, "movies")
+	it := &db.Item{LibraryID: lib.ID, Kind: "movie", MatchKey: "tmdb:2", Title: "Movie", Year: 2024, TMDBID: 2, IMDBID: "tt0000002", SeasonNumber: -1, EpisodeNumber: -1}
+	d.InsertItem(ctx, it)
+	if ready, err := s.Ensure(ctx, it, 20*time.Second); !ready || err != nil {
+		t.Fatalf("ensure = %v, %v", ready, err)
+	}
+	waitLookups(t, s)
+	sts, _ := d.StreamsForItem(ctx, it.ID)
+	if len(sts) != 1 || sts[0].Kind != "torrent" || fetched.Load() != 0 {
+		t.Fatalf("streams = %+v, %d NZBs fetched", sts, fetched.Load())
+	}
+	s.testProviders = []Provider{&deafProvider{err: errSourceDown}}
+	if !s.FindBackup(it, sts[0].ID) {
+		t.Fatal("no backup was looked for")
+	}
+	waitLookups(t, s)
+	if s.FindBackup(it, sts[0].ID) {
+		t.Fatal("looked again straight away")
+	}
+	sts, _ = d.StreamsForItem(ctx, it.ID)
+	back := s.Backups(ctx, it.ID)
+	if len(sts) != 2 {
+		t.Fatalf("streams = %+v", sts)
+	}
+	for _, st := range sts {
+		if back[st.ID] != (st.Kind == "usenet") {
+			t.Errorf("%s: backup %v", st.Kind, back[st.ID])
+		}
 	}
 }

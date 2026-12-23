@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 )
 
 // ---------- hubs ----------
@@ -212,6 +214,50 @@ type LayoutEntry struct {
 	Type   string `json:"type"`
 	Ref    string `json:"ref"`
 	Hidden bool   `json:"hidden,omitempty"`
+	// Options is when and for whom the row shows, and what it's called.
+	Options *RowOptions `json:"options,omitempty"`
+}
+
+// RowOptions are one row's own rules.
+type RowOptions struct {
+	Audience *Audience    `json:"audience,omitempty"`
+	Schedule *RowSchedule `json:"schedule,omitempty"`
+	// MinItems hides the row when it has fewer titles than this.
+	MinItems int `json:"minItems,omitempty"`
+	// Title replaces the row's own name.
+	Title string `json:"title,omitempty"`
+}
+
+// RowSchedule is when a row shows. Every part that's set must match.
+type RowSchedule struct {
+	From     string `json:"from,omitempty"` // "MM-DD", may wrap the new year
+	Until    string `json:"until,omitempty"`
+	Weekdays []int  `json:"weekdays,omitempty"` // 0 is Sunday
+	// StartHour and EndHour are 0-24, and may wrap midnight; equal means
+	// all day. EndHour is not included.
+	StartHour int `json:"startHour,omitempty"`
+	EndHour   int `json:"endHour,omitempty"`
+}
+
+// ActiveAt reports whether the schedule includes t.
+func (s *RowSchedule) ActiveAt(t time.Time) bool {
+	if s == nil {
+		return true
+	}
+	if !(&Collection{VisibleFrom: s.From, VisibleUntil: s.Until}).ActiveOn(t) {
+		return false
+	}
+	if len(s.Weekdays) > 0 && !slices.Contains(s.Weekdays, int(t.Weekday())) {
+		return false
+	}
+	h := t.Hour()
+	switch {
+	case s.StartHour == s.EndHour:
+		return true
+	case s.StartHour < s.EndHour:
+		return h >= s.StartHour && h < s.EndHour
+	}
+	return h >= s.StartHour || h < s.EndHour
 }
 
 // Layout returns the rows saved for a page ("home", "movies", "shows",
@@ -248,6 +294,32 @@ func (d *DB) SetLayout(ctx context.Context, scope, userID string, entries []Layo
 func (d *DB) ResetLayout(ctx context.Context, scope, userID string) error {
 	_, err := d.ExecContext(ctx, `DELETE FROM layouts WHERE scope=? AND user_id=?`, scope, userID)
 	return err
+}
+
+// SavedLayout is one stored page: whose it is ("" is everyone's default).
+type SavedLayout struct {
+	Scope, UserID string
+	Entries       []LayoutEntry
+}
+
+// AllLayouts lists every saved layout, to say where a collection is shown.
+func (d *DB) AllLayouts(ctx context.Context) ([]SavedLayout, error) {
+	rows, err := d.QueryContext(ctx, `SELECT scope, user_id, entries FROM layouts ORDER BY scope, user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SavedLayout
+	for rows.Next() {
+		var l SavedLayout
+		var body string
+		if err := rows.Scan(&l.Scope, &l.UserID, &body); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(body), &l.Entries)
+		out = append(out, l)
+	}
+	return out, rows.Err()
 }
 
 // ---------- seeded hubs ----------

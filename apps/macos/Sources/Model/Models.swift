@@ -1505,3 +1505,101 @@ struct LivePlayResponse: Codable {
     var type: String
     var sessionId: String
 }
+
+/// When a stream that broke is started again by itself: up to 6 times in 10
+/// minutes, at least 5 s apart. The server decides what plays next; this only
+/// stops a loop.
+struct RecoveryLimit {
+    private var times: [Date] = []
+
+    mutating func allow(_ now: Date = Date()) -> Bool {
+        times.removeAll { now.timeIntervalSince($0) >= 600 }
+        if times.count >= 6 { return false }
+        if let last = times.last, now.timeIntervalSince(last) < 5 { return false }
+        times.append(now)
+        return true
+    }
+
+    /// A play request that failed because the server is away (restarting),
+    /// which is worth asking again. Being offline isn't: asking can't help.
+    static func serverAway(_ error: Error) -> Bool {
+        if let e = error as? URLError {
+            return [.cannotConnectToHost, .networkConnectionLost, .timedOut].contains(e.code)
+        }
+        return awayStatus((error as? WrenTVError)?.status ?? 0)
+    }
+
+    /// An answer that means a proxy couldn't reach the server, or that it is
+    /// stopping.
+    static func awayStatus(_ status: Int) -> Bool {
+        [502, 503, 504].contains(status) || (520...599).contains(status)
+    }
+}
+
+/// What became of a progress report.
+enum ReportOutcome: Equatable {
+    case sent
+    /// The server didn't answer: it says nothing about the file.
+    case away
+    /// The server owner stopped this stream, and said why.
+    case stopped(String)
+}
+
+/// Whether a session's stream can still be read.
+enum StreamState: Equatable {
+    case there, gone, away
+}
+
+/// How one play went, for the server's owner: the wait for the first picture
+/// and the rebuffers after it.
+struct PlaybackStats {
+    private(set) var firstFrameMs: Int?
+    private(set) var stalls = 0
+    private(set) var stallMs = 0
+    private let pressed: Date
+    private var stalledAt: Date?
+    private var soughtAt: Date?
+
+    init(pressed: Date = Date()) { self.pressed = pressed }
+
+    mutating func playing(_ now: Date = Date()) {
+        if firstFrameMs == nil { firstFrameMs = Int(now.timeIntervalSince(pressed) * 1000) }
+        endStall(now)
+    }
+
+    /// The picture stopped to buffer. Waiting for the first picture or just
+    /// after a seek is expected, so it isn't counted.
+    mutating func waiting(_ now: Date = Date()) {
+        guard firstFrameMs != nil, stalledAt == nil else { return }
+        if let soughtAt, now.timeIntervalSince(soughtAt) < 5 { return }
+        stalledAt = now
+        stalls += 1
+    }
+
+    mutating func endStall(_ now: Date = Date()) {
+        if let stalledAt { stallMs += Int(now.timeIntervalSince(stalledAt) * 1000) }
+        stalledAt = nil
+    }
+
+    mutating func sought(_ now: Date = Date()) { soughtAt = now }
+}
+
+/// The optional part of a progress report. Older servers ignore it.
+struct PlaybackHealth: Equatable {
+    var sessionId: String?
+    var firstFrameMs: Int?
+    var stalls: Int?
+    var stallMs: Int?
+    /// Why playback failed, only when it did.
+    var error: String?
+
+    init(sessionId: String? = nil, stats: PlaybackStats? = nil, error: String? = nil) {
+        self.sessionId = sessionId
+        firstFrameMs = stats?.firstFrameMs
+        if let stats, stats.stalls > 0 {
+            stalls = stats.stalls
+            stallMs = stats.stallMs
+        }
+        self.error = error.map { String($0.prefix(200)) }
+    }
+}

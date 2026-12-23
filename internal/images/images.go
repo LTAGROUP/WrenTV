@@ -38,6 +38,9 @@ func envOr(k, def string) string {
 	return def
 }
 
+// Far more than any artwork: a bad answer can't fill the disk.
+const maxImage = 64 << 20
+
 var (
 	sizes     = []string{"w92", "w154", "w185", "w300", "w342", "w500", "w780", "w1280", "original"}
 	validPath = regexp.MustCompile(`^/[A-Za-z0-9_-]+\.(jpg|png|svg|webp)$`)
@@ -132,7 +135,7 @@ func (c *Cache) fetch(url, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	if _, err := io.Copy(f, io.LimitReader(resp.Body, maxImage)); err != nil {
 		f.Close()
 		os.Remove(tmp)
 		return err

@@ -39,12 +39,22 @@ struct WrenTVAPI: Sendable {
         return url("/api/images/\(size)/\(file)")
     }
 
+    /// A random id for this install (not tied to the hardware), so the server
+    /// can remember what this player couldn't play.
+    static let deviceId: String = {
+        if let id = UserDefaults.standard.string(forKey: "deviceId") { return id }
+        let id = UUID().uuidString
+        UserDefaults.standard.set(id, forKey: "deviceId")
+        return id
+    }()
+
     @discardableResult
     func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: (any Encodable)? = nil, timeout: TimeInterval? = nil) async throws -> (Data, Int) {
         var req = URLRequest(url: url(path, query: query))
         req.httpMethod = method
         if let timeout { req.timeoutInterval = timeout }
         req.setValue("Wren TV for Mac", forHTTPHeaderField: "X-WrenTV-Client")
+        req.setValue(Self.deviceId, forHTTPHeaderField: "X-WrenTV-Device")
         if let auth { req.setValue("Bearer \(try await auth.token())", forHTTPHeaderField: "Authorization") }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -64,6 +74,7 @@ struct WrenTVAPI: Sendable {
     func subtitleText(_ path: String) async throws -> (String, Bool) {
         var req = URLRequest(url: url(path, query: []))
         req.setValue("Wren TV for Mac", forHTTPHeaderField: "X-WrenTV-Client")
+        req.setValue(Self.deviceId, forHTTPHeaderField: "X-WrenTV-Device")
         if let auth { req.setValue("Bearer \(try await auth.token())", forHTTPHeaderField: "Authorization") }
         let (data, resp) = try await Self.session.data(for: req)
         let http = resp as? HTTPURLResponse
@@ -252,13 +263,64 @@ struct WrenTVAPI: Sendable {
     /// Saves how far playback got. Returns the server owner's message when
     /// they've stopped this stream from the dashboard.
     @discardableResult
-    func reportProgress(_ id: String, position: Double, duration: Double, paused: Bool? = nil) async -> String? {
-        struct P: Encodable { var position: Double; var duration: Double; var state: String? }
+    func reportProgress(_ id: String, position: Double, duration: Double, paused: Bool? = nil,
+                        health: PlaybackHealth = PlaybackHealth()) async -> String? {
+        if case .stopped(let why) = await report(id, position: position, duration: duration, paused: paused, health: health) { return why }
+        return nil
+    }
+
+    /// `reportProgress`, also telling whether the server answered at all.
+    func report(_ id: String, position: Double, duration: Double, paused: Bool? = nil,
+                health: PlaybackHealth = PlaybackHealth()) async -> ReportOutcome {
+        struct P: Encodable {
+            var position: Double; var duration: Double; var state: String?
+            var sessionId: String?; var firstFrameMs: Int?; var stalls: Int?; var stallMs: Int?; var error: String?
+        }
         do {
-            try await send("POST", "/api/items/\(id)/progress", body: P(position: position, duration: duration, state: paused.map { $0 ? "paused" : "playing" }))
+            try await send("POST", "/api/items/\(id)/progress", body: P(position: position, duration: duration, state: paused.map { $0 ? "paused" : "playing" },
+                                                                      sessionId: health.sessionId, firstFrameMs: health.firstFrameMs, stalls: health.stalls, stallMs: health.stallMs, error: health.error))
         } catch let e as WrenTVError where e.status == 410 {
-            return e.message
+            return .stopped(e.message)
+        } catch let e as WrenTVError {
+            return RecoveryLimit.awayStatus(e.status) ? .away : .sent
+        } catch is URLError {
+            return .away
         } catch {}
+        return .sent
+    }
+
+    /// Asks for a session's stream without reading it. The server brings back a
+    /// session saved before a restart here, which can take a while.
+    func streamState(_ path: String) async -> StreamState {
+        var req = URLRequest(url: absolute(path))
+        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 70
+        guard let (bytes, resp) = try? await URLSession.shared.bytes(for: req) else { return .away }
+        bytes.task.cancel()
+        switch (resp as? HTTPURLResponse)?.statusCode ?? 0 {
+        case 404, 410: return .gone
+        case 503: return .away
+        default: return .there
+        }
+    }
+
+    /// Waits up to 5 minutes for a server that stopped answering, then says
+    /// whether the session is still there. nil when it never came back, or the
+    /// task was cancelled.
+    func waitForStream(_ path: String) async -> StreamState? {
+        let until = Date().addingTimeInterval(300)
+        while Date() < until {
+            try? await Task.sleep(for: .seconds(2))
+            if Task.isCancelled { return nil }
+            var req = URLRequest(url: url("/api/server"))
+            req.timeoutInterval = 8
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            guard let (_, resp) = try? await URLSession.shared.data(for: req),
+                  (resp as? HTTPURLResponse)?.statusCode == 200 else { continue }
+            let state = await streamState(path)
+            if state != .away { return Task.isCancelled ? nil : state }
+        }
         return nil
     }
 

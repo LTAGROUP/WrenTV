@@ -10,13 +10,18 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/LTAGROUP/wrentv/internal/media"
+	"github.com/LTAGROUP/wrentv/internal/ops"
+	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
 type Config struct {
@@ -26,7 +31,52 @@ type Config struct {
 	// SubtitleDir caches text subtitles converted to WebVTT, across sessions.
 	SubtitleDir string
 	HW          HW
+
+	// Limits gives the owner's transcode settings, read live. Nil or zero
+	// fields mean the defaults.
+	Limits func() Limits
+	// Detect probes for the hardware encoder again, for ReDetect. Nil probes
+	// with automatic selection.
+	Detect func() HW
+	// Ops records encoder trouble and recoveries. May be nil.
+	Ops *ops.Log
+	// OnEnd is told when a session is over, and why: EndStopped, EndIdle,
+	// EndReplaced or EndShutdown.
+	OnEnd func(s *Session, why string)
+	// OnSourceFailed is called when video can't be made because the source
+	// can't be read, at most once at a time per session. True means the source
+	// was swapped or repaired, so try again. It must not be slow to say no.
+	OnSourceFailed func(s *Session, err error) bool
 }
+
+// Limits are the owner's settings for transcoding.
+type Limits struct {
+	MaxTranscodes int // 1080p encodes at once; 0 works it out from the hardware
+	AheadSec      int // how far ahead of the viewer an encode runs
+	KeepBehindSec int // how much watched video stays on disk
+}
+
+const (
+	defaultAhead      = 120
+	defaultKeepBehind = 180
+)
+
+// Why a session ended.
+const (
+	EndStopped  = "stopped"
+	EndIdle     = "idle"
+	EndReplaced = "replaced"
+	EndShutdown = "shutdown"
+)
+
+// How long a session may go without a request before it is closed.
+var (
+	// TranscodeIdleLimit is for transcodes, which cost the most to keep.
+	TranscodeIdleLimit = 30 * time.Minute
+	// SessionIdleLimit is for the rest: paused players stop fetching, so they
+	// are kept long enough to resume.
+	SessionIdleLimit = 4 * time.Hour
+)
 
 // Manager owns live playback sessions.
 type Manager struct {
@@ -34,18 +84,64 @@ type Manager struct {
 
 	mu       sync.Mutex
 	sessions map[string]*Session
+	ending   map[string]chan struct{} // being closed; each closes when it's done
+	closed   bool
 	subs     map[string]*subExtraction
+	hw       HW
+
+	slots  *slots
+	gpu    gpuHealth
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func NewManager(cfg Config) *Manager {
-	_ = os.RemoveAll(cfg.ScratchDir) // stale segments from a previous run
+	wipeStale(cfg.ScratchDir)
 	_ = os.MkdirAll(cfg.ScratchDir, 0o755)
-	m := &Manager{cfg: cfg, sessions: map[string]*Session{}, subs: map[string]*subExtraction{}}
-	go m.reap()
+	m := &Manager{cfg: cfg, hw: cfg.HW, sessions: map[string]*Session{}, ending: map[string]chan struct{}{}, subs: map[string]*subExtraction{}}
+	m.ctx, m.cancel = context.WithCancel(context.Background())
+	m.slots = newSlots(m.capacity, m.reclaim)
+	safe.Loop(m.ctx, "session cleanup", m.reap)
 	return m
 }
 
-func (m *Manager) HW() HW { return m.cfg.HW }
+// wipeStale removes the segments of sessions from a previous run. Only
+// folders named like a session go: the scratch folder is the owner's choice
+// and may hold other things.
+func wipeStale(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.IsDir() && sessionName.MatchString(e.Name()) {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+var (
+	sessionName = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	validID     = regexp.MustCompile(`^[0-9A-Za-z_-]{8,64}$`)
+)
+
+// HW is the transcoding pipeline in use.
+func (m *Manager) HW() HW {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hw
+}
+
+func (m *Manager) limits() Limits {
+	var l Limits
+	if m.cfg.Limits != nil {
+		l = m.cfg.Limits()
+	}
+	if l.AheadSec <= 0 {
+		l.AheadSec = defaultAhead
+	}
+	if l.KeepBehindSec <= 0 {
+		l.KeepBehindSec = defaultKeepBehind
+	}
+	return l
+}
 
 // Session is one playback of one file by one client.
 type Session struct {
@@ -61,16 +157,34 @@ type Session struct {
 	KbpsTarget int `json:"-"`
 	MaxWidth   int `json:"-"`
 
-	m          *Manager
-	dir        string
-	keyframes  []float64
-	plan       []segment
-	segLen     float64 // transcode segment length (a whole number of frames)
-	gop        int
-	lastAccess time.Time
-	mu         sync.Mutex
-	ctx        context.Context
-	cancel     context.CancelFunc
+	m         *Manager
+	dir       string
+	keyframes []float64
+	plan      []segment
+	segLen    float64 // transcode segment length (a whole number of frames)
+	gop       int
+	ctx       context.Context
+	cancel    context.CancelFunc
+
+	// What the player was told about: playlists, the segment grid and the
+	// picture size come from it, and stay so when the source is swapped.
+	orig       *media.Info
+	outW, outH int
+	audioRate  int
+
+	// Guards Src, Info, FileID and the fields below, which Swap changes.
+	srcMu    sync.RWMutex
+	encAudio int // the audio track to encode, in the current source
+	swapped  bool
+	swaps    int
+	failing  singleflight.Group // OnSourceFailed calls
+
+	lastAccess  atomic.Int64 // unix nanoseconds
+	pausedSince atomic.Int64 // unix nanoseconds; 0 while playing
+	lastAudio   atomic.Int64 // last audio segment asked for (remux)
+	pinMu       sync.Mutex
+	pins        map[string]int // segments being made or sent
+	tending     sync.WaitGroup
 
 	remux *remuxer
 	tx    *transcoder
@@ -113,10 +227,21 @@ type NewSessionOpts struct {
 	Keyframes              []float64
 	KbpsTarget             int
 	MaxWidth               int
+	// ID restores a session under the id its player still holds, after a
+	// restart. Empty picks a new one.
+	ID string
 }
 
 func (m *Manager) Create(o NewSessionOpts) (*Session, error) {
-	id := randID()
+	id := o.ID
+	if id == "" {
+		id = randID()
+	} else if !validID.MatchString(id) {
+		return nil, errors.New("that isn't a session id")
+	}
+	if err := m.free(id); err != nil {
+		return nil, err
+	}
 	dir := filepath.Join(m.cfg.ScratchDir, id)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -126,15 +251,19 @@ func (m *Manager) Create(o NewSessionOpts) (*Session, error) {
 	// anything else wants the CPU, against about 4x at 1080p. The display is
 	// SDR anyway, and 20 Mbps of H.264 looks better at 1080p than at 4K.
 	if v := o.Info.PrimaryVideo(); o.Decision.Method == media.MethodTranscode && v != nil && v.HDR != "" &&
-		m.cfg.HW.Dovi && v.Width > maxToneMapWidth && (o.MaxWidth <= 0 || o.MaxWidth > maxToneMapWidth) {
+		m.HW().Dovi && v.Width > maxToneMapWidth && (o.MaxWidth <= 0 || o.MaxWidth > maxToneMapWidth) {
 		o.MaxWidth = maxToneMapWidth
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
 		ID: id, UserID: o.UserID, ItemID: o.ItemID, FileID: o.FileID, Decision: o.Decision, Info: o.Info, Src: o.Src,
 		Started: time.Now(), KbpsTarget: o.KbpsTarget, MaxWidth: o.MaxWidth,
-		m: m, dir: dir, keyframes: o.Keyframes, lastAccess: time.Now(), ctx: ctx, cancel: cancel,
+		m: m, dir: dir, keyframes: o.Keyframes, ctx: ctx, cancel: cancel,
+		orig: o.Info, encAudio: o.Decision.AudioIndex, pins: map[string]int{},
 	}
+	s.touch()
+	s.lastSeg.Store(-1)
+	s.lastAudio.Store(-1)
 	switch o.Decision.Method {
 	case media.MethodRemux:
 		if len(o.Keyframes) < 2 {
@@ -146,12 +275,28 @@ func (m *Manager) Create(o NewSessionOpts) (*Session, error) {
 	case media.MethodTranscode:
 		s.segLen, s.gop = gopFor(o.Info.PrimaryVideo(), 6)
 		s.plan = planFixed(o.Info.Duration, s.segLen)
+		if v := o.Info.PrimaryVideo(); v != nil {
+			s.outW, s.outH = outputSize(v.Width, v.Height, o.MaxWidth)
+		}
+		s.audioRate = encodeRate(s.audioStream())
 		s.tx = newTranscoder(s)
 	}
 	m.mu.Lock()
+	if err := m.freeLocked(id); err != nil {
+		m.mu.Unlock()
+		cancel()
+		if errors.Is(err, ErrClosing) {
+			_ = os.RemoveAll(dir)
+		}
+		return nil, err
+	}
 	m.sessions[id] = s
 	m.mu.Unlock()
-	slog.Info("playback session", "id", id, "engine", o.Decision.Engine, "method", o.Decision.Method, "reasons", o.Decision.Reasons)
+	if s.tx != nil || s.remux != nil {
+		s.tending.Add(1)
+		safe.Go("session upkeep", s.tend)
+	}
+	slog.Info("playback session", "id", ShortID(id), "engine", o.Decision.Engine, "method", o.Decision.Method, "reasons", o.Decision.Reasons)
 	return s, nil
 }
 
@@ -165,6 +310,49 @@ func (m *Manager) Get(id string) *Session {
 	return s
 }
 
+// ErrClosing is returned once the server has begun to stop.
+var ErrClosing = errors.New("the server is stopping")
+
+func (m *Manager) has(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessions[id] != nil || m.ending[id] != nil
+}
+
+func (m *Manager) free(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.freeLocked(id)
+}
+
+func (m *Manager) freeLocked(id string) error {
+	switch {
+	case m.closed:
+		return ErrClosing
+	case m.sessions[id] != nil:
+		return errors.New("that session is already running")
+	case m.ending[id] != nil:
+		return errors.New("that session is being closed")
+	}
+	return nil
+}
+
+// Settle waits for a session that is being closed to be gone.
+func (m *Manager) Settle(ctx context.Context, id string) error {
+	m.mu.Lock()
+	gone := m.ending[id]
+	m.mu.Unlock()
+	if gone == nil {
+		return nil
+	}
+	select {
+	case <-gone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (m *Manager) List() []*Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -175,62 +363,139 @@ func (m *Manager) List() []*Session {
 	return out
 }
 
-func (m *Manager) Stop(id string) {
+// Playing counts the sessions somebody is watching: asked for something in
+// the last two minutes, or paused for less than ten.
+func (m *Manager) Playing() int {
+	n := 0
+	for _, s := range m.List() {
+		paused := s.pausedSince.Load()
+		if s.Idle() < 2*time.Minute || (paused != 0 && time.Since(time.Unix(0, paused)) < 10*time.Minute) {
+			n++
+		}
+	}
+	return n
+}
+
+// Stop ends a session.
+func (m *Manager) Stop(id string) { m.end(id, EndStopped) }
+
+func (m *Manager) end(id, why string) {
 	m.mu.Lock()
 	s := m.sessions[id]
 	delete(m.sessions, id)
+	if s == nil {
+		m.mu.Unlock()
+		return
+	}
+	// Its id stays taken until its files are gone, or one restored under it
+	// would lose them.
+	gone := make(chan struct{})
+	m.ending[id] = gone
 	m.mu.Unlock()
-	if s != nil {
-		s.close()
+	defer func() {
+		m.mu.Lock()
+		delete(m.ending, id)
+		m.mu.Unlock()
+		close(gone)
+	}()
+	s.close()
+	if m.cfg.OnEnd != nil {
+		_ = safe.Call("session end", func() error { m.cfg.OnEnd(s, why); return nil })
 	}
 }
 
 // Close ends every session: their ffmpeg runs stop and their scratch files
 // go. Called as the server shuts down.
 func (m *Manager) Close() {
+	m.mu.Lock()
+	m.closed = true // or a request still running could start an encode nobody ends
+	m.mu.Unlock()
+	m.cancel()
 	for _, s := range m.List() {
-		m.Stop(s.ID)
+		m.end(s.ID, EndShutdown)
 	}
 }
 
 // StopForFile ends every session reading a file (e.g. its stream was replaced).
 func (m *Manager) StopForFile(fileID string) {
 	for _, s := range m.List() {
-		if s.FileID == fileID {
-			m.Stop(s.ID)
+		if _, _, id := s.Current(); id == fileID {
+			m.end(s.ID, EndReplaced)
 		}
 	}
 }
 
-func (m *Manager) reap() {
+func (m *Manager) reap(ctx context.Context) {
 	t := time.NewTicker(time.Minute)
-	for range t.C {
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
 		for _, s := range m.List() {
-			s.mu.Lock()
-			idle := time.Since(s.lastAccess)
-			s.mu.Unlock()
-			// Paused players stop fetching; keep sessions long enough to resume.
-			if idle > 4*time.Hour || (s.tx != nil && idle > 30*time.Minute) {
-				m.Stop(s.ID)
+			idle := s.Idle()
+			if idle > SessionIdleLimit || (s.tx != nil && idle > TranscodeIdleLimit) {
+				m.end(s.ID, EndIdle)
 			}
 		}
 	}
 }
 
-// Idle is how long since the client last fetched anything.
 // Done closes when the session ends.
 func (s *Session) Done() <-chan struct{} { return s.ctx.Done() }
 
-func (s *Session) Idle() time.Duration {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return time.Since(s.lastAccess)
+// Idle is how long since the client last fetched anything.
+func (s *Session) Idle() time.Duration { return time.Since(time.Unix(0, s.lastAccess.Load())) }
+
+func (s *Session) touch() { s.lastAccess.Store(time.Now().UnixNano()) }
+
+// SetPaused notes what the player reports, so a paused viewer still counts as
+// watching for a while.
+func (s *Session) SetPaused(paused bool) {
+	if !paused {
+		s.pausedSince.Store(0)
+	} else {
+		s.pausedSince.CompareAndSwap(0, time.Now().UnixNano())
+	}
 }
 
-func (s *Session) touch() {
-	s.mu.Lock()
-	s.lastAccess = time.Now()
-	s.mu.Unlock()
+// Original is what the player was told about: the file the session started on.
+func (s *Session) Original() *media.Info { return s.orig }
+
+// Current is the source being read now. Src, Info and FileID change when a
+// session is swapped to another file, so read them through this.
+func (s *Session) Current() (Source, *media.Info, string) {
+	s.srcMu.RLock()
+	defer s.srcMu.RUnlock()
+	return s.Src, s.Info, s.FileID
+}
+
+func (s *Session) source() Source {
+	src, _, _ := s.Current()
+	return src
+}
+
+// Stats are a session's running totals.
+type Stats struct {
+	Bytes           int64  `json:"bytes"`
+	LastRequest     int64  `json:"lastRequest"` // unix seconds
+	EncoderRestarts int    `json:"encoderRestarts"`
+	SourceSwaps     int    `json:"sourceSwaps"`
+	Route           string `json:"route,omitempty"` // transcodes: how frames are decoded and encoded
+}
+
+// Stats reports the session's totals so far.
+func (s *Session) Stats() Stats {
+	st := Stats{Bytes: s.bytes.Load(), LastRequest: s.lastAccess.Load() / int64(time.Second)}
+	s.srcMu.RLock()
+	st.SourceSwaps = s.swaps
+	s.srcMu.RUnlock()
+	if s.tx != nil {
+		st.EncoderRestarts, st.Route = s.tx.stats()
+	}
+	return st
 }
 
 func (s *Session) close() {
@@ -238,8 +503,9 @@ func (s *Session) close() {
 	if s.tx != nil {
 		s.tx.stop()
 	}
-	if s.Src != nil {
-		s.Src.Close()
+	s.tending.Wait()
+	if src := s.source(); src != nil {
+		src.Close()
 	}
 	_ = os.RemoveAll(s.dir)
 }
@@ -271,7 +537,7 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request, file string)
 	}
 	switch {
 	case file == "file" || strings.HasPrefix(file, "file."):
-		s.Src.ServeHTTP(w, r)
+		s.source().ServeHTTP(w, r)
 	case file == "main.m3u8":
 		s.serveMaster(w)
 	case file == "media.m3u8":
@@ -284,7 +550,9 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request, file string)
 			http.NotFound(w, r)
 			return
 		}
-		if track != "a" {
+		if track == "a" {
+			s.lastAudio.Store(int64(n))
+		} else {
 			s.lastSeg.Store(int64(n))
 		}
 		s.serveSegment(w, r, track, n)
@@ -331,9 +599,9 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, track string
 	if err != nil {
 		// A stopped session kills its ffmpeg runs; that isn't a failure.
 		if s.ctx.Err() == nil {
-			slog.Warn("init segment failed", "session", s.ID, "err", err)
+			slog.Warn("init segment failed", "session", ShortID(s.ID), "err", err)
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		httpError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "video/mp4")
@@ -341,6 +609,8 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, track string
 }
 
 func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, track string, n int) {
+	// Held from before it is made until it is sent, so pruning leaves it be.
+	defer s.pin(s.segmentPath(track, n))()
 	var path string
 	var err error
 	switch {
@@ -355,9 +625,9 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, track str
 	if err != nil {
 		if r.Context().Err() == nil {
 			if s.ctx.Err() == nil { // a stopped session kills its ffmpeg runs
-				slog.Warn("segment failed", "session", s.ID, "track", track, "n", n, "err", err)
+				slog.Warn("segment failed", "session", ShortID(s.ID), "track", track, "n", n, "err", err)
 			}
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			httpError(w, err)
 		}
 		return
 	}
@@ -366,6 +636,17 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, track str
 }
 
 var errStopped = errors.New("playback stopped")
+
+// httpError answers a failed request without repeating ffmpeg's output, which
+// can hold a source's address and key.
+func httpError(w http.ResponseWriter, err error) {
+	code := http.StatusInternalServerError
+	if errors.Is(err, ErrTranscodeBusy) {
+		code = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "5")
+	}
+	http.Error(w, scrub(err.Error()), code)
+}
 
 // countingWriter tallies what a session sends and refuses to write once the
 // session has been stopped, which ends the response.
@@ -380,6 +661,7 @@ func (c *countingWriter) Write(b []byte) (int, error) {
 	}
 	n, err := c.ResponseWriter.Write(b)
 	c.s.addBytes(int64(n))
+	c.s.touch() // one long request (direct play) is still somebody watching
 	return n, err
 }
 
@@ -417,6 +699,8 @@ type Delivery struct {
 	HWDecode    bool   `json:"hwDecode,omitempty"`
 	Tonemap     bool   `json:"tonemap,omitempty"`
 	IdleSeconds int    `json:"idleSeconds"`
+	// Throttled is set while the encoder waits for the player to catch up.
+	Throttled bool `json:"throttled,omitempty"`
 }
 
 // Delivery reports the session's send rate and, for a transcode, its encode.
@@ -435,28 +719,15 @@ func (s *Session) Delivery() Delivery {
 	if s.tx == nil {
 		return d
 	}
-	hw := s.m.cfg.HW
-	d.OutKbps, d.OutCodec, d.HWKind, d.HWDecode = s.KbpsTarget, "h264", hw.Kind, hw.Decode
-	if v := s.Info.PrimaryVideo(); v != nil {
-		d.OutWidth, d.OutHeight = v.Width, v.Height
-		if s.MaxWidth > 0 && v.Width > s.MaxWidth {
-			d.OutWidth, d.OutHeight = s.MaxWidth, v.Height*s.MaxWidth/v.Width
-		}
+	enc := s.tx.snapshot()
+	d.OutKbps, d.OutCodec, d.HWKind, d.HWDecode = s.KbpsTarget, "h264", enc.kind, enc.hwDecode
+	_, info, _ := s.Current()
+	if v := info.PrimaryVideo(); v != nil {
+		d.OutWidth, d.OutHeight = s.outW, s.outH
 		d.Tonemap = v.HDR != ""
 	}
-	s.tx.mu.Lock()
-	running := s.tx.cmd != nil
-	hi := s.tx.produced()
-	var finished bool
-	if s.tx.done != nil {
-		select {
-		case <-s.tx.done:
-			finished = true
-		default:
-		}
-	}
-	s.tx.mu.Unlock()
-	d.Encoding = running && !finished
+	hi := enc.hi
+	d.Encoding, d.Throttled = enc.running, enc.paused
 	if hi < 0 || hi >= len(s.plan) {
 		return d
 	}
@@ -545,3 +816,7 @@ func planFixed(duration, target float64) []segment {
 	}
 	return plan
 }
+
+// ShortID is enough of a session's id to follow it in the log. The whole id
+// plays the stream, so it isn't written down.
+func ShortID(id string) string { return id[:min(len(id), 8)] }
