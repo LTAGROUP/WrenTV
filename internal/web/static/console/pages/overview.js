@@ -26,15 +26,24 @@ export function NowCard({ s, onOpen, onStop }) {
 // The activity answer's sessions, in one shape whichever server fields exist.
 export const sessionsOf = (d) => (d?.sessions || []).map((s) => ({ ...s, id: s.sessionId, user: s.userName, live: s.kind === 'live', reasons: s.reasons || [], kbps: s.stream?.kbps || 0 }));
 
-const series = (s, k) => (s || []).map((p) => ({ t: p.at ?? p.t, values: [p[k]] }));
+// Readings averaged into slots of 30 seconds: a small graph can't show 720 of
+// them. Slots are fixed to the clock, so the past doesn't wobble as it moves on.
+// Just after a start, every reading shows.
+const series = (s, k) => {
+  const slots = new Map(), step = s?.length > 1 && s.at(-1).t - s[0].t > 600 ? 30 : 1;
+  for (const p of s || []) { const t = Math.floor(p.t / step) * step, x = slots.get(t) || [0, 0]; if (p[k] != null) { x[0] += p[k]; x[1]++; } slots.set(t, x); }
+  return [...slots].map(([t, [sum, n]]) => ({ t, values: [n ? sum / n : null] }));
+};
+const percent = (v) => Math.round(v) + '%', speed = (v) => kbps((v * 8) / 1000);
+// Outside Machine: made anew inside it, every refresh would redraw the graph from nothing.
+const Gauge = ({ samples, label, k, max, format }) => html`<div class="gauge"><span>${label}</span><b>${format(samples.at(-1)[k] || 0)}</b><${Lines} bare height=${44} max=${max} points=${series(samples, k)} format=${format} label=${label + ' over the last hour'} series=${[{ name: label }]} /></div>`;
 export function Machine() {
   const sys = useApi('/api/admin/system?range=1h', { every: 5000 });
   return html`<${Panel} title="Server" icon="chart" sub="Last hour" class="machine"><${Load} from=${sys} rows=${2} h=${90}>${(d) => { const p = d.samples || [], total = d.info?.memTotal || 0; const last = p.at(-1) || {};
     if (!p.length) return html`<p class="muted">The first readings arrive in a few seconds.</p>`;
     const has = (k) => p.some((x) => x[k] != null);
-    const Gauge = ({ label, value, k, max, format }) => html`<div class="gauge"><span>${label}</span><b>${value}</b><${Lines} bare height=${44} max=${max} points=${series(p, k)} format=${format} label=${label + ' over the last hour'} series=${[{ name: label }]} /></div>`;
-    return html`<div class="gauges"><${Gauge} label="Processor" k="cpu" max=${100} value=${Math.round(last.cpu || 0) + '%'} format=${(v) => Math.round(v) + '%'} /><${Gauge} label="Memory" k="mem" max=${total || undefined} value=${bytes(last.mem)} format=${bytes} />
-      ${has('gpu') && html`<${Gauge} label="Graphics" k="gpu" max=${100} value=${Math.round(last.gpu || 0) + '%'} format=${(v) => Math.round(v) + '%'} />`}${has('netUp') && html`<${Gauge} label="Upload" k="netUp" value=${kbps((last.netUp || 0) * 8 / 1000)} format=${(v) => kbps(v * 8 / 1000)} />`}</div>
+    return html`<div class="gauges"><${Gauge} samples=${p} label="Processor" k="cpu" max=${100} format=${percent} /><${Gauge} samples=${p} label="Memory" k="mem" max=${total || undefined} format=${bytes} />
+      ${has('gpu') && html`<${Gauge} samples=${p} label="Graphics" k="gpu" max=${100} format=${percent} />`}${has('netUp') && html`<${Gauge} samples=${p} label="Upload" k="netUp" format=${speed} />`}</div>
       ${last.procMem ? html`<p class="muted small-gap">Wren TV itself is using ${bytes(last.procMem)}${total ? ` of ${bytes(total)}` : ''}.</p>` : ''}`; }}</${Load}></${Panel}>`;
 }
 

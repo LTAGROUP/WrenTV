@@ -543,9 +543,11 @@ func DefaultAddons() []AddonConfig {
 
 // SimklConfig lets users link Simkl accounts for scrobbling and importing
 // watch history. ClientID is an AUTH V2 app registered at
-// simkl.com/settings/developer.
+// simkl.com/settings/developer. Only apps of the type "Server apps &
+// services" have a secret, and those can't link accounts without it.
 type SimklConfig struct {
-	ClientID string `yaml:"client_id"`
+	ClientID     string `yaml:"client_id"`
+	ClientSecret string `yaml:"client_secret,omitempty"`
 }
 
 // TraktConfig lets users link Trakt accounts for scrobbling and importing

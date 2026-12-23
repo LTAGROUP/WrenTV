@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var continueAfter = 30
     @State private var loaded = false
     @State private var status: String?
+    @State private var links = TrackerLinks()
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
 
     /// ISO 639-1 codes the server understands, shown in the user's language.
@@ -87,7 +88,7 @@ struct SettingsView: View {
                     Text("How far in a movie or episode counts as watched, and how long you watch before it's on Continue Watching.")
                 }
                 .disabled(!loaded)
-                ForEach(Tracker.allCases) { TrackerSection(tracker: $0) }
+                ForEach(Tracker.allCases) { TrackerSection(tracker: $0, links: links) }
                 if state.isAdmin {
                     Section {
                         ForEach(state.libraries) { lib in
@@ -105,6 +106,7 @@ struct SettingsView: View {
         }
         .padding(.horizontal, TV.gutter)
         .padding(.vertical, 40)
+        .task(id: "\(state.user?.id ?? "") \(links.tick)") { await links.watch(state.api) }
         .task(id: state.user?.id) {
             guard let api = state.api else { return }
             if let p = try? await api.prefs() {
@@ -156,55 +158,67 @@ struct SettingsView: View {
     }
 }
 
+/// The caller's Simkl and Trakt links. The settings page loads them, not the
+/// sections: a section with nothing to show yet never runs its own task.
+@MainActor @Observable
+final class TrackerLinks {
+    private(set) var status: [Tracker: TrackerStatus] = [:]
+    /// Changing it loads again.
+    private(set) var tick = 0
+
+    func reload() { tick += 1 }
+
+    /// Loads both, then keeps checking while one waits on approval or an import.
+    func watch(_ api: WrenTVAPI?) async {
+        guard let api else { return }
+        while !Task.isCancelled {
+            for t in Tracker.allCases {
+                if let s = try? await api.tracker(t) { status[t] = s }
+            }
+            guard status.values.contains(where: \.busy) else { return }
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+}
+
 /// Linking Simkl or Trakt: what's watched here is sent there, and its history
 /// imported. The code is entered on a phone. Hidden when the server has no
 /// app for the tracker.
 struct TrackerSection: View {
     let tracker: Tracker
+    let links: TrackerLinks
     @Environment(AppState.self) private var state
-    @State private var st: TrackerStatus?
     @State private var error: String?
-    @State private var tick = 0
 
     var body: some View {
-        Group {
-            if let s = st, s.available || s.linked {
-                Section {
-                    if s.linked, let a = s.account {
-                        LabeledContent("Linked to", value: a.username ?? tracker.name)
-                        Button { act { try await $0.trackerScrobble(tracker, !a.scrobble) } } label: {
-                            LabeledContent("Send what I watch to \(tracker.name)", value: a.scrobble ? "On" : "Off")
-                        }
-                        Button("Import history again") { act { try await $0.trackerImport(tracker) } }
-                            .disabled(s.importing == true || a.importStatus == "running")
-                        Button("Disconnect", role: .destructive) { act { try await $0.trackerUnlink(tracker) } }
-                    } else if let p = s.pending, (p.error ?? "").isEmpty {
-                        HStack(spacing: 40) {
-                            QRCode(text: p.urlComplete ?? p.url).frame(width: 200, height: 200)
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("On your phone, open \(p.url.replacingOccurrences(of: "https://", with: "")) and enter")
-                                    .foregroundStyle(.secondary)
-                                Text(p.userCode).font(.largeTitle.monospaced().bold())
-                            }
-                        }
-                        .padding(.vertical, 12)
-                        Button("Cancel") { act { try await $0.trackerCancelLink(tracker) } }
-                    } else {
-                        Button("Connect \(tracker.name)") { act { try await $0.trackerLink(tracker) } }
+        if let s = links.status[tracker], s.available || s.linked {
+            Section {
+                if s.linked, let a = s.account {
+                    LabeledContent("Linked to", value: a.username ?? tracker.name)
+                    Button { act { try await $0.trackerScrobble(tracker, !a.scrobble) } } label: {
+                        LabeledContent("Send what I watch to \(tracker.name)", value: a.scrobble ? "On" : "Off")
                     }
-                } header: {
-                    Text(tracker.name)
-                } footer: {
-                    Text(error ?? footer(s))
+                    Button("Import history again") { act { try await $0.trackerImport(tracker) } }
+                        .disabled(s.importing == true || a.importStatus == "running")
+                    Button("Disconnect", role: .destructive) { act { try await $0.trackerUnlink(tracker) } }
+                } else if let p = s.pending, (p.error ?? "").isEmpty {
+                    HStack(spacing: 40) {
+                        QRCode(text: p.urlComplete ?? p.url).frame(width: 200, height: 200)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("On your phone, open \(p.url.replacingOccurrences(of: "https://", with: "")) and enter")
+                                .foregroundStyle(.secondary)
+                            Text(p.userCode).font(.largeTitle.monospaced().bold())
+                        }
+                    }
+                    .padding(.vertical, 12)
+                    Button("Cancel") { act { try await $0.trackerCancelLink(tracker) } }
+                } else {
+                    Button("Connect \(tracker.name)") { act { try await $0.trackerLink(tracker) } }
                 }
-            }
-        }
-        .task(id: tick) {
-            st = try? await state.api?.tracker(tracker)
-            // Waiting on approval or an import: check again shortly.
-            if st?.busy == true {
-                try? await Task.sleep(for: .seconds(3))
-                if !Task.isCancelled { tick += 1 }
+            } header: {
+                Text(tracker.name)
+            } footer: {
+                Text(error ?? footer(s))
             }
         }
     }
@@ -234,7 +248,7 @@ struct TrackerSection: View {
             } catch {
                 self.error = error.localizedDescription
             }
-            tick += 1
+            links.reload()
         }
     }
 }

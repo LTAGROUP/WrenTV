@@ -272,7 +272,9 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 	hooks := webhook.New(func() []config.WebhookConfig { return cfg.Snapshot().Webhooks })
 	streamer := streaming.New(streaming.Deps{Cfg: cfg, DB: d, TMDB: tm, Scanner: scanner, Hub: hub, Hooks: hooks, Server: serverInfo, HTTPPort: port, Ops: events})
 	streamer.Start(ctx)
-	tracker := tracking.New(d, simkl.New(func() string { return cfg.Snapshot().Simkl.ClientID }, version), hooks, serverInfo)
+	simklApp := simkl.New(func() string { return cfg.Snapshot().Simkl.ClientID }, version)
+	simklApp.ClientSecret = func() string { return cfg.Snapshot().Simkl.ClientSecret }
+	tracker := tracking.New(d, simklApp, hooks, serverInfo)
 	tracker.Trakt = trakt.New(func() string { return cfg.Snapshot().Trakt.ClientID }, func() string { return cfg.Snapshot().Trakt.ClientSecret }, version)
 	tracker.AddTitle = func(ctx context.Context, userID, kind string, tmdbID int) error {
 		if u, err := d.UserByID(ctx, userID); err != nil || !u.AllowStreaming || !streamer.Active() {

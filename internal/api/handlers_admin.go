@@ -70,6 +70,7 @@ type settingsView struct {
 	Webhooks        []config.WebhookConfig  `json:"webhooks"`
 	IntegrationKey  string                  `json:"integrationKey"`
 	SimklClientID   string                  `json:"simklClientId"`
+	SimklSecret     string                  `json:"simklClientSecret"`
 	TraktClientID   string                  `json:"traktClientId"`
 	TraktSecret     string                  `json:"traktClientSecret"`
 	RemoteAccess    *remoteAccessView       `json:"remoteAccess,omitempty"`
@@ -205,7 +206,7 @@ func (s *Server) settings() settingsView {
 		OMDbKeySet: c.Metadata.OMDbAPIKey != "", Fingerprint: c.Markers.Fingerprint, Community: c.Markers.Community, Streaming: sv,
 		Subtitles: subtitlesView{OpenSubtitlesKeySet: c.Subtitles.OpenSubtitles.APIKey != "", OpenSubtitlesUsername: c.Subtitles.OpenSubtitles.Username,
 			OpenSubtitlesPasswordSet: c.Subtitles.OpenSubtitles.Password != "", SubDLKeySet: c.Subtitles.SubDL.APIKey != ""}, UserDefaults: c.Users,
-		Webhooks: hooks, IntegrationKey: c.IntegrationKey, SimklClientID: c.Simkl.ClientID,
+		Webhooks: hooks, IntegrationKey: c.IntegrationKey, SimklClientID: c.Simkl.ClientID, SimklSecret: maskSecret(c.Simkl.ClientSecret),
 		TraktClientID: c.Trakt.ClientID, TraktSecret: maskSecret(c.Trakt.ClientSecret), RemoteAccess: s.remoteAccess(), LiveTV: s.liveTVView(),
 	}
 }
@@ -559,6 +560,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		UserDefaults *config.UserLimitsConfig `json:"userDefaults"`
 		Webhooks     *[]config.WebhookConfig  `json:"webhooks"`
 		SimklID      *string                  `json:"simklClientId"`
+		SimklSecret  *string                  `json:"simklClientSecret"`
 		TraktID      *string                  `json:"traktClientId"`
 		TraktSecret  *string                  `json:"traktClientSecret"`
 		RemoteAccess *struct {
@@ -673,7 +675,14 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 			c.Webhooks = hooks
 		}
 		if req.SimklID != nil {
-			c.Simkl.ClientID = strings.TrimSpace(*req.SimklID)
+			id := strings.TrimSpace(*req.SimklID)
+			if id != c.Simkl.ClientID {
+				c.Simkl.ClientSecret = "" // it belonged to the other app
+			}
+			c.Simkl.ClientID = id
+		}
+		if req.SimklSecret != nil && *req.SimklSecret != maskedPassword {
+			c.Simkl.ClientSecret = strings.TrimSpace(*req.SimklSecret)
 		}
 		if req.TraktID != nil {
 			c.Trakt.ClientID = strings.TrimSpace(*req.TraktID)

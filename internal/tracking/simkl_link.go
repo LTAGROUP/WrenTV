@@ -4,11 +4,15 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/simkl"
 )
+
+// errSimklApp is shown to whoever is linking; only the owner can fix it.
+var errSimklApp = errors.New("Simkl didn't accept this server's app. The server owner needs to check its client ID and secret under Integrations")
 
 // simklTracker is Simkl for the shared sign-in and import code.
 type simklTracker struct{ c *simkl.Client }
@@ -34,6 +38,8 @@ func (t simklTracker) poll(ctx context.Context, d device) (token, error) {
 		return token{}, errSlowDown
 	case errors.Is(err, simkl.ErrExpired):
 		return token{}, errExpired
+	case errors.Is(err, simkl.ErrClient):
+		return token{}, fmt.Errorf("%w (%w)", errSimklApp, err)
 	}
 	return token{tok.Access, tok.Refresh, tok.Expires}, err
 }

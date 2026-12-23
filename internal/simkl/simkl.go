@@ -27,14 +27,20 @@ var (
 	ErrExpired = errors.New("code expired")
 	// ErrUnauthorized means the access token was rejected.
 	ErrUnauthorized = errors.New("simkl rejected the token")
+	// ErrClient means Simkl rejected the app itself: a wrong client ID or
+	// secret, or a "Server apps & services" app used without its secret.
+	ErrClient = errors.New("simkl rejected the app")
 )
 
 type Client struct {
 	// ClientID is the app registered at simkl.com/settings/developer
 	// (AUTH V2). Empty disables Simkl.
-	ClientID   func() string
-	AppVersion string
-	HTTP       *http.Client
+	ClientID func() string
+	// ClientSecret is set only for apps of the type "Server apps &
+	// services"; Simkl gives the other types none.
+	ClientSecret func() string
+	AppVersion   string
+	HTTP         *http.Client
 	// Base overrides https://api.simkl.com (tests).
 	Base string
 }
@@ -99,6 +105,11 @@ func (c *Client) Refresh(ctx context.Context, refresh string) (Token, error) {
 }
 
 func (c *Client) token(ctx context.Context, v url.Values) (Token, error) {
+	if c.ClientSecret != nil {
+		if s := c.ClientSecret(); s != "" {
+			v.Set("client_secret", s)
+		}
+	}
 	var out struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
@@ -143,6 +154,8 @@ func (c *Client) form(ctx context.Context, path string, v url.Values, out any) e
 			return ErrSlowDown
 		case "expired_token":
 			return ErrExpired
+		case "invalid_client":
+			return fmt.Errorf("%w: %s", ErrClient, firstOf(e.Desc, e.Error))
 		}
 		return fmt.Errorf("simkl %s: %s", resp.Status, firstOf(e.Desc, e.Error, string(b)))
 	}

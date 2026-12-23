@@ -13,7 +13,7 @@ const SERVICES = [
 ];
 const TRACKERS = [
   { id: 'trakt', name: 'Trakt', secret: true, url: 'https://trakt.tv/oauth/applications/new', about: 'People can link their Trakt account to import what they’ve watched and keep it up to date. It also adds Trakt charts and watchlists to collections.', how: 'Create an app with the redirect URI urn:ietf:wg:oauth:2.0:oob, then paste its client ID and secret.' },
-  { id: 'simkl', name: 'Simkl', url: 'https://simkl.com/settings/developer/', about: 'People can link their Simkl account to import what they’ve watched and keep it up to date.', how: 'Register an app (AUTH V2, type “TV, devices & command line”) and paste its client ID.' },
+  { id: 'simkl', name: 'Simkl', secret: 'optional', url: 'https://simkl.com/settings/developer/', about: 'People can link their Simkl account to import what they’ve watched and keep it up to date.', how: 'Register an app (AUTH V2, type “TV, devices & command line”) and paste its client ID. That type has no secret; if yours is “Server apps & services”, paste its secret too.' },
 ];
 // Overseerr and its relatives are one kind to the server; the name tells them apart.
 const brand = (c) => (c.kind === 'seerr' ? /overseerr|jellyseerr/i.exec(c.name)?.[0].toLowerCase() || 'seerr' : c.kind);
@@ -103,25 +103,25 @@ function Activity({ queue = [], wanted = [], requests = [], kinds }) {
 
 function Tracker({ t, s, onDone }) {
   const saved = s[`${t.id}ClientId`] || '';
-  const hasSecret = !!s.traktClientSecret && !!t.secret;
+  const hasSecret = !!t.secret && !!s[`${t.id}ClientSecret`];
   const [id, setId] = useState(saved);
   const [secret, setSecret] = useState('');
   const save = async (e) => {
     e?.preventDefault();
     const body = { [`${t.id}ClientId`]: id.trim() };
-    if (t.secret && secret) body.traktClientSecret = secret.trim();
+    if (t.secret && secret) body[`${t.id}ClientSecret`] = secret.trim();
     if (await act(() => patch('/api/admin/settings', body), `${t.name} saved`)) await onDone();
   };
   const remove = async () => {
     if (!(await ask({ title: `Disconnect ${t.name}?`, text: `People can no longer link or sync ${t.name}.`, ok: 'Disconnect', danger: true }))) return;
     const body = { [`${t.id}ClientId`]: '' };
-    if (t.secret) body.traktClientSecret = '';
+    if (t.secret) body[`${t.id}ClientSecret`] = '';
     if (await act(() => patch('/api/admin/settings', body), `${t.name} disconnected`)) { setId(''); setSecret(''); await onDone(); }
   };
   return html`<form class="stack" style="gap:16px" onSubmit=${save}>
     <p class="muted">${t.about} ${t.how} <a class="textlink" href=${t.url} target="_blank" rel="noopener">Open ${t.name}</a></p>
     <div class="fields two"><${Field} label="Client ID"><${Input} value=${id} onInput=${setId} autocomplete="off" spellcheck="false" /></${Field}>
-      ${t.secret && html`<${Field} label="Client secret"><${Secret} saved=${hasSecret} value=${secret} onInput=${setSecret} />${hasSecret && html`<small>Saved</small>`}</${Field}>`}</div>
+      ${t.secret && html`<${Field} label=${t.secret === 'optional' ? 'Client secret (if it has one)' : 'Client secret'}><${Secret} saved=${hasSecret} value=${secret} onInput=${setSecret} />${hasSecret && html`<small>Saved</small>`}</${Field}>`}</div>
     <div class="actions"><${Btn} kind="primary" onClick=${save}>Save</${Btn}>${saved && html`<${Btn} kind="danger" onClick=${remove}>Disconnect</${Btn}>`}</div><button type="submit" hidden></button></form>`;
 }
 

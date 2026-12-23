@@ -12,6 +12,7 @@ struct PreferencesView: View {
     @State private var continueAfter = 30
     @State private var loaded = false
     @State private var status: String?
+    @State private var links = TrackerLinks()
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
 
     /// ISO 639-1 codes the server understands, shown in the user's language.
@@ -76,12 +77,13 @@ struct PreferencesView: View {
             } footer: {
                 Text("How big posters and tiles are. Saved to your account, so every app you sign in to uses it.").foregroundStyle(.secondary)
             }
-            ForEach(Tracker.allCases) { TrackerSection(tracker: $0) }
+            ForEach(Tracker.allCases) { TrackerSection(tracker: $0, links: links) }
             LinkTVSection()
         }
         .formStyle(.grouped)
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
+        .task(id: "\(state.user?.id ?? "") \(links.tick)") { await links.watch(state.api) }
         .task(id: state.user?.id) {
             guard let api = state.api else { return }
             if let p = try? await api.prefs() {
@@ -134,34 +136,46 @@ struct PreferencesView: View {
     }
 }
 
+/// The caller's Simkl and Trakt links. The settings page loads them, not the
+/// sections: a section with nothing to show yet never runs its own task.
+@MainActor @Observable
+final class TrackerLinks {
+    private(set) var status: [Tracker: TrackerStatus] = [:]
+    /// Changing it loads again.
+    private(set) var tick = 0
+
+    func reload() { tick += 1 }
+
+    /// Loads both, then keeps checking while one waits on approval or an import.
+    func watch(_ api: WrenTVAPI?) async {
+        guard let api else { return }
+        while !Task.isCancelled {
+            for t in Tracker.allCases {
+                if let s = try? await api.tracker(t) { status[t] = s }
+            }
+            guard status.values.contains(where: \.busy) else { return }
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+}
+
 /// Linking Simkl or Trakt: what's watched here is sent there, and its history
 /// imported. Hidden when the server has no app for the tracker.
 struct TrackerSection: View {
     let tracker: Tracker
+    let links: TrackerLinks
     @Environment(AppState.self) private var state
     @Environment(\.openURL) private var openURL
-    @State private var st: TrackerStatus?
     @State private var error: String?
-    @State private var tick = 0
 
     var body: some View {
-        Group {
-            if let s = st, s.available || s.linked {
-                Section {
-                    rows(s)
-                } header: {
-                    Text(tracker.name)
-                } footer: {
-                    Text(error ?? footer(s)).foregroundStyle(error == nil ? Color.secondary : Color.red)
-                }
-            }
-        }
-        .task(id: tick) {
-            st = try? await state.api?.tracker(tracker)
-            // Waiting on approval or an import: check again shortly.
-            if st?.busy == true {
-                try? await Task.sleep(for: .seconds(3))
-                if !Task.isCancelled { tick += 1 }
+        if let s = links.status[tracker], s.available || s.linked {
+            Section {
+                rows(s)
+            } header: {
+                Text(tracker.name)
+            } footer: {
+                Text(error ?? footer(s)).foregroundStyle(error == nil ? Color.secondary : Color.red)
             }
         }
     }
@@ -216,7 +230,7 @@ struct TrackerSection: View {
             } catch {
                 self.error = error.localizedDescription
             }
-            tick += 1
+            links.reload()
         }
     }
 }
