@@ -206,6 +206,7 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     // Preferences follow the user across devices.
     suspend fun prefs(): UserPrefs = get("/api/me/prefs")
     suspend fun setPrefs(p: UserPrefs): UserPrefs = json.decodeFromString(send("PATCH", "/api/me/prefs", body = enc(p)))
+    suspend fun setHideWatched(v: Boolean) { send("PATCH", "/api/me/prefs", body = buildJsonObject { put("hideWatched", v) }) }
     suspend fun posterSize(): String = get<PosterPref>("/api/me/prefs").posterSize
     suspend fun setPosterSize(v: String) { send("PATCH", "/api/me/prefs", body = buildJsonObject { put("posterSize", v) }) }
 
@@ -391,8 +392,10 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     suspend fun watchlist(): List<Item> = get("/api/watchlist")
 
     /** Episodes airing from..to (YYYY-MM-DD; the server picks a week back to a month ahead when null). */
-    suspend fun calendar(from: String? = null, to: String? = null): CalendarResponse =
-        get("/api/calendar", buildMap { from?.let { put("from", it) }; to?.let { put("to", it) } })
+    /** [types] is "all", "tv" or "movies"; days are the device's own. */
+    suspend fun calendar(from: String, to: String, types: String = "all"): CalendarResponse =
+        get("/api/calendar", mapOf("from" to from, "to" to to, "types" to types, "movies" to "library",
+            "tz" to (java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000).toString()))
 
     suspend fun liveChannels(): List<LiveChannel> = liveLineup().channels
     /** The channels with the viewer's favorites and recently watched. */
@@ -448,17 +451,6 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     }
 
     suspend fun forgetStreams(id: String) { send("DELETE", "/api/items/$id/streams") }
-    suspend fun serverDownloads(): List<ServerDownload> = get("/api/admin/downloads")
-    suspend fun cancelServerDownload(id: String) { send("DELETE", "/api/admin/downloads/$id") }
-    suspend fun retryServerDownload(id: String) { send("POST", "/api/admin/downloads/$id/retry") }
-
-    suspend fun checkDebrid(provider: String, key: String): DebridAccount =
-        post("/api/admin/streaming/check-debrid", buildJsonObject { put("provider", provider); put("key", key) })
-
-    suspend fun checkAddon(url: String): AddonSetting {
-        val r: Map<String, String> = post("/api/admin/streaming/check-addon", buildJsonObject { put("url", url) })
-        return AddonSetting(name = r["name"] ?: "", url = r["url"] ?: url, enabled = true)
-    }
 
     suspend fun users(): List<ServerUser> = get("/api/users")
 
@@ -468,15 +460,22 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
 
     suspend fun settings(): ServerSettings = get("/api/admin/settings")
 
-    suspend fun patchSettings(patch: JsonObject): ServerSettings =
-        json.decodeFromString(send("PATCH", "/api/admin/settings", body = patch))
-
-    suspend fun createLibrary(name: String, type: String, paths: List<String>): Library = post("/api/libraries", buildJsonObject {
-        put("name", name); put("type", type); put("paths", enc(paths))
-    })
-
-    suspend fun deleteLibrary(id: String) { send("DELETE", "/api/libraries/$id") }
-    suspend fun scanLibrary(id: String) { send("POST", "/api/libraries/$id/scan") }
+    /** Past plays, newest first. */
+    suspend fun history(days: Int, user: String, kind: String, method: String, search: String, limit: Int): HistoryPage =
+        get("/api/admin/history", mapOf("days" to "$days", "user" to user, "kind" to kind, "method" to method, "q" to search, "limit" to "$limit").filterValues { it.isNotEmpty() })
+    /** Presses of play that ended a certain way ("failed"), and why. */
+    suspend fun attempts(days: Int, outcome: String, search: String, limit: Int): AttemptPage =
+        get("/api/admin/attempts", mapOf("days" to "$days", "outcome" to outcome, "q" to search, "limit" to "$limit").filterValues { it.isNotEmpty() })
+    suspend fun viewers(): List<Viewer> = get("/api/admin/viewers")
+    suspend fun viewer(id: String): ViewerDetail = get("/api/admin/viewers/$id")
+    suspend fun devices(user: String): List<ViewerDevice> = get("/api/admin/viewers/$user/devices")
+    suspend fun rules(user: String): ViewerRulesResponse = get("/api/admin/viewers/$user/rules")
+    suspend fun setRules(user: String, r: ViewerRules) { send("PUT", "/api/admin/viewers/$user/rules", body = enc(r)) }
+    /** Signs someone out of every device, and stops what they're playing. */
+    suspend fun signOutUser(id: String) { send("POST", "/api/users/$id/signout") }
+    suspend fun deleteUser(id: String) { send("DELETE", "/api/users/$id") }
+    /** Libraries for an account that lives on this server only. */
+    suspend fun setLibraries(user: String, ids: List<String>) { send("PATCH", "/api/users/$user", body = buildJsonObject { put("libraryIds", enc(ids)) }) }
 
     /** Server-sent events: library changes and scans. Completes when the connection drops. */
     fun events(): Flow<ServerEvent> = flow {

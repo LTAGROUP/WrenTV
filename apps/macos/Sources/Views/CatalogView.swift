@@ -19,6 +19,11 @@ struct CatalogView: View {
 
     var body: some View {
         ScrollView {
+            PageHeader(label) {
+                ChipMenu(symbol: "tag", options: [(Int?.none, "All genres")] + genres.map { (Optional($0.id), $0.name) }, selection: $genre)
+                ChipMenu(symbol: "arrow.up.arrow.down", options: [("popular", "Popular"), ("top_rated", "Top rated"), ("new", "Newest")], selection: $sort)
+            }
+            .padding(.horizontal, 28)
             LazyVGrid(columns: PosterSize.columns, alignment: .leading, spacing: 26) {
                 ForEach(titles) { v in
                     TitleCard(title: v)
@@ -30,7 +35,7 @@ struct CatalogView: View {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, titles.isEmpty ? 200 : 24)
             } else if !enabled {
                 ContentUnavailableView("\(label) need TMDB", systemImage: "sparkles.tv",
-                                       description: Text(state.isAdmin ? "Add a TMDB API key under Server → Settings." : "The server owner hasn't set up TMDB yet."))
+                                       description: Text(state.isAdmin ? "Add a TMDB API key in the server's web console." : "The server owner hasn't set up TMDB yet."))
                     .padding(.top, 120)
             } else if let error, titles.isEmpty {
                 ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
@@ -41,33 +46,6 @@ struct CatalogView: View {
         }
         .ambientBackdrop()
         .navigationTitle(label)
-        .navigationSubtitle(genres.first { $0.id == genre }?.name ?? "")
-        .toolbar {
-            ToolbarItemGroup {
-                Menu {
-                    Picker("Genre", selection: $genre) {
-                        Text("All genres").tag(Int?.none)
-                        Divider()
-                        ForEach(genres) { g in Text(g.name).tag(Optional(g.id)) }
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    Label(genres.first { $0.id == genre }?.name ?? "All genres", systemImage: "tag").labelStyle(.titleAndIcon)
-                }
-                .help("Genre")
-                Menu {
-                    Picker("Sort", selection: $sort) {
-                        Text("Popular").tag("popular")
-                        Text("Top Rated").tag("top_rated")
-                        Text("Newest").tag("new")
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    Label("Sort", systemImage: "arrow.up.arrow.down")
-                }
-                .help("Sort")
-            }
-        }
         .task(id: "\(type)|\(sort)|\(genre ?? 0)") { await reload() }
     }
 

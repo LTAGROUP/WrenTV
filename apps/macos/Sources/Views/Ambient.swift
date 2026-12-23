@@ -59,7 +59,7 @@ private struct AmbientBackdrop: View {
     @State private var shown: URL?
     @State private var tint: Color?
 
-    private static let base = Color(red: 0x12 / 255, green: 0x10 / 255, blue: 0x16 / 255)
+    private static let base = Color.wrenBackground
 
     var body: some View {
         GeometryReader { g in

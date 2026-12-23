@@ -25,8 +25,10 @@ sealed interface Route {
     data class Genres(val libraryId: String? = null) : Route
     data object Watchlist : Route
     data object Downloads : Route
-    data object LiveTv : Route
     data object Preferences : Route
+    /** The server at a glance, for admins. */
+    data object Dashboard : Route
+    data class DashboardPerson(val id: String) : Route
     data object LinkTv : Route
     /** A library's layout page; its Browse All is [LibraryItems]. */
     data class LibraryPage(val library: Library) : Route
@@ -39,7 +41,11 @@ sealed interface Route {
     data class LayoutEditor(val scope: String, val title: String) : Route
 }
 
-enum class Tab(val label: String) { Home("Home"), Movies("Movies"), Shows("TV Shows"), Library("Library"), Live("Live TV"), Downloads("Downloads"), More("More") }
+/** The pages of the menu, in every app's order. A phone's bar holds five, the rest under More; a tablet's sidebar has them all. */
+enum class Tab(val label: String) {
+    Home("Home"), Movies("Movies"), Shows("TV Shows"), Library("Library"), Live("Live TV"), Collections("Collections"), Calendar("Calendar"),
+    Watchlist("Watchlist"), Downloads("Downloads"), Dashboard("Dashboard"), Settings("Settings"), More("More"),
+}
 
 /** Which channel the live player opens on, and the channels channel up and down step through. */
 data class LiveTarget(val channelId: String, val group: String?, val ids: List<String>? = null)

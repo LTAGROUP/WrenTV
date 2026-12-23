@@ -85,7 +85,7 @@ sealed class DetailPage(string id) : Page
             link.Click += (_, _) => Nav.Item(sid);
             info.Children.Add(link);
         }
-        info.Children.Add(Ui.Text(item.DisplayTitle, 40, FontWeights.Bold, maxLines: 2));
+        info.Children.Add(Ui.Title(item.DisplayTitle, 40));
         var meta = Format.Meta(item);
         var metaRow = Ui.Row(12);
         if (meta.Length > 0) metaRow.Children.Add(Ui.Secondary(meta, 14));
@@ -142,7 +142,7 @@ sealed class DetailPage(string id) : Page
         {
             var label = item.InProgress && item.Progress is { } p ? $"Resume · {Format.TimeLeft(p)}" : "Play";
             row.Children.Add(Ui.Button(label, () => Nav.Play(item, fileId: fileId), "", accent: true));
-            if (item.InProgress) row.Children.Add(Ui.Button("From Beginning", () => Nav.Play(item, fromStart: true, fileId: fileId), ""));
+            if (item.InProgress) row.Children.Add(Ui.Button("Start over", () => Nav.Play(item, fromStart: true, fileId: fileId), ""));
             if (files.Count > 1)
             {
                 var menu = new MenuFlyout();
@@ -166,18 +166,18 @@ sealed class DetailPage(string id) : Page
         if (extras?.Trailer is { } t) row.Children.Add(Ui.Button("Trailer", () => App.Shell?.Push(new TrailerPage(t, item.Title)), ""));
         if (item.Kind is "movie" or "show" && d.OnWatchlist is { } on)
         {
-            row.Children.Add(Ui.IconButton(on ? "" : "", on ? "Remove from Watchlist" : "Add to Watchlist", async () =>
+            row.Children.Add(Ui.Button(on ? "On watchlist" : "Watchlist", async () =>
             {
                 try { await api.SetWatchlist(item.Id, !on); Reload(quiet: true); }
                 catch (Exception e) { App.Shell?.ShowError(e.Message); }
-            }, 18));
+            }, on ? "\uE735" : "\uE728"));
         }
         var watched = item.IsWatched || (item.Kind is "show" or "season" && item.UnwatchedCount == 0 && item.ChildCount > 0);
-        row.Children.Add(Ui.IconButton(watched ? "" : "", watched ? "Mark as Unwatched" : "Mark as Watched", async () =>
+        row.Children.Add(Ui.Button(watched ? "Watched" : "Mark as watched", async () =>
         {
             try { await api.SetWatched(item.Id, !watched); App.State.Bump(); }
             catch (Exception e) { App.Shell?.ShowError(e.Message); }
-        }, 18));
+        }, watched ? "\uE73E" : "\uE7B3"));
         return row;
     }
 

@@ -20,7 +20,7 @@ REPO="https://github.com/LTAGROUP/WrenTV"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-[ -d build/libs ] || scripts/fetch_libs.sh
+[ -f build/libs/ssl/cacert.pem ] || scripts/fetch_libs.sh
 
 # The project is generated, so a new version in project.yml needs this.
 xcodegen generate --quiet
@@ -32,9 +32,11 @@ APP="$WORK/Wren TV.app"
 cp -R "$WORK/dd/Build/Products/Release/Wren TV.app" "$APP"
 
 find build/libs/lib -type f -name '*.dylib' -exec cp {} "$APP/Contents/Frameworks/" \;
+cp build/libs/ssl/cacert.pem "$APP/Contents/Resources/"
 # The app looked in build/libs while linking; it mustn't on anyone's Mac.
 install_name_tool -delete_rpath "$PWD/build/libs/lib" "$APP/Contents/MacOS/Wren TV"
 python3 scripts/check_app.py "$APP"
+python3 scripts/check_playback.py "$APP"
 
 # Inside out: libraries and Sparkle's helpers first, then the app with the
 # hardened runtime.

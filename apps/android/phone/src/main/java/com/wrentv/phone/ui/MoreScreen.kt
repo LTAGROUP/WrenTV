@@ -60,50 +60,44 @@ import com.wrentv.tv.data.normalizeTvCode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Everything that isn't a tab: lists, settings and the account. */
+/** Everything that isn't a tab. */
 @Composable
 fun MoreScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    var confirmSignOut by remember { mutableStateOf(false) }
-    Page("More") {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            if (state.liveTv) NavRow(Icons.Rounded.LiveTv, "Live TV") { nav.push(Route.LiveTv) }
-            NavRow(Icons.Rounded.Bookmark, "Watchlist") { nav.push(Route.Watchlist) }
-            NavRow(Icons.Rounded.Download, "Downloads", state.downloads.items.size.takeIf { it > 0 }?.toString()) { nav.push(Route.Downloads) }
-            NavRow(Icons.Rounded.Collections, "Collections") { nav.push(Route.Collections) }
-            if (state.canStream || state.libraries.any { it.type == "shows" }) NavRow(Icons.Rounded.CalendarMonth, "Calendar") { nav.push(Route.Calendar) }
-            NavRow(Icons.Rounded.Dashboard, "Layouts") { nav.push(Route.Layouts) }
-            NavRow(Icons.Rounded.Tune, "Settings") { nav.push(Route.Preferences) }
-            NavRow(Icons.Rounded.Tv, "Sign in a TV") { nav.push(Route.LinkTv) }
-            SectionHeader("Account")
-            state.accountEmail?.let { NavRow(Icons.Rounded.Person, it, onClick = null) }
-            state.user?.let { u -> if (state.accountEmail == null) NavRow(Icons.Rounded.Person, u.username, onClick = null) }
-            state.server?.let { NavRow(Icons.Rounded.Dns, it.name, state.serverUrl?.host, onClick = null) }
-            if (state.account != null) NavRow(Icons.Rounded.SwapHoriz, "Switch Server") { state.switchServer() }
-            NavRow(Icons.AutoMirrored.Rounded.Logout, "Sign Out", tint = Wren.ember) { confirmSignOut = true }
+    var watching by remember { mutableIntStateOf(0) }
+    // Counted only while the page is open.
+    if (state.isAdmin) LaunchedEffect(Unit) {
+        while (true) {
+            runCatching { state.api?.activity() }.getOrNull()?.let { watching = it.sessions.size }
+            delay(15_000)
         }
     }
-    if (confirmSignOut) AlertDialog(
-        { confirmSignOut = false },
-        confirmButton = { TextButton({ confirmSignOut = false; state.signOut() }) { Text("Sign Out", color = Wren.ember) } },
-        dismissButton = { TextButton({ confirmSignOut = false }) { Text("Cancel") } },
-        title = { Text("Sign out?") },
-        text = { Text("Downloads stay on this phone.") },
-        containerColor = Wren.surface,
-    )
+    Page("More") {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            if (state.isAdmin) NavRow(icon(Tab.Dashboard), "Dashboard", watching.takeIf { it > 0 }?.let { "$it watching" }) { nav.push(Route.Dashboard) }
+            NavRow(icon(Tab.Collections), "Collections") { nav.push(Route.Collections) }
+            NavRow(icon(Tab.Calendar), "Calendar") { nav.push(Route.Calendar) }
+            NavRow(icon(Tab.Watchlist), "Watchlist") { nav.push(Route.Watchlist) }
+            NavRow(icon(Tab.Downloads), "Downloads", state.downloads.items.size.takeIf { it > 0 }?.toString()) { nav.push(Route.Downloads) }
+            NavRow(icon(Tab.Settings), "Settings") { nav.push(Route.Preferences) }
+            NavRow(Icons.Rounded.Tv, "Sign in a TV") { nav.push(Route.LinkTv) }
+        }
+    }
 }
 
 private val languages = listOf("en", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "hi", "ru", "ar", "nl", "sv", "no", "da", "fi", "pl", "tr", "el",
     "he", "th", "vi", "id", "cs", "hu", "ro", "uk", "ta", "te", "tl", "fa")
 
-/** Which audio and subtitle languages play by default. Saved on the server, so every device shares them. */
+/** The account, and what's saved with it so every device matches. */
 @Composable
 fun PreferencesScreen() {
     val state = LocalAppState.current
+    val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     var prefs by remember { mutableStateOf<UserPrefs?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var confirmSignOut by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { state.api?.prefs() }.onSuccess { prefs = it }.onFailure { error = it.message } }
     fun save(p: UserPrefs) {
         val old = prefs
@@ -111,29 +105,47 @@ fun PreferencesScreen() {
         scope.launch { runCatching { state.api?.setPrefs(p) }.onFailure { prefs = old; error = it.message } }
     }
     Page("Settings") {
-        val p = prefs
-        if (p == null) { if (error != null) EmptyState(Icons.Rounded.Tune, "Couldn't load", error) else Loading(); return@Page }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SectionHeader("Languages")
-            LanguagePicker("Audio", p.audioLanguage.ifEmpty { null }, "Original") { save(p.copy(audioLanguage = it ?: "")) }
-            LanguagePicker("Subtitles", p.subtitleLanguage?.ifEmpty { null }, "Off") { save(p.copy(subtitleLanguage = it ?: "")) }
-            SwitchRow("Forced subtitles", "With subtitles off, still show foreign-language lines and signs", p.forcedSubtitles) { save(p.copy(forcedSubtitles = it)) }
-            SwitchRow("Subtitles with foreign audio", "When a title plays in another language, show subtitles in your audio language", p.foreignAudioSubtitles) {
-                save(p.copy(foreignAudioSubtitles = it))
-            }
-            Text("These apply on every device signed in to your account. You can still change tracks while watching.",
-                Modifier.fillMaxWidth().padding(horizontal = metrics().gutter, vertical = 8.dp), color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            SectionHeader("Account")
+            NavRow(Icons.Rounded.Person, state.accountEmail ?: state.user?.username ?: "", onClick = null)
+            state.server?.let { NavRow(Icons.Rounded.Dns, it.name, state.serverUrl?.host, onClick = null) }
+            if (state.account != null) NavRow(Icons.Rounded.SwapHoriz, "Switch server") { state.switchServer() }
+            NavRow(Icons.Rounded.Tv, "Sign in a TV") { nav.push(Route.LinkTv) }
+            SectionHeader("Playback")
+            val p = prefs
             error?.let { Text(it, Modifier.padding(horizontal = metrics().gutter), color = Wren.ember, style = MaterialTheme.typography.bodySmall) }
-            SectionHeader("Watching")
-            ChoicePicker("Counts as watched at", WatchedPercents.map { it to "$it%" }, p.watchedPercent) { save(p.copy(watchedPercent = it)) }
-            ChoicePicker("Add to Continue Watching after", ContinueAfters, p.continueAfter, continueAfterLabel(p.continueAfter)) { save(p.copy(continueAfter = it)) }
-            Text("How far in a movie or episode counts as watched, and how long you watch before it's on Continue Watching.",
-                Modifier.fillMaxWidth().padding(horizontal = metrics().gutter, vertical = 8.dp), color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
+            if (p == null && error == null) Loading(Modifier.fillMaxWidth().padding(vertical = 24.dp))
+            if (p != null) {
+                LanguagePicker("Audio", p.audioLanguage.ifEmpty { null }, "Original") { save(p.copy(audioLanguage = it ?: "")) }
+                LanguagePicker("Subtitles", p.subtitleLanguage?.ifEmpty { null }, "Off") { save(p.copy(subtitleLanguage = it ?: "")) }
+                SwitchRow("Forced subtitles", "With subtitles off, still show foreign-language lines and signs", p.forcedSubtitles) { save(p.copy(forcedSubtitles = it)) }
+                SwitchRow("Subtitles with foreign audio", "When a title plays in another language, show subtitles in your audio language", p.foreignAudioSubtitles) {
+                    save(p.copy(foreignAudioSubtitles = it))
+                }
+                Text("These apply on every device signed in to your account. You can still change tracks while watching.",
+                    Modifier.fillMaxWidth().padding(horizontal = metrics().gutter, vertical = 8.dp), color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
+                SectionHeader("Watching")
+                ChoicePicker("Counts as watched at", WatchedPercents.map { it to "$it%" }, p.watchedPercent) { save(p.copy(watchedPercent = it)) }
+                ChoicePicker("Add to Continue Watching after", ContinueAfters, p.continueAfter, continueAfterLabel(p.continueAfter)) { save(p.copy(continueAfter = it)) }
+                Text("How far in a movie or episode counts as watched, and how long you watch before it's on Continue Watching.",
+                    Modifier.fillMaxWidth().padding(horizontal = metrics().gutter, vertical = 8.dp), color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
+            }
             SectionHeader("Browsing")
+            NavRow(null, "Page layouts") { nav.push(Route.Layouts) }
             PosterSizePicker()
             Tracker.entries.forEach { TrackerSection(it) }
+            SectionHeader("This device")
+            NavRow(Icons.AutoMirrored.Rounded.Logout, "Sign out", tint = Wren.ember) { confirmSignOut = true }
         }
     }
+    if (confirmSignOut) AlertDialog(
+        { confirmSignOut = false },
+        confirmButton = { TextButton({ confirmSignOut = false; state.signOut() }) { Text("Sign out", color = Wren.ember) } },
+        dismissButton = { TextButton({ confirmSignOut = false }) { Text("Cancel") } },
+        title = { Text("Sign out?") },
+        text = { Text("Downloads stay on this device.") },
+        containerColor = Wren.surface,
+    )
 }
 
 /** A setting picked from a short list. */

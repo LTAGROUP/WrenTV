@@ -22,40 +22,31 @@ struct LayoutsView: View {
             }
         }
         .padding(.horizontal, 300)
-        .navigationTitle("Layouts")
+        .navigationTitle("Page layouts")
     }
 }
 
 /// One page's rows: their order, which are hidden, and which more to add.
-/// Admins also choose whether they're editing their own layout or everyone's default.
+/// The user's own layout only.
 struct LayoutEditorView: View {
     @Environment(AppState.self) private var state
     let route: LayoutEditorRoute
-    @State private var everyone = false
     @State private var config: LayoutConfig?
     @State private var error: String?
     @State private var adding = false
 
     var body: some View {
         Form {
-            if state.isAdmin {
-                Section {
-                    Picker("Editing", selection: $everyone) {
-                        Text("My layout").tag(false)
-                        Text("Default for everyone").tag(true)
-                    }
-                }
-            }
             if let c = config {
                 Section {
                     ForEach(Array(c.entries.enumerated()), id: \.element.id) { i, e in
                         Menu {
                             if i > 0 {
-                                Button { move(i, to: 0) } label: { Label("Move to Top", systemImage: "arrow.up.to.line") }
-                                Button { move(i, to: i - 1) } label: { Label("Move Up", systemImage: "arrow.up") }
+                                Button { move(i, to: 0) } label: { Label("Move to top", systemImage: "arrow.up.to.line") }
+                                Button { move(i, to: i - 1) } label: { Label("Move up", systemImage: "arrow.up") }
                             }
                             if i < c.entries.count - 1 {
-                                Button { move(i, to: i + 1) } label: { Label("Move Down", systemImage: "arrow.down") }
+                                Button { move(i, to: i + 1) } label: { Label("Move down", systemImage: "arrow.down") }
                             }
                             Button { toggle(i) } label: {
                                 Label(e.isHidden ? "Show" : "Hide", systemImage: e.isHidden ? "eye" : "eye.slash")
@@ -79,13 +70,13 @@ struct LayoutEditorView: View {
                     Text("Rows")
                 } footer: {
                     if c.custom != true {
-                        Text(!everyone && c.hasDefault == true ? "Showing the server's default. Changing anything makes it your own."
+                        Text(c.hasDefault == true ? "Showing the server's default. Changing anything makes it your own."
                                                                 : "Showing Wren TV's built-in layout.")
                     }
                 }
                 if c.custom == true {
                     Section {
-                        Button(!everyone && c.hasDefault == true ? "Use the Default Layout" : "Back to the Built-in Layout", role: .destructive) { reset() }
+                        Button(c.hasDefault == true ? "Use the Default Layout" : "Back to the Built-in Layout", role: .destructive) { reset() }
                     }
                 }
             } else if let error {
@@ -96,7 +87,7 @@ struct LayoutEditorView: View {
         }
         .padding(.horizontal, 300)
         .navigationTitle(route.title)
-        .task(id: "\(route.scope)|\(everyone)") { await load() }
+        .task(id: "\(route.scope)") { await load() }
         .sheet(isPresented: $adding) {
             NavigationStack {
                 List(available ?? []) { o in
@@ -124,7 +115,7 @@ struct LayoutEditorView: View {
 
     private func load() async {
         do {
-            config = try await state.api?.layoutConfig(route.scope, everyone: everyone)
+            config = try await state.api?.layoutConfig(route.scope, everyone: false)
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -160,7 +151,7 @@ struct LayoutEditorView: View {
         config?.custom = true
         Task {
             do {
-                try await state.api?.setLayout(route.scope, everyone: everyone, entries: entries)
+                try await state.api?.setLayout(route.scope, everyone: false, entries: entries)
                 state.refreshTick += 1
             } catch {
                 self.error = error.localizedDescription
@@ -172,7 +163,7 @@ struct LayoutEditorView: View {
     private func reset() {
         Task {
             do {
-                try await state.api?.resetLayout(route.scope, everyone: everyone)
+                try await state.api?.resetLayout(route.scope, everyone: false)
                 state.refreshTick += 1
                 await load()
             } catch {

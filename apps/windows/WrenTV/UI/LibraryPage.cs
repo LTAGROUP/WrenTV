@@ -13,7 +13,7 @@ sealed class LibraryPage(Library library) : Page
 {
     static readonly (string Key, string Name)[] Sorts =
     [
-        ("title", "Title"), ("added", "Recently Added"), ("year", "Year (newest)"), ("year_asc", "Year (oldest)"), ("rating", "Rating"),
+        ("title", "Title"), ("added", "Recently added"), ("year", "Year (newest)"), ("year_asc", "Year (oldest)"), ("rating", "Rating"),
     ];
 
     string tab = "titles";
@@ -69,27 +69,12 @@ sealed class LibraryPage(Library library) : Page
             }
         }
 
-        var header = new Grid { Margin = new Thickness(Gutter, 0, Gutter, 0) };
-        header.Children.Add(Ui.Column(4, Ui.Title(library.Name, 30), Ui.Secondary(subtitle, 14)));
-        var tabs = new SelectorBar { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (key, name) in new[] { ("titles", library.Type == "shows" ? "Shows" : "Movies"), ("collections", "Collections"), ("genres", "Genres") })
-        {
-            var item = new SelectorBarItem { Text = name, Tag = key, IsSelected = key == tab };
-            tabs.Items.Add(item);
-        }
-        tabs.SelectionChanged += (s, _) =>
-        {
-            if (s.SelectedItem?.Tag is string t && t != tab) { tab = t; Reload(); }
-        };
-        header.Children.Add(tabs);
-        g.Children.Add(header);
-
-        if (tab == "titles")
-        {
-            var bar = Toolbar();
-            Grid.SetRow(bar, 1);
-            g.Children.Add(bar);
-        }
+        var names = Ui.Row(12, Ui.Title(library.Name, 30), Ui.Secondary(subtitle, 14));
+        ((FrameworkElement)names.Children[1]).VerticalAlignment = VerticalAlignment.Center;
+        g.Children.Add(Padded(names));
+        var bar = Toolbar();
+        Grid.SetRow(bar, 1);
+        g.Children.Add(bar);
         Grid.SetRow((FrameworkElement)content, 2);
         g.Children.Add(content);
         return g;
@@ -97,10 +82,18 @@ sealed class LibraryPage(Library library) : Page
 
     FrameworkElement Toolbar()
     {
-        var row = Ui.Row(10);
+        var row = Ui.Row(8);
         row.Margin = new Thickness(Gutter, 0, Gutter, 0);
+        foreach (var (key, name) in new[] { ("titles", library.Type == "shows" ? "TV Shows" : "Movies"), ("collections", "Collections"), ("genres", "Genres") })
+            row.Children.Add(Ui.Chip(name, tab == key, () => { tab = key; Reload(); }));
+        if (tab != "titles") return row;
+        row.Children.Add(new AppBarSeparator());
+        row.Children.Add(Ui.ChipMenu("\uE8EC", new[] { ("", "All genres") }.Concat((genres ?? []).Select(x => (x.Genre, $"{x.Genre}  ({x.Count})"))), genre ?? "",
+            k => { genre = k.Length == 0 ? null : k; Reload(quiet: true); }));
+        row.Children.Add(Ui.Chip("Hide watched", unwatched, () => { unwatched = !unwatched; Reload(quiet: true); }));
+        row.Children.Add(Ui.ChipMenu("\uE8CB", Sorts, sort, k => { sort = k; Store.Set("librarySort", k); Reload(quiet: true); }));
 
-        var find = new TextBox { PlaceholderText = "Filter titles", Width = 220, Text = filter };
+        var find = new TextBox { PlaceholderText = "Filter", Width = 180, CornerRadius = new CornerRadius(16), Text = filter };
         var typing = 0;
         find.TextChanged += async (_, _) =>
         {
@@ -112,40 +105,6 @@ sealed class LibraryPage(Library library) : Page
         };
         row.Children.Add(find);
 
-        var genreMenu = new MenuFlyout();
-        void AddGenre(string? g, string label)
-        {
-            var m = new ToggleMenuFlyoutItem { Text = label, IsChecked = g == genre };
-            m.Click += (_, _) => { genre = g; Reload(quiet: true); };
-            genreMenu.Items.Add(m);
-        }
-        AddGenre(null, "All genres");
-        genreMenu.Items.Add(new MenuFlyoutSeparator());
-        foreach (var x in genres ?? []) AddGenre(x.Genre, $"{x.Genre}  ({x.Count})");
-        row.Children.Add(new DropDownButton { Content = Ui.Label("", genre ?? "All genres"), Flyout = genreMenu, CornerRadius = new CornerRadius(8) });
-
-        var sortMenu = new MenuFlyout();
-        foreach (var (key, name) in Sorts)
-        {
-            var m = new ToggleMenuFlyoutItem { Text = name, IsChecked = key == sort };
-            m.Click += (_, _) =>
-            {
-                sort = key;
-                Store.Set("librarySort", key);
-                Reload(quiet: true);
-            };
-            sortMenu.Items.Add(m);
-        }
-        row.Children.Add(new DropDownButton
-        {
-            Content = Ui.Label("", "Sort: " + (Sorts.FirstOrDefault(s => s.Key == sort).Name ?? "Title")),
-            Flyout = sortMenu,
-            CornerRadius = new CornerRadius(8),
-        });
-
-        var watched = new ToggleButton { Content = Ui.Label("", "Unwatched"), IsChecked = unwatched, CornerRadius = new CornerRadius(8) };
-        watched.Click += (_, _) => { unwatched = watched.IsChecked == true; Reload(quiet: true); };
-        row.Children.Add(watched);
         return row;
     }
 }

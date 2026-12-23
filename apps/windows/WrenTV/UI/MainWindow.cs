@@ -1,4 +1,3 @@
-using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -23,6 +22,12 @@ sealed class MainWindow : Window
     readonly InfoBar error = new() { Severity = InfoBarSeverity.Error, IsClosable = true, IsOpen = false };
     NavigationView? nav;
     readonly Grid pageHost = new();
+    /// Search, floating over the top right of every page, clear of the window's buttons.
+    readonly Grid searchHost = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+        Margin = new Thickness(0, 20, 150, 0), Visibility = Visibility.Collapsed,
+    };
     readonly List<Page> stack = [];
     string? section;
     string shape = "";
@@ -31,7 +36,6 @@ sealed class MainWindow : Window
     public MainWindow()
     {
         Title = "Wren TV";
-        SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "WrenTV.ico"));
         var size = Store.Get<int[]>("windowSize") is [var w, var h] && w > 600 && h > 400 ? (w, h) : (1400, 880);
         AppWindow.Resize(new Windows.Graphics.SizeInt32(size.Item1, size.Item2));
@@ -40,13 +44,14 @@ sealed class MainWindow : Window
             if (a.DidSizeChange && AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored })
                 Store.Set("windowSize", new[] { AppWindow.Size.Width, AppWindow.Size.Height });
         };
+        // Pages run to the window's top edge; only its buttons sit over them.
+        ExtendsContentIntoTitleBar = true;
         if (AppWindow.TitleBar is { } tb)
         {
-            tb.BackgroundColor = Theme.Base;
-            tb.InactiveBackgroundColor = Theme.Base;
-            tb.ButtonBackgroundColor = Theme.Base;
-            tb.ButtonInactiveBackgroundColor = Theme.Base;
-            tb.ForegroundColor = Theme.Cream;
+            var clear = Windows.UI.Color.FromArgb(0, 0, 0, 0);
+            tb.PreferredHeightOption = TitleBarHeightOption.Tall;
+            tb.ButtonBackgroundColor = clear;
+            tb.ButtonInactiveBackgroundColor = clear;
             tb.ButtonForegroundColor = Theme.Cream;
         }
 
@@ -56,6 +61,18 @@ sealed class MainWindow : Window
         root.Children.Add(bars);
         Grid.SetRow(body, 1);
         root.Children.Add(body);
+        Grid.SetRow(searchHost, 1);
+        root.Children.Add(searchHost);
+        // Dragged by the strip between the menu and the search box: anything
+        // under a drag area can't be clicked.
+        var drag = new Grid
+        {
+            Height = 14, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(270, 0, 150, 0),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+        };
+        Grid.SetRow(drag, 1);
+        root.Children.Add(drag);
+        SetTitleBar(drag);
         root.RequestedTheme = ElementTheme.Dark;
         Content = root;
 
@@ -150,11 +167,12 @@ sealed class MainWindow : Window
         shape = s;
         body.Children.Clear();
         body.Children.Add(make());
+        searchHost.Visibility = s == "shell" ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // Sidebar
 
-    AutoSuggestBox? search;
+    TextBox? search;
 
     NavigationView BuildNav()
     {
@@ -172,22 +190,24 @@ sealed class MainWindow : Window
         var brand = Ui.Asset("lockup.png", 30);
         brand.Margin = new Thickness(16, 10, 0, 6);
         n.PaneHeader = brand;
-        search = new AutoSuggestBox
+        search = new TextBox
         {
-            PlaceholderText = "Search",
-            QueryIcon = new SymbolIcon(Symbol.Find),
-            Margin = new Thickness(0, 0, 0, 4),
+            PlaceholderText = "Search movies and shows",
+            Width = 280,
+            CornerRadius = new CornerRadius(16),
+            Background = Theme.Brush(Theme.Base, 0.75),
         };
-        search.QuerySubmitted += (_, a) =>
+        var typing = 0;
+        search.TextChanged += async (_, _) =>
         {
-            var q = (a.QueryText ?? "").Trim();
-            if (q.Length == 0) return;
-            nav!.SelectedItem = null;
-            section = "search";
-            stack.Clear();
-            Push(new SearchPage(q));
+            // Results follow the typing, once it pauses.
+            var gen = ++typing;
+            await Task.Delay(300);
+            if (gen == typing) Search(search?.Text.Trim() ?? "");
         };
-        n.AutoSuggestBox = search;
+        search.KeyDown += (_, e) => { if (e.Key == VirtualKey.Escape) search.Text = ""; };
+        searchHost.Children.Clear();
+        searchHost.Children.Add(search);
         n.ItemInvoked += (_, a) =>
         {
             if (a.InvokedItemContainer?.Tag is string tag) Select(tag, force: true);
@@ -196,6 +216,17 @@ sealed class MainWindow : Window
         nav = n;
         RefreshMenu();
         return n;
+    }
+
+    /// Shows what matches over the page you were on; clearing the box, or Back, returns to it.
+    void Search(string q)
+    {
+        if (TopPage is SearchPage p)
+        {
+            if (q.Length >= 2) p.Search(q);
+            else if (q.Length == 0) Back();
+        }
+        else if (q.Length >= 2) Push(new SearchPage(q));
     }
 
     void FocusSearch() => search?.Focus(FocusState.Keyboard);
@@ -213,37 +244,30 @@ sealed class MainWindow : Window
     {
         if (nav == null) return;
         var libs = State.Libraries;
-        var key = string.Join("|", libs.Select(l => l.Id + l.Name)) + $"|{State.CanStream}|{State.HasLiveTv}|{State.IsAdmin}";
+        var key = string.Join("|", libs.Select(l => l.Id + l.Name)) + $"|{State.CanStream}|{State.HasLiveTv}";
         if (key == menuShape) return;
         menuShape = key;
         nav.MenuItems.Clear();
+        // The same pages in the same order as every Wren TV app.
         nav.MenuItems.Add(Item("Home", "\uE80F", "home"));
-        nav.MenuItems.Add(Item("Watchlist", "\uE728", "watchlist"));
-        if (State.HasLiveTv) nav.MenuItems.Add(Item("Live TV", "\uE93E", "live"));
         if (State.CanStream)
         {
             nav.MenuItems.Add(Item("Movies", "\uE8B2", "movies"));
             nav.MenuItems.Add(Item("TV Shows", "\uE7F4", "shows"));
-            nav.MenuItems.Add(Item("Collections", "\uE8F1", "collections"));
-            nav.MenuItems.Add(Item("Calendar", "\uE787", "calendar"));
         }
         else
         {
-            nav.MenuItems.Add(Item("Collections", "\uE8F1", "collections"));
-            if (libs.Any(l => l.Type == "shows")) nav.MenuItems.Add(Item("Calendar", "\uE787", "calendar"));
-            if (libs.Count > 0)
-            {
-                nav.MenuItems.Add(new NavigationViewItemHeader { Content = "Libraries" });
-                foreach (var l in libs) nav.MenuItems.Add(Item(l.Name, l.Glyph, "lib:" + l.Id));
-            }
+            foreach (var l in libs) nav.MenuItems.Add(Item(l.Name, l.Glyph, "lib:" + l.Id));
         }
+        if (State.HasLiveTv) nav.MenuItems.Add(Item("Live TV", "\uE93E", "live"));
+        nav.MenuItems.Add(Item("Collections", "\uE8F1", "collections"));
+        if (State.CanStream || libs.Any(l => l.Type == "shows")) nav.MenuItems.Add(Item("Calendar", "\uE787", "calendar"));
+        nav.MenuItems.Add(Item("Watchlist", "\uE728", "watchlist"));
         nav.FooterMenuItems.Clear();
-        if (State.IsAdmin) nav.FooterMenuItems.Add(Item("Server", "", "admin"));
-        nav.FooterMenuItems.Add(Item("Layouts", "\uE8A9", "layouts"));
         nav.FooterMenuItems.Add(Item("Settings", "", "settings"));
         MarkSelected();
         // The section shown went away (e.g. live TV was turned off).
-        if (section is { } s && s != "search" && Find(s) == null) Select("home");
+        if (section is { } s && Find(s) == null) Select("home");
     }
 
     NavigationViewItem? Find(string tag) =>
@@ -268,9 +292,7 @@ sealed class MainWindow : Window
             "shows" => new RowsPage("shows", "TV Shows", () => new BrowsePage("show"), () => new BrowsePage("show")),
             "collections" => new CollectionsPage(),
             "calendar" => new CalendarPage(),
-            "layouts" => new LayoutsPage(),
             "live" => new LiveTvPage(),
-            "admin" => new AdminPage(),
             "settings" => new SettingsPage(),
             _ when tag.StartsWith("lib:") && State.Libraries.FirstOrDefault(l => "lib:" + l.Id == tag) is { } lib => new RowsPage("library:" + lib.Id, lib.Name, () => new LibraryPage(lib), () => new LibraryPage(lib)),
             _ => null,
@@ -278,9 +300,12 @@ sealed class MainWindow : Window
         if (page == null) return;
         section = tag;
         stack.Clear();
+        ClearSearch();
         MarkSelected();
         Push(page);
     }
+
+    void ClearSearch() { if (search != null) search.Text = ""; }
 
     public void OpenLibrary(Library lib) => Select("lib:" + lib.Id, force: true);
 
@@ -297,6 +322,7 @@ sealed class MainWindow : Window
     public bool Back()
     {
         if (stack.Count <= 1) return false;
+        if (TopPage is SearchPage) ClearSearch();
         stack.RemoveAt(stack.Count - 1);
         ShowTop();
         return true;

@@ -65,6 +65,10 @@ function show(path) {
     const t = tints.get(url) || tintOf(pic);
     if (t) { tints.set(url, t); root.style.setProperty('--amb-tint', t); }
   };
+  // The art can come from another address (watch.wrentv.com), and its colour can
+  // only be read when that server allows it. Without that, it's still shown.
+  pic.crossOrigin = 'anonymous';
+  pic.onerror = () => { if (pic.crossOrigin) { pic.removeAttribute('crossorigin'); pic.src = url; } };
   pic.src = url;
 }
 

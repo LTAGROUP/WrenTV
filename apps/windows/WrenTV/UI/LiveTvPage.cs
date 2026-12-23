@@ -23,13 +23,13 @@ sealed class LiveTvPage : Page
 {
     static readonly (string Key, string Name)[] Genres =
         [("sports", "Sports"), ("news", "News"), ("movies", "Movies"), ("kids", "Kids"), ("music", "Music"), ("entertainment", "Entertainment")];
-    static readonly SolidColorBrush LiveRed = new(Windows.UI.Color.FromArgb(255, 0xD7, 0x26, 0x3D));
-    static readonly SolidColorBrush StarGold = new(Windows.UI.Color.FromArgb(255, 0xF5, 0xC4, 0x51));
+    static readonly SolidColorBrush LiveRed = new(Tokens.Live);
+    static readonly SolidColorBrush StarGold = new(Tokens.Star);
 
     /// "all", "favorites", "recent", "genre:<kind>" or "group:<name>"; kept while the app runs.
     static string filter = "all";
     /// "overview" or "guide"; kept while the app runs.
-    static string view = "overview";
+    static string view = Store.GetString("liveView") ?? "overview";
     /// With more than one provider, the id of the one the guide shows ("" for all); kept while the app runs.
     static string provider = "";
 
@@ -53,7 +53,9 @@ sealed class LiveTvPage : Page
     readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(30) };
     // Rebuilt in place as the filter, search or clock changes, so the search box keeps its text and focus.
     Grid hero = new();
+    StackPanel header = new();
     StackPanel chips = new();
+    TextBox search = new();
     StackPanel list = new();
     StackPanel overview = new();
     ScrollViewer body = new();
@@ -92,7 +94,7 @@ sealed class LiveTvPage : Page
     protected override async Task<UIElement> Build()
     {
         await Fetch();
-        if (channels.Count == 0) return Ui.Empty("", "No channels", "Add an M3U playlist in the server's Live TV settings.");
+        if (channels.Count == 0) return Ui.Empty("", "No channels", App.State.IsAdmin ? "Add a channel list in the server's web console." : "The server owner hasn't added any channels yet.");
         picked = recents.Select(Find).FirstOrDefault(c => c != null) ?? channels[0];
         hero = new Grid { ColumnSpacing = 28, Margin = new Thickness(Gutter, 0, Gutter, 0) };
         chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -104,15 +106,14 @@ sealed class LiveTvPage : Page
         for (var i = 0; i < 3; i++) g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        var header = new Grid { Margin = new Thickness(Gutter, 0, Gutter, 0) };
-        header.Children.Add(Ui.Column(4, Ui.Title("Live TV", 30), count));
-        var search = new TextBox
+        header = Ui.Row(20);
+        header.Margin = new Thickness(Gutter, 0, Gutter, 0);
+        search = new TextBox
         {
             PlaceholderText = "Search channels and shows",
-            Width = 340,
-            HorizontalAlignment = HorizontalAlignment.Right,
+            Width = 280,
             VerticalAlignment = VerticalAlignment.Center,
-            CornerRadius = new CornerRadius(18),
+            CornerRadius = new CornerRadius(16),
             Text = query,
         };
         search.TextChanged += async (_, _) =>
@@ -130,7 +131,6 @@ sealed class LiveTvPage : Page
             }
             catch { }
         };
-        header.Children.Add(search);
         g.Children.Add(header);
 
         Grid.SetRow(hero, 1);
@@ -201,7 +201,7 @@ sealed class LiveTvPage : Page
     }
 
     /// The overview shows unless the guide is picked or there's a search.
-    bool Overview => view == "overview" && query.Length == 0;
+    bool Overview => view == "overview";
 
     /// The overview's picked card, or its first.
     LiveTile? HeroTile() => pickTile ?? shelves?.SelectMany(s => s.Tiles).FirstOrDefault(t => Find(t.ChannelId) != null);
@@ -329,7 +329,7 @@ sealed class LiveTvPage : Page
         var fav = favorites.Contains(c.Id);
         var actions = Ui.Row(10,
             Ui.Button("Watch live", () => Watch(c), "", accent: true),
-            Ui.Button(fav ? "Favorite" : "Add to Favorites", () => ToggleFavorite(c), fav ? "" : ""));
+            Ui.Button(fav ? "Favorite" : "Add to favorites", () => ToggleFavorite(c), fav ? "" : ""));
         if (p != null) actions.Children.Add(FollowButton(p.Title));
         actions.Margin = new Thickness(0, 6, 0, 0);
         info.Children.Add(actions);
@@ -394,7 +394,7 @@ sealed class LiveTvPage : Page
         var fav = favorites.Contains(c.Id);
         var actions = Ui.Row(10,
             Ui.Button(upcoming ? $"Watch {c.Name} now" : "Watch live", () => Watch(c), "\uE768", accent: true),
-            Ui.Button(fav ? "Favorite" : "Add to Favorites", () => ToggleFavorite(c), fav ? "\uE735" : "\uE734"));
+            Ui.Button(fav ? "Favorite" : "Add to favorites", () => ToggleFavorite(c), fav ? "\uE735" : "\uE734"));
         if (p != null && t.Matchup == null) actions.Children.Add(FollowButton(p.Title));
         actions.Margin = new Thickness(0, 6, 0, 0);
         info.Children.Add(actions);
@@ -468,64 +468,32 @@ sealed class LiveTvPage : Page
 
     void RenderChips()
     {
+        header.Children.Clear();
+        header.Children.Add(Ui.Title("Live TV", 30));
+        header.Children.Add(Ui.Switch(view, key =>
+        {
+            view = key;
+            Store.Set("liveView", key);
+            query = search.Text = "";
+            Repaint();
+            if (key == "overview" && shelves == null) _ = LoadOverview();
+        }, ("overview", "Overview", "\uF0E2"), ("guide", "Guide", "\uE8FD")));
         chips.Children.Clear();
-        void ViewChip(string key, string label, string glyph)
-        {
-            var b = new ToggleButton
-            {
-                Content = Ui.Label(glyph, label),
-                IsChecked = view == key,
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(14, 6, 14, 6),
-            };
-            b.Click += (_, _) =>
-            {
-                view = key;
-                Repaint();
-                if (key == "overview" && shelves == null) _ = LoadOverview();
-            };
-            chips.Children.Add(b);
-        }
-        ViewChip("overview", "Overview", "\uF0E2");
-        ViewChip("guide", "Guide", "\uE8FD");
+        // Filters and channel search belong to the guide.
         if (view == "overview") return;
-        chips.Children.Add(new AppBarSeparator());
+        chips.Children.Add(search);
         if (providers.Count > 1)
-        {
-            var menu = new MenuFlyout();
-            void Pick(string id, string label)
+            chips.Children.Add(Ui.ChipMenu("\uE774", new[] { ("", "All providers") }.Concat(providers.Select(p => (p.Id, p.Name))), ChosenProvider?.Id ?? "", id =>
             {
-                var m = new ToggleMenuFlyoutItem { Text = label, IsChecked = (ChosenProvider?.Id ?? "") == id };
-                m.Click += (_, _) =>
-                {
-                    provider = id;
-                    // A group belongs to one provider's playlist.
-                    if (filter.StartsWith("group:")) filter = "all";
-                    RenderChips();
-                    RenderList();
-                };
-                menu.Items.Add(m);
-            }
-            Pick("", "All providers");
-            foreach (var p in providers) Pick(p.Id, p.Name);
-            chips.Children.Add(new DropDownButton
-            {
-                Content = ChosenProvider?.Name ?? "All providers",
-                Flyout = menu,
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(14, 6, 14, 6),
-            });
-        }
+                provider = id;
+                // A group belongs to one provider's playlist.
+                if (filter.StartsWith("group:")) filter = "all";
+                RenderChips();
+                RenderList();
+            }));
         void Chip(string key, string label, string? glyph = null)
         {
-            var b = new ToggleButton
-            {
-                Content = glyph == null ? label : Ui.Label(glyph, label),
-                IsChecked = filter == key,
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(14, 6, 14, 6),
-            };
-            b.Click += (_, _) => { filter = key; RenderChips(); RenderList(); };
+            var b = Ui.Chip(label, filter == key && query.Length == 0, () => { filter = key; query = search.Text = ""; RenderChips(); RenderList(); }, glyph);
             chips.Children.Add(b);
         }
         Chip("all", "All channels");
@@ -536,22 +504,8 @@ sealed class LiveTvPage : Page
 
         var groups = Mine().Select(c => c.Group).Where(g => !string.IsNullOrEmpty(g)).Distinct().Cast<string>().ToList();
         if (groups.Count > 1)
-        {
-            var menu = new MenuFlyout();
-            foreach (var x in groups)
-            {
-                var m = new ToggleMenuFlyoutItem { Text = x, IsChecked = filter == $"group:{x}" };
-                m.Click += (_, _) => { filter = $"group:{x}"; RenderChips(); RenderList(); };
-                menu.Items.Add(m);
-            }
-            chips.Children.Add(new DropDownButton
-            {
-                Content = filter.StartsWith("group:") ? filter[6..] : "Groups",
-                Flyout = menu,
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(14, 6, 14, 6),
-            });
-        }
+            chips.Children.Add(Ui.ChipMenu("\uE8B7", new[] { ("all", "Groups") }.Concat(groups.Select(x => ("group:" + x, x))), filter.StartsWith("group:") ? filter : "all",
+                k => { filter = k; query = search.Text = ""; RenderChips(); RenderList(); }));
     }
 
     // ---------- overview ----------
@@ -908,7 +862,7 @@ sealed class LiveTvPage : Page
         var watch = new MenuFlyoutItem { Text = "Watch", Icon = new FontIcon { Glyph = "" } };
         watch.Click += (_, _) => Watch(c, shelf);
         var fav = favorites.Contains(c.Id);
-        var star = new MenuFlyoutItem { Text = fav ? "Remove from Favorites" : "Add to Favorites", Icon = new FontIcon { Glyph = fav ? "" : "" } };
+        var star = new MenuFlyoutItem { Text = fav ? "Remove from Favorites" : "Add to favorites", Icon = new FontIcon { Glyph = fav ? "" : "" } };
         star.Click += (_, _) => ToggleFavorite(c);
         menu.Items.Add(watch);
         menu.Items.Add(star);

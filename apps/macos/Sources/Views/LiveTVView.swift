@@ -42,7 +42,7 @@ struct LiveTVView: View {
     }
 
     static let span: TimeInterval = 2 * 3600
-    static let channelColumn: CGFloat = 240
+    static let channelColumn: CGFloat = 256
     static let rowHeight: CGFloat = 64
 
     static func halfHour(_ d: Date) -> Date {
@@ -103,7 +103,7 @@ struct LiveTVView: View {
     }
 
     /// The overview shows unless the guide is picked or there's a search.
-    private var overview: Bool { view == "overview" && !searching }
+    private var overview: Bool { view == "overview" }
 
     private func channel(_ t: LiveTile) -> LiveChannel? { channels.first { $0.id == t.channelId } }
 
@@ -127,6 +127,13 @@ struct LiveTVView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            HStack(spacing: 20) {
+                Text("Live TV").font(.heading(size: 30)).foregroundStyle(Color.wrenText)
+                LiveViewSwitch(view: Binding(get: { view }, set: { query = ""; view = $0 }))
+                Spacer()
+            }
+            .padding(.horizontal, 28)
+            .padding(.bottom, 4)
             if !loaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error, channels.isEmpty {
@@ -134,18 +141,15 @@ struct LiveTVView: View {
                     .frame(maxHeight: .infinity)
             } else if channels.isEmpty {
                 ContentUnavailableView("No channels", systemImage: "antenna.radiowaves.left.and.right",
-                                       description: Text(state.isAdmin ? "Add an IPTV playlist on the server's web dashboard under Settings → Live TV."
+                                       description: Text(state.isAdmin ? "Add a channel list in the server's web console."
                                                          : "The server owner hasn't added any channels yet."))
                     .frame(maxHeight: .infinity)
             } else if overview {
-                if let t = heroTile, let ch = channel(t) { tileHero(t, ch) }
-                header
-                Divider()
+                if let t = heroTile, let ch = channel(t) { tileHero(t, ch).padding(.bottom, 14) }
                 overviewShelves
             } else {
                 hero
                 header
-                Divider()
                 if shown.isEmpty {
                     if searching {
                         ContentUnavailableView.search(text: query).frame(maxHeight: .infinity)
@@ -161,17 +165,6 @@ struct LiveTVView: View {
             }
         }
         .navigationTitle("Live TV")
-        .navigationSubtitle(loaded && !channels.isEmpty && !overview ? "\(shown.count) channel\(shown.count == 1 ? "" : "s")" : "")
-        .toolbar {
-            ToolbarItem {
-                Picker("View", selection: $view) {
-                    Text("Overview").tag("overview")
-                    Text("Guide").tag("guide")
-                }
-                .pickerStyle(.segmented)
-                .help("Show the overview or the guide")
-            }
-        }
         .task(id: state.refreshTick) { await load() }
         .task(id: "\(view)|\(state.refreshTick)|\(state.liveShows.count)|\(state.liveFavorites.count)|\(state.liveRecents.first ?? "")") {
             guard view == "overview" else { return }
@@ -225,7 +218,9 @@ struct LiveTVView: View {
                 .frame(width: 400)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .shadow(color: .black.opacity(0.4), radius: 14, y: 8)
-                .onTapGesture(count: 2) { play(ch) }
+                .contentShape(Rectangle())
+                .onTapGesture { play(ch) }
+                .help("Watch \(ch.name)")
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) {
@@ -235,7 +230,7 @@ struct LiveTVView: View {
                             if let n = ch.number { Text("Channel \(n)").font(.caption).foregroundStyle(.secondary) }
                         }
                     }
-                    Text(p?.title ?? ch.name).font(.title.bold()).lineLimit(2)
+                    Text(p?.title ?? ch.name).font(.heading(.title)).lineLimit(2)
                     if let p {
                         HStack(spacing: 8) {
                             if p.isLive { LiveBadge(text: "LIVE", color: .red) }
@@ -258,7 +253,7 @@ struct LiveTVView: View {
                     }
                     HStack(spacing: 10) {
                         Button { play(ch) } label: { Label("Watch live", systemImage: "play.fill") }
-                            .buttonStyle(.borderedProminent).tint(.wrenEmber)
+                            .buttonStyle(.primaryCapsule)
                         favoriteButton(ch)
                         if let p { followButton(p.title) }
                     }
@@ -270,7 +265,7 @@ struct LiveTVView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 28)
             .padding(.top, 16)
             .padding(.bottom, 6)
         }
@@ -281,6 +276,7 @@ struct LiveTVView: View {
         return Button { toggleFavorite(ch) } label: {
             Label(on ? "Favorite" : "Add to favorites", systemImage: on ? "star.fill" : "star")
         }
+        .buttonStyle(.glassCapsule)
         .help(on ? "Remove from favorites" : "Add to favorites")
     }
 
@@ -289,6 +285,7 @@ struct LiveTVView: View {
         return Button { state.toggleLiveShow(title) } label: {
             Label(on ? "Following" : "Follow show", systemImage: on ? "checkmark" : "plus")
         }
+        .buttonStyle(.glassCapsule)
         .help(on ? "Stop following \(title)" : "Gather \(title) under Your shows")
     }
 
@@ -306,38 +303,23 @@ struct LiveTVView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            if overview {
-                Spacer()
-            } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     if providers.count > 1 {
-                        Menu {
-                            Button("All providers") { pickProvider("") }
-                            ForEach(providers) { p in Button(p.name) { pickProvider(p.id) } }
-                        } label: {
-                            Text(chosenProvider?.name ?? "All providers")
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
+                        ChipMenu(symbol: "antenna.radiowaves.left.and.right", options: [("", "All providers")] + providers.map { ($0.id, $0.name) },
+                                 selection: Binding(get: { chosenProvider?.id ?? "" }, set: { pickProvider($0) }))
                     }
                     Chip("All channels", selected: filter == "all" && !searching) { set("all") }
-                    Chip("★ Favorites", selected: filter == "favorites" && !searching) { set("favorites") }
+                    Chip("Favorites", selected: filter == "favorites" && !searching) { set("favorites") }
                     if !state.liveRecents.isEmpty {
                         Chip("Recent", selected: filter == "recent" && !searching) { set("recent") }
                     }
                     ForEach(genres) { g in Chip(g.name, selected: filter == "genre:\(g.rawValue)" && !searching) { set("genre:\(g.rawValue)") } }
                     if groups.count > 1 {
-                        Menu {
-                            ForEach(groups, id: \.self) { g in Button(g) { set("group:\(g)") } }
-                        } label: {
-                            Text(filter.hasPrefix("group:") ? String(filter.dropFirst(6)) : "Groups")
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
+                        ChipMenu(symbol: "folder", options: [("", "Groups")] + groups.map { ("group:" + $0, $0) },
+                                 selection: Binding(get: { filter.hasPrefix("group:") ? filter : "" }, set: { set($0.isEmpty ? "all" : $0) }))
                     }
                 }
-            }
             }
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -350,7 +332,6 @@ struct LiveTVView: View {
             .padding(.horizontal, 10)
             .frame(width: 260, height: 28)
             .background(.white.opacity(0.07), in: Capsule())
-            if !overview {
             Button { page(-1) } label: { Image(systemName: "chevron.left") }
                 .help("Earlier")
                 .disabled(windowStart <= Self.halfHour(now))
@@ -358,9 +339,8 @@ struct LiveTVView: View {
                 .disabled(windowStart == Self.halfHour(now))
             Button { page(1) } label: { Image(systemName: "chevron.right") }
                 .help("Later")
-            }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 28)
         .padding(.vertical, 10)
     }
 
@@ -404,8 +384,8 @@ struct LiveTVView: View {
         HStack(spacing: 0) {
             Text(Calendar.current.isDateInToday(windowStart) ? "Today" : windowStart.formatted(.dateTime.weekday(.wide).month().day()))
                 .font(.caption.bold()).foregroundStyle(.secondary)
-                .frame(width: Self.channelColumn - 20, alignment: .leading)
-                .padding(.leading, 20)
+                .frame(width: Self.channelColumn - 28, alignment: .leading)
+                .padding(.leading, 28)
             ZStack(alignment: .topLeading) {
                 ForEach(0..<4, id: \.self) { i in
                     let t = windowStart.addingTimeInterval(Double(i) * 1800)
@@ -417,7 +397,7 @@ struct LiveTVView: View {
             .frame(width: width, alignment: .leading)
         }
         .frame(height: 30)
-        .background(.bar)
+        .background(Color.wrenBackground)
     }
 
     @ViewBuilder
@@ -455,7 +435,7 @@ struct LiveTVView: View {
         .background(pick?.channel == ch.id ? Color.white.opacity(0.04) : .clear)
         .contextMenu {
             Button("Watch \(ch.name)") { play(ch) }
-            Button(state.liveFavorites.contains(ch.id) ? "Remove from Favorites" : "Add to Favorites") { toggleFavorite(ch) }
+            Button(state.liveFavorites.contains(ch.id) ? "Remove from favorites" : "Add to favorites") { toggleFavorite(ch) }
             if let p = program(on: ch, at: now) {
                 Button(state.followsShow(p.title) ? "Stop Following “\(p.title)”" : "Follow “\(p.title)”") { state.toggleLiveShow(p.title) }
             }
@@ -486,7 +466,7 @@ struct LiveTVView: View {
             .buttonStyle(.plain)
             .help(fav ? "Remove from favorites" : "Add to favorites")
         }
-        .padding(.leading, 20)
+        .padding(.leading, 28)
         .padding(.trailing, 12)
         .frame(width: Self.channelColumn, height: Self.rowHeight)
     }
@@ -640,7 +620,9 @@ struct LiveTVView: View {
             .frame(width: 400)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .shadow(color: .black.opacity(0.4), radius: 14, y: 8)
-            .onTapGesture(count: 2) { play(ch) }
+            .contentShape(Rectangle())
+                .onTapGesture { play(ch) }
+                .help("Watch \(ch.name)")
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
@@ -650,7 +632,7 @@ struct LiveTVView: View {
                         if let n = ch.number { Text("Channel \(n)").font(.caption).foregroundStyle(.secondary) }
                     }
                 }
-                Text(t.matchup?.title() ?? p?.title ?? ch.name).font(.title.bold()).lineLimit(2)
+                Text(t.matchup?.title() ?? p?.title ?? ch.name).font(.heading(.title)).lineLimit(2)
                 if let p {
                     HStack(spacing: 8) {
                         TileBadges(tile: t, now: now)
@@ -665,7 +647,7 @@ struct LiveTVView: View {
                 }
                 HStack(spacing: 10) {
                     Button { play(ch) } label: { Label(upcoming ? "Watch \(ch.name) now" : "Watch live", systemImage: "play.fill") }
-                        .buttonStyle(.borderedProminent).tint(.wrenEmber)
+                        .buttonStyle(.primaryCapsule)
                     favoriteButton(ch)
                     if let p, t.matchup == nil { followButton(p.title) }
                 }
@@ -673,7 +655,7 @@ struct LiveTVView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 28)
         .padding(.top, 16)
         .padding(.bottom, 6)
     }
@@ -690,14 +672,14 @@ struct LiveTVView: View {
                     LazyVStack(alignment: .leading, spacing: 22) {
                         ForEach(shelves) { sh in
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(sh.title).font(.title3.bold()).padding(.horizontal, 20)
+                                Text(sh.title).font(.heading(.title3)).padding(.horizontal, 28)
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     LazyHStack(alignment: .top, spacing: 14) {
                                         ForEach(sh.tiles) { t in
                                             if let ch = channel(t) { tileCard(t, ch, shelf: sh.tiles) }
                                         }
                                     }
-                                    .padding(.horizontal, 20)
+                                    .padding(.horizontal, 28)
                                 }
                             }
                         }
@@ -914,7 +896,7 @@ struct LiveBadge: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: small ? 9 : 10, weight: .heavy))
+            .font(.heading(size: small ? 9 : 10))
             .tracking(0.6)
             .foregroundStyle(.white)
             .padding(.horizontal, small ? 4 : 6)

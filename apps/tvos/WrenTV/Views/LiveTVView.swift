@@ -98,6 +98,13 @@ struct LiveTVView: View {
         Group {
             if !channels.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 44) {
+                        Text("Live TV").font(.heading(.title2))
+                        viewSwitch
+                        Spacer()
+                    }
+                    .padding(.horizontal, TV.gutter)
+                    .focusSection()
                     if overview {
                         if let t = heroTile, let ch = channel(t) {
                             TileHero(tile: t, channel: ch, now: now, preview: preview, favorite: state.liveFavorites.contains(ch.id))
@@ -112,7 +119,8 @@ struct LiveTVView: View {
                     }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 18) {
-                            filters
+                            // Filters and channel search belong to the guide.
+                            if !overview { filters }
                             if overview {
                                 overviewShelves
                             } else {
@@ -125,7 +133,7 @@ struct LiveTVView: View {
                                         .contextMenu {
                                             Button("Watch", systemImage: "play.fill") { play(ch) }
                                             let fav = state.liveFavorites.contains(ch.id)
-                                            Button(fav ? "Remove from Favorites" : "Add to Favorites",
+                                            Button(fav ? "Remove from favorites" : "Add to favorites",
                                                    systemImage: fav ? "star.slash" : "star") { toggleFavorite(ch) }
                                             if let p = programs(ch).first(where: { $0.startDate <= now && now < $0.endDate }) {
                                                 followButton(p.title)
@@ -149,7 +157,7 @@ struct LiveTVView: View {
             } else if let error {
                 EmptyState(title: "Couldn't load channels", message: error, symbol: "wifi.exclamationmark")
             } else if loaded {
-                EmptyState(title: "No channels", message: "Add an IPTV playlist on the server's web dashboard under Settings → Live TV.",
+                EmptyState(title: "No channels", message: "Add channels in the server's web console.",
                            symbol: "dot.radiowaves.left.and.right")
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -206,24 +214,31 @@ struct LiveTVView: View {
         }
     }
 
+    /// Overview or Guide: one large control, the open one in ember, first below the tabs.
+    private var viewSwitch: some View {
+        HStack(spacing: 8) {
+            ForEach([("overview", "Overview", "square.grid.2x2"), ("guide", "Guide", "list.bullet.rectangle")], id: \.0) { id, name, symbol in
+                Button { view = id } label: { Label(name, systemImage: symbol) }
+                    .buttonStyle(ChipStyle(on: view == id))
+                    .focused($focus, equals: "v:\(id)")
+            }
+        }
+        .padding(8)
+        .background(.white.opacity(0.08), in: .capsule)
+    }
+
     private var filters: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 20) {
-                Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
-                chip("Overview", icon: "square.grid.2x2", selected: overview) { view = "overview" }
-                    .focused($focus, equals: "v:overview")
-                chip("Guide", icon: "list.bullet", selected: !overview) { view = "guide" }
-                    .focused($focus, equals: "v:guide")
-                if !overview {
-                Divider().frame(height: 40)
+                Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }.buttonStyle(ChipStyle())
                 if providers.count > 1 {
                     Menu {
                         Button("All providers") { pickProvider("") }
                         ForEach(providers) { p in Button(p.name) { pickProvider(p.id) } }
                     } label: {
                         Label(chosenProvider?.name ?? "All providers", systemImage: "chevron.down")
-                            .foregroundStyle(chosenProvider != nil ? Color.wrenEmber : .primary)
                     }
+                    .buttonStyle(ChipStyle(on: chosenProvider != nil))
                 }
                 chip("All", selected: filter == "all") { filter = "all" }
                 chip("Favorites", icon: "star.fill", selected: filter == "favorites") { filter = "favorites" }
@@ -236,9 +251,8 @@ struct LiveTVView: View {
                         ForEach(groups, id: \.self) { g in Button(g) { filter = "group:\(g)" } }
                     } label: {
                         Label(filter.hasPrefix("group:") ? String(filter.dropFirst(6)) : "Groups", systemImage: "chevron.down")
-                            .foregroundStyle(filter.hasPrefix("group:") ? Color.wrenEmber : .primary)
                     }
-                }
+                    .buttonStyle(ChipStyle(on: filter.hasPrefix("group:")))
                 }
             }
             .padding(.horizontal, TV.gutter)
@@ -330,11 +344,11 @@ struct LiveTVView: View {
     private func chip(_ title: String, icon: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                if let icon { Image(systemName: icon).foregroundStyle(title == "Favorites" ? Color.yellow : selected ? Color.wrenEmber : Color.secondary) }
-                Text(title).fontWeight(selected ? .bold : .regular)
+                if let icon { Image(systemName: icon) }
+                Text(title)
             }
-            .foregroundStyle(selected ? Color.wrenEmber : .primary)
         }
+        .buttonStyle(ChipStyle(on: selected))
     }
 
     private func programs(_ ch: LiveChannel) -> [LiveProgram] {
@@ -409,7 +423,7 @@ private struct LiveHero: View {
                         .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                     if favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
                 }
-                Text(current?.title ?? channel.name).font(.title2.bold()).lineLimit(2)
+                Text(current?.title ?? channel.name).font(.heading(.title2)).lineLimit(2)
                 if let p = current {
                     HStack(spacing: 12) {
                         if p.isLive { LiveBadge(text: "LIVE", color: .red) }
@@ -505,7 +519,7 @@ private struct TileHero: View {
                         .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                     if favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
                 }
-                Text(tile.matchup?.title() ?? p?.title ?? channel.name).font(.title2.bold()).lineLimit(2)
+                Text(tile.matchup?.title() ?? p?.title ?? channel.name).font(.heading(.title2)).lineLimit(2)
                 if let p {
                     Text([p.episode, tvTiming(p, now: now)].compactMap { $0 }.joined(separator: "  ·  "))
                         .font(.callout).foregroundStyle(.secondary).lineLimit(1)
@@ -626,7 +640,7 @@ private struct TeamMark: View {
                 RemoteImage(url: url, contentMode: .fit).frame(width: size, height: size)
             } else {
                 Text(String(team.name.split(separator: " ").prefix(2).compactMap(\.first)).uppercased())
-                    .font(.title3.bold()).foregroundStyle(.white)
+                    .font(.heading(.title3)).foregroundStyle(.white)
                     .frame(width: size, height: size)
                     .background(.white.opacity(0.16), in: Circle())
             }

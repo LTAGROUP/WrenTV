@@ -13,6 +13,7 @@ struct PreferencesView: View {
     @State private var loaded = false
     @State private var status: String?
     @State private var links = TrackerLinks()
+    @State private var confirmSignOut = false
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
 
     /// ISO 639-1 codes the server understands, shown in the user's language.
@@ -27,8 +28,16 @@ struct PreferencesView: View {
 
     var body: some View {
         Form {
+            Section("Account") {
+                LabeledContent("Signed in as", value: state.accountEmail ?? state.user?.displayName ?? "")
+                if let server = state.server { LabeledContent("Server", value: server.name) }
+                if state.account != nil {
+                    Button("Switch server") { state.switchServer() }
+                }
+                NavigationLink(value: PageRoute.linkTV) { Text("Sign in a TV") }
+            }
             Section {
-                Picker("Preferred audio language", selection: $audioLanguage) {
+                Picker("Audio", selection: $audioLanguage) {
                     Text("File's default track").tag("")
                     Divider()
                     ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
@@ -69,6 +78,7 @@ struct PreferencesView: View {
                     .foregroundStyle(.secondary)
             }
             Section {
+                NavigationLink(value: LayoutsRoute()) { Text("Page layouts") }
                 Picker("Poster size", selection: $posterSize) {
                     ForEach(PosterSize.allCases) { Text($0.label).tag($0.rawValue) }
                 }
@@ -78,8 +88,19 @@ struct PreferencesView: View {
                 Text("How big posters and tiles are. Saved to your account, so every app you sign in to uses it.").foregroundStyle(.secondary)
             }
             ForEach(Tracker.allCases) { TrackerSection(tracker: $0, links: links) }
+            Section {
+                Button("Sign out", role: .destructive) { confirmSignOut = true }
+            } header: {
+                Text("This device")
+            } footer: {
+                Text("Downloads stay on this device.")
+            }
         }
         .navigationTitle("Settings")
+        .confirmationDialog(state.account != nil ? "Sign out of your Wren TV account?" : "Sign out of \(state.server?.name ?? "this server")?",
+                            isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { state.signOut() }
+        }
         .task(id: "\(state.user?.id ?? "") \(links.tick)") { await links.watch(state.api) }
         .task(id: state.user?.id) {
             guard let api = state.api else { return }

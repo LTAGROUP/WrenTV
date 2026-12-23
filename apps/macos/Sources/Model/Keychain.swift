@@ -2,14 +2,17 @@ import Foundation
 import Security
 
 enum Keychain {
-    private static let service = "com.wrentv.mac"
+    /// A build under another bundle id keeps its own sign-ins, so testing one
+    /// doesn't touch the installed app's.
+    private static let service = Bundle.main.bundleIdentifier ?? release
+    private static let release = "com.wrentv.mac"
     /// Items saved before the rename. They're copied on first read and
     /// removed on sign-out, so existing sign-ins carry over.
     private static let legacyService = "com.haven.mac"
 
     static func get(_ account: String) -> String? {
         if let v = read(account, service: service) { return v }
-        guard let v = read(account, service: legacyService) else { return nil }
+        guard service == release, let v = read(account, service: legacyService) else { return nil }
         set(v, for: account)
         return v
     }
@@ -26,7 +29,7 @@ enum Keychain {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: account]
         SecItemDelete(q as CFDictionary)
-        if value == nil {
+        if value == nil, service == release {
             let legacy: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                          kSecAttrService as String: legacyService, kSecAttrAccount as String: account]
             SecItemDelete(legacy as CFDictionary)

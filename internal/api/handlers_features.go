@@ -43,6 +43,7 @@ func (s *Server) handlePatchPrefs(w http.ResponseWriter, r *http.Request) {
 		WatchedPercent   *int    `json:"watchedPercent"`
 		ContinueAfter    *int    `json:"continueAfter"`
 		PosterSize       *string `json:"posterSize"`
+		HideWatched      *bool   `json:"hideWatched"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -73,6 +74,9 @@ func (s *Server) handlePatchPrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.ContinueAfter = *req.ContinueAfter
+	}
+	if req.HideWatched != nil {
+		p.HideWatched = *req.HideWatched
 	}
 	if req.PosterSize != nil {
 		switch *req.PosterSize {
@@ -385,11 +389,30 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 	}
 	// Grouped into shelves, each in the usual order.
 	sort.SliceStable(out, func(i, j int) bool { return db.GroupRank(out[i].Group) < db.GroupRank(out[j].Group) })
+	if q != "" && lib == "" {
+		name := r.URL.Query().Get("q")
+		for _, c := range s.searchTMDBCollections(r, name, cs) {
+			c.Active, c.Group = true, c.GroupOf()
+			out = append(out, shownCollection(r, c))
+		}
+		sort.SliceStable(out, func(i, j int) bool { return nameRank(out[i].Name, name) < nameRank(out[j].Name, name) })
+	}
 	writeJSON(w, 200, out)
 }
 
 func (s *Server) collectionFor(r *http.Request) (*db.Collection, bool) {
-	c, err := s.DB.GetCollection(r.Context(), chi.URLParam(r, "id"))
+	id := chi.URLParam(r, "id")
+	if n, ok := strings.CutPrefix(id, tmdbCollectionPrefix); ok {
+		tid, _ := strconv.Atoi(n)
+		// One saved since it was found opens as saved, or not at all if it's
+		// hidden from this viewer.
+		if c, err := s.DB.CollectionByTMDB(r.Context(), "collection", tid); err == nil {
+			return c, visibleCollection(r, c)
+		}
+		c := s.tmdbCollection(r.Context(), tid)
+		return c, c != nil
+	}
+	c, err := s.DB.GetCollection(r.Context(), id)
 	if err != nil || !visibleCollection(r, c) {
 		return nil, false
 	}

@@ -35,15 +35,18 @@ sealed class Ambient : Grid
 
     /// Called as the pointer moves over a card: the page shows that title's
     /// art once the pointer settles, so skimming a row doesn't flash every poster.
-    public static void Hover(string? backdrop)
+    /// entry is what the page's banner then says.
+    public static void Hover(string? backdrop, Func<HeroEntry>? entry = null)
     {
-        if (string.IsNullOrEmpty(backdrop)) return;
+        if (string.IsNullOrEmpty(backdrop) && entry == null) return;
         pending?.Cancel();
         var cts = pending = new CancellationTokenSource();
         App.OnUi(async () =>
         {
             try { await Task.Delay(260, cts.Token); } catch { return; }
-            App.Shell?.TopPage?.Backdrop?.Show(backdrop);
+            var page = App.Shell?.TopPage;
+            if (!string.IsNullOrEmpty(backdrop)) page?.Backdrop?.Show(backdrop);
+            if (entry != null) page?.Banner?.Show(entry());
         });
     }
 

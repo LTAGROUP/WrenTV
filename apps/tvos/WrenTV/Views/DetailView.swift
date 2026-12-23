@@ -48,8 +48,8 @@ struct DetailView: View {
         let path = d.item.backdropPath ?? d.show?.backdropPath ?? d.item.stillPath
         return RemoteImage(url: state.api?.imageURL(path, size: "w1280"))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay { LinearGradient(colors: [Color.wrenInk.opacity(0.95), Color.wrenInk.opacity(0.5), .clear], startPoint: .leading, endPoint: .trailing) }
-            .overlay { LinearGradient(colors: [.clear, Color.wrenInk], startPoint: .center, endPoint: .bottom) }
+            .overlay { LinearGradient(colors: [Color.wrenBackground.opacity(0.95), Color.wrenBackground.opacity(0.5), .clear], startPoint: .leading, endPoint: .trailing) }
+            .overlay { LinearGradient(colors: [.clear, Color.wrenBackground], startPoint: .center, endPoint: .bottom) }
             .ignoresSafeArea()
     }
 
@@ -65,7 +65,7 @@ struct DetailView: View {
                 RemoteImage(url: state.api?.imageURL(logo, size: "w500"), contentMode: .fit)
                     .frame(maxWidth: 620, maxHeight: 200, alignment: .leading)
             } else {
-                Text(item.displayTitle).font(.system(size: 60, weight: .bold)).lineLimit(2)
+                Text(item.displayTitle).font(.heading(size: 60)).lineLimit(2)
             }
             HStack(spacing: 14) {
                 Text(item.metaLine).foregroundStyle(.secondary)
@@ -114,7 +114,7 @@ struct DetailView: View {
                         var t = item.playTarget
                         t.fromStart = true
                         state.play(t)
-                    } label: { Label("From Beginning", systemImage: "backward.end.fill") }
+                    } label: { Label("Start over", systemImage: "backward.end.fill") }
                 }
                 if let files = d.files, files.count > 1 {
                     Menu {
@@ -148,7 +148,7 @@ struct DetailView: View {
                     state.refreshTick += 1
                 }
             } label: {
-                Label(item.isWatched ? "Unwatched" : "Watched", systemImage: item.isWatched ? "eye.slash" : "checkmark.circle")
+                Label(item.isWatched ? "Watched" : "Mark as watched", systemImage: item.isWatched ? "checkmark.circle.fill" : "checkmark.circle")
             }
             if let trailer = extras?.trailer {
                 // Apple TV has no web browser; the trailer opens in the YouTube app when it's installed.
@@ -216,7 +216,7 @@ struct DetailView: View {
                             .frame(width: 160, height: 160)
                             .overlay {
                                 if c.profilePath == nil {
-                                    Text(String(c.name.prefix(1))).font(.title.bold()).foregroundStyle(.secondary)
+                                    Text(String(c.name.prefix(1))).font(.heading(.title)).foregroundStyle(.secondary)
                                 }
                             }
                             .clipShape(Circle())

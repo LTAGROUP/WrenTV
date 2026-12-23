@@ -162,30 +162,6 @@ extension ButtonStyle where Self == IconCircleStyle {
     static var iconCircle: IconCircleStyle { IconCircleStyle() }
 }
 
-/// A filter or tab pill: white when chosen, faint otherwise.
-struct Chip: View {
-    let title: String
-    let selected: Bool
-    let action: () -> Void
-
-    init(_ title: String, selected: Bool, action: @escaping () -> Void) {
-        self.title = title
-        self.selected = selected
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Text(title).font(.callout)
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .foregroundStyle(selected ? Color.black : Color.primary)
-                .background(selected ? AnyShapeStyle(Color.white) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 extension View {
     /// The faint fill and hairline every card in the app sits on.
     func cardBackground(cornerRadius: CGFloat = 12) -> some View {
@@ -203,7 +179,7 @@ extension View {
     }
 }
 
-/// A titled card, as on Stats.
+/// A titled card.
 struct Panel<Content: View>: View {
     let title: String
     @ViewBuilder var content: Content
@@ -243,7 +219,7 @@ struct CardSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             if let title {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title).font(.title3.bold())
+                    Text(title).font(.heading(.title3))
                     if let subtitle { Text(subtitle).font(.callout).foregroundStyle(.secondary) }
                 }
             }
@@ -468,7 +444,7 @@ struct Shelf<Content: View>: View {
 
     @ViewBuilder
     private var heading: some View {
-        Text(title).font(.title3.bold())
+        Text(title).font(.heading(.title3))
         if let subtitle { Text(subtitle).font(.callout).foregroundStyle(.secondary) }
     }
 }
@@ -484,13 +460,4 @@ func formatClock(_ seconds: Double) -> String {
     let s = Int(seconds)
     let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
-}
-
-extension Color {
-    /// The Wren palette.
-    static let wrenEmber = Color(red: 0xE0 / 255, green: 0x4A / 255, blue: 0x2A / 255)
-    /// The sidebar, a shade under the pages.
-    static let wrenPanel = Color(red: 0x0E / 255, green: 0x0C / 255, blue: 0x11 / 255)
-    static let wrenInk = Color(red: 0x1C / 255, green: 0x1A / 255, blue: 0x21 / 255)
-    static let wrenCream = Color(red: 0xF7 / 255, green: 0xF1 / 255, blue: 0xE8 / 255)
 }

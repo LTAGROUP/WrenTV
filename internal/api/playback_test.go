@@ -200,6 +200,20 @@ func TestAttemptFollowsAPlayToItsEnd(t *testing.T) {
 	o.want(403, o.viewer, "GET", "/api/admin/attempts", nil)
 }
 
+// Signing someone out ends what they're watching, and nobody else's.
+func TestSignOutStopsStreams(t *testing.T) {
+	o := newPlayHarness(t)
+	theirs := o.play(o.viewer, o.movie("Theirs", ""))
+	mine := o.play(o.admin, o.movie("Mine", ""))
+	o.want(200, o.admin, "POST", "/api/users/"+o.viewer.ID+"/signout", nil)
+	if o.s.Streams.Get(theirs.SessionID) != nil {
+		t.Error("the signed-out viewer is still playing")
+	}
+	if o.s.Streams.Get(mine.SessionID) == nil {
+		t.Error("the admin's own stream stopped too")
+	}
+}
+
 func TestAttemptOutcomes(t *testing.T) {
 	o := newPlayHarness(t)
 

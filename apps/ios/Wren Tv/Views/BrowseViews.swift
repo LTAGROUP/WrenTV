@@ -61,7 +61,7 @@ struct LibraryHomeView: View {
                     }
                     if home.continueWatching.isEmpty && home.recentlyAdded.isEmpty && (home.watchlist ?? []).isEmpty {
                         ContentUnavailableView("Nothing here yet", systemImage: "film.stack",
-                                               description: Text(state.isAdmin ? "Add a library under Server → Libraries." : "Ask the server owner to share a library."))
+                                               description: Text(state.isAdmin ? "Add a library in the server's web console." : "Ask the server owner to share a library."))
                             .padding(.top, 120)
                     }
                 } else if let error {
@@ -123,18 +123,18 @@ struct ItemContextMenu: View {
     var body: some View {
         if item.isPlayable || item.kind == "show" || item.kind == "season" {
             if !item.isWatched {
-                Button("Mark as Watched", systemImage: "checkmark.circle") { set(true) }
+                Button("Mark as watched", systemImage: "checkmark.circle") { set(true) }
             }
             // Part way through counts too: unwatching clears where it left off.
             if item.isWatched || item.inProgress {
-                Button("Mark as Unwatched", systemImage: "eye.slash") { set(false) }
+                Button("Mark as unwatched", systemImage: "eye.slash") { set(false) }
             }
         }
         if item.kind == "movie" || item.kind == "show" {
             if onWatchlist {
-                Button("Remove from Watchlist", systemImage: "bookmark.slash") { watchlist(false) }
+                Button("Remove from watchlist", systemImage: "bookmark.slash") { watchlist(false) }
             } else {
-                Button("Add to Watchlist", systemImage: "bookmark") { watchlist(true) }
+                Button("Add to watchlist", systemImage: "bookmark") { watchlist(true) }
             }
         }
     }
@@ -348,7 +348,7 @@ struct SearchView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if !collections.isEmpty {
-                    Text("Collections").font(.title3.bold())
+                    Text("Collections").font(.heading(.title3))
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: m.cardSpacing) {
                             ForEach(collections) { c in
@@ -358,10 +358,10 @@ struct SearchView: View {
                         .padding(.horizontal, m.gutter)
                     }
                     .padding(.horizontal, -m.gutter)
-                    if !results.isEmpty || !more.isEmpty { Text("Titles").font(.title3.bold()).padding(.top, 10) }
+                    if !results.isEmpty || !more.isEmpty { Text("Titles").font(.heading(.title3)).padding(.top, 10) }
                 }
                 if !results.isEmpty {
-                    if !more.isEmpty && !state.canStream { Text("On This Server").font(.title3.bold()) }
+                    if !more.isEmpty && !state.canStream { Text("On this server").font(.heading(.title3)) }
                     LazyVGrid(columns: m.columns, alignment: .leading, spacing: m.rowSpacing) {
                         ForEach(results) { item in
                             NavigationLink(value: item) {
@@ -374,7 +374,7 @@ struct SearchView: View {
                 if !more.isEmpty {
                     // When streaming everything plays, so it's one list.
                     if !state.canStream {
-                        Text("Not on This Server").font(.title3.bold())
+                        Text("Not on this server").font(.heading(.title3))
                             .padding(.top, results.isEmpty ? 0 : 10)
                     }
                     LazyVGrid(columns: m.columns, alignment: .leading, spacing: m.rowSpacing) {
@@ -443,7 +443,7 @@ struct FeatureHero: View {
                         .frame(maxWidth: m.compact ? 220 : 330, maxHeight: m.compact ? 84 : 106, alignment: .bottomLeading)
                         .id(item.id)
                 } else {
-                    Text(item.title).font(.system(size: m.heroTitle, weight: .bold)).id(item.id)
+                    Text(item.title).font(.heading(size: m.heroTitle)).id(item.id)
                 }
                 HStack(spacing: 8) {
                     if let c = item.contentRating, !c.isEmpty { Badge(text: c) }

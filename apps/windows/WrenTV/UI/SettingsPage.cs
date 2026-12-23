@@ -20,13 +20,12 @@ sealed class SettingsPage : Page
         var account = Ui.Column(14, Section("Account"));
         account.Children.Add(Line("Signed in as", state.AccountEmail ?? state.User?.DisplayName ?? state.User?.Username ?? ""));
         account.Children.Add(Line("Server", state.Server?.Name ?? ""));
-        account.Children.Add(Line("Address", api.BaseUrl.Host + (api.BaseUrl.IsDefaultPort ? "" : ":" + api.BaseUrl.Port)));
-        if (state.Server?.Version is { Length: > 0 } v) account.Children.Add(Line("Server version", v));
         var acts = Ui.Row(10);
-        if (state.Server?.UsesAccounts == true) acts.Children.Add(Ui.Button("Switch Server", state.SwitchServer, ""));
-        acts.Children.Add(Ui.Button("Sign Out", async () =>
+        if (state.Server?.UsesAccounts == true) acts.Children.Add(Ui.Button("Switch server", state.SwitchServer, ""));
+        if (state.IsAdmin) acts.Children.Add(Ui.Button("Manage server", () => Ui.Open(api.BaseUrl), "\uE8A7"));
+        acts.Children.Add(Ui.Button("Sign out", async () =>
         {
-            if (await Ui.Confirm(XamlRoot, "Sign out?", "You'll need to sign in again to watch.", "Sign Out")) state.SignOut();
+            if (await Ui.Confirm(XamlRoot, "Sign out?", "You'll need to sign in again to watch.", "Sign out")) state.SignOut();
         }, ""));
         account.Children.Add(acts);
 
@@ -87,17 +86,18 @@ sealed class SettingsPage : Page
         };
         browsing.Children.Add(sizes);
         browsing.Children.Add(Ui.Secondary("How big posters and tiles are in rows and grids. Saved to your account, so your other devices match.", 13, 3));
+        browsing.Children.Add(Ui.Button("Page layouts", () => App.Shell?.Push(new LayoutsPage()), "\uE8A9"));
 
         var about = Ui.Column(14, Section("Wren TV for Windows"));
         about.Children.Add(Line("Version", Updates.CurrentLabel));
         var status = Ui.Secondary(Updates.Available is { } u ? $"Version {u.Version} is available." : "");
-        var check = Ui.Button("Check for Updates", async () =>
+        var check = Ui.Button("Check for updates", async () =>
         {
             status.Text = "Checking…";
             await Updates.Check();
             status.Text = Updates.Available is { } a ? $"Version {a.Version} is available." : "You're up to date.";
         }, "");
-        var row = Ui.Row(10, check, Ui.Button("Release Notes", () => Ui.Open(new Uri(Updates.ReleasesPage)), ""));
+        var row = Ui.Row(10, check, Ui.Button("Release notes", () => Ui.Open(new Uri(Updates.ReleasesPage)), ""));
         about.Children.Add(row);
         about.Children.Add(status);
         if (Updates.Available is { } avail)
@@ -155,7 +155,7 @@ sealed class SettingsPage : Page
             scrobble.Toggled += (_, _) => Do(() => api.TrackerScrobble(t, scrobble.IsOn));
             panel.Children.Add(scrobble);
             var importing = st.Importing || a.ImportStatus == "running";
-            var import = Ui.Button("Import History Again", () => Do(() => api.TrackerImport(t)), "");
+            var import = Ui.Button("Import history again", () => Do(() => api.TrackerImport(t)), "");
             import.IsEnabled = !importing;
             panel.Children.Add(Ui.Row(10, import, Ui.Button("Disconnect", () => Do(() => api.TrackerUnlink(t)), "")));
             var note = importing ? "Importing your history…"

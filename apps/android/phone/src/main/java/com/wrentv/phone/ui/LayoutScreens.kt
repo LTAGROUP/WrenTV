@@ -133,13 +133,13 @@ fun LayoutPageScreen(scope: String, title: String, root: Boolean, browseAll: Rou
             when {
                 p != null -> {
                     item("hero") { LayoutHero(p.rows) }
+                    item("actions") { PageActions(scope, title, browseAll) }
                     layoutRows(p.rows)
                     if (p.nextOffset != null) item("more") { Loading(Modifier.fillMaxWidth().padding(vertical = 24.dp)) }
                     if (p.rows.isEmpty()) item {
                         EmptyState(Icons.Rounded.Movie, "Nothing here yet",
-                            if (state.isAdmin) "Add a library in the server's web dashboard." else "Ask the server owner to share a library.")
+                            if (state.isAdmin) "Add a library in the server's web console." else "Ask the server owner to share a library.")
                     }
-                    item("actions") { PageActions(scope, title, browseAll) }
                 }
                 error != null -> item { EmptyState(Icons.Rounded.Warning, "Couldn't load", error) }
                 else -> item { Loading(Modifier.fillMaxWidth().padding(top = 240.dp)) }
@@ -153,18 +153,20 @@ fun LayoutPageScreen(scope: String, title: String, root: Boolean, browseAll: Rou
 @Composable
 fun FloatingBack() {
     val nav = LocalNavigator.current
+    // A page opened from a tablet's sidebar has nothing to go back to.
+    if (nav.stack().isEmpty()) return
     IconButton({ nav.back() }, Modifier.statusBarsPadding().padding(8.dp).clip(CircleShape).background(Color(0x991C1A21))) {
         Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
     }
 }
 
-/** "Browse All" and "Customize" under a page's rows. */
+/** "Browse all" and "Edit page", under a page's banner. */
 @Composable
 private fun PageActions(scope: String, title: String, browseAll: Route?) {
     val nav = LocalNavigator.current
-    Row(Modifier.padding(horizontal = metrics().gutter).padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (browseAll != null) GlassButton("Browse All", Icons.Rounded.Apps, { nav.push(browseAll) })
-        GlassButton("Customize", Icons.Rounded.Tune, { nav.push(Route.LayoutEditor(scope, title)) })
+    ChipRow {
+        if (browseAll != null) Chip("Browse all", false, Icons.Rounded.Apps) { nav.push(browseAll) }
+        Chip("Edit page", false, Icons.Rounded.Tune) { nav.push(Route.LayoutEditor(scope, title)) }
     }
 }
 
@@ -315,7 +317,7 @@ fun HubScreen(id: String, name: String) {
 fun LayoutsScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    Page("Layouts", "Choose which rows each page shows, and in what order.") {
+    Page("Page layouts", "Choose which rows each page shows, and in what order.") {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
             item { NavRow(null, "Home") { nav.push(Route.LayoutEditor("home", "Home")) } }
             if (state.canStream) {
@@ -330,26 +332,24 @@ fun LayoutsScreen() {
 }
 
 /**
- * One page's rows: move, hide, remove, add. Admins also choose whether
- * they're editing their own layout or everyone's default.
+ * One page's rows: move, hide, remove, add. The user's own layout only.
  */
 @Composable
 fun LayoutEditorScreen(scope: String, title: String) {
     val state = LocalAppState.current
     val co = rememberCoroutineScope()
-    var everyone by remember { mutableStateOf(false) }
     var config by remember { mutableStateOf<LayoutConfig?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
-    LaunchedEffect(scope, everyone, reload) {
-        try { config = state.api?.layoutConfig(scope, everyone); error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message }
+    LaunchedEffect(scope, reload) {
+        try { config = state.api?.layoutConfig(scope, false); error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message }
     }
     fun save(entries: List<LayoutEntry>) {
         config = config?.copy(entries = entries, custom = true)
         co.launch {
             try {
-                state.api?.setLayout(scope, everyone, entries)
+                state.api?.setLayout(scope, false, entries)
                 state.refreshTick++
             } catch (e: CancellationException) {
                 throw e
@@ -362,12 +362,6 @@ fun LayoutEditorScreen(scope: String, title: String) {
     Page(title, "Layout") {
         val c = config
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            if (state.isAdmin) item {
-                Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("My layout", !everyone) { everyone = false }
-                    Chip("Default for everyone", everyone) { everyone = true }
-                }
-            }
             error?.let { e -> item { Text(e, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = Wren.ember) } }
             when {
                 c != null -> {
@@ -402,15 +396,15 @@ fun LayoutEditorScreen(scope: String, title: String) {
                         }
                     }
                     if (!c.custom) item {
-                        Text(if (!everyone && c.hasDefault) "Showing the server's default. Changing anything makes it your own." else "Showing Wren TV's built-in layout.",
+                        Text(if (c.hasDefault) "Showing the server's default. Changing anything makes it your own." else "Showing Wren TV's built-in layout.",
                             Modifier.padding(horizontal = 20.dp, vertical = 12.dp), color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
                     } else item {
                         TextButton({
                             co.launch {
-                                try { state.api?.resetLayout(scope, everyone); state.refreshTick++; reload++ } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message }
+                                try { state.api?.resetLayout(scope, false); state.refreshTick++; reload++ } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message }
                             }
                         }, Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
-                            Text(if (!everyone && c.hasDefault) "Use the Default Layout" else "Back to the Built-in Layout", color = Wren.ember)
+                            Text(if (c.hasDefault) "Use the Default Layout" else "Back to the Built-in Layout", color = Wren.ember)
                         }
                     }
                 }

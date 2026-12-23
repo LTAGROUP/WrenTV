@@ -40,7 +40,7 @@ struct DiscoverHomeView: View {
                     if home.rows.count < 2 { recentlyWatched(home) }
                     if !home.enabled {
                         ContentUnavailableView("Discovery needs TMDB", systemImage: "sparkles.tv",
-                                               description: Text(state.isAdmin ? "Add a TMDB API key under Server → Settings." : "The server owner hasn't set up TMDB yet."))
+                                               description: Text(state.isAdmin ? "Add a TMDB API key in the server's web console." : "The server owner hasn't set up TMDB yet."))
                             .padding(.top, 120)
                     } else if home.rows.isEmpty {
                         ContentUnavailableView("Nothing to show", systemImage: "wifi.exclamationmark",
@@ -59,7 +59,6 @@ struct DiscoverHomeView: View {
         .ignoresSafeArea(edges: .top)
         .ambientBackdrop()
         .navigationTitle("Home")
-        .toolbarBackground(.hidden, for: .windowToolbar)
         .task(id: state.refreshTick) {
             do {
                 home = try await state.api?.discoverHome()
@@ -119,7 +118,7 @@ private struct DiscoverHero: View {
             .frame(maxWidth: .infinity)
             .clipped()
             .overlay(LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.55), location: 0.75),
-                                            .init(color: Color(nsColor: .windowBackgroundColor), location: 1)],
+                                            .init(color: .wrenBackground, location: 1)],
                                     startPoint: .top, endPoint: .bottom))
             .overlay(LinearGradient(stops: [.init(color: .black.opacity(0.58), location: 0), .init(color: .black.opacity(0.24), location: 0.28),
                                             .init(color: .clear, location: 0.48)], startPoint: .leading, endPoint: .trailing))
@@ -131,7 +130,7 @@ private struct DiscoverHero: View {
                         .frame(maxWidth: 330, maxHeight: 106, alignment: .bottomLeading)
                         .id(title.id)
                 } else {
-                    Text(title.title).font(.system(size: 44, weight: .bold)).id(title.id)
+                    Text(title.title).font(.heading(size: 44)).id(title.id)
                 }
                 Text(metaLine).font(.callout).foregroundStyle(.white.opacity(0.75))
                 if let o = title.overview {

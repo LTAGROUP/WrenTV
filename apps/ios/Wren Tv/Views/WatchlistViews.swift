@@ -7,19 +7,27 @@ struct WatchlistView: View {
     @Environment(\.metrics) private var m
     @State private var items: [Item]?
     @State private var error: String?
+    @State private var kind = ""
+    /// Saved to the account; what this device last knew shows until the server answers.
     @AppStorage("watchlistHideWatched") private var hideWatched = true
 
     private var shown: [Item] {
-        (items ?? []).filter { !hideWatched || !$0.isWatched }
+        (items ?? []).filter { (!hideWatched || !$0.isWatched) && (kind.isEmpty || ($0.kind == "movie") == (kind == "movie")) }
     }
 
     var body: some View {
         let shown = shown
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageBanner(label: "WATCHLIST", title: "Watchlist", overview: "Movies and shows you saved for later, newest first.",
-                           meta: items == nil ? [] : ["\(shown.count) title\(shown.count == 1 ? "" : "s")"],
-                           backdrop: shown.first { $0.backdropPath != nil }?.backdropPath)
+                let withArt = Array(shown.filter { $0.backdropPath != nil }.prefix(10))
+                if withArt.isEmpty {
+                    PageBanner(label: "WATCHLIST", title: "Watchlist", overview: "Movies and shows you saved for later.")
+                } else {
+                    FeatureHero(items: withArt) { item in
+                        state.play(PlayTarget(itemId: item.id, title: item.title, subtitle: nil))
+                    }
+                }
+                choices
                 if items != nil {
                     VStack(alignment: .leading, spacing: 30) {
                         shelf("Movies", shown.filter { $0.kind == "movie" })
@@ -27,8 +35,7 @@ struct WatchlistView: View {
                     }
                     .padding(.vertical, 20)
                     if shown.isEmpty {
-                        ContentUnavailableView(items?.isEmpty ?? true ? "Your watchlist is empty" : "All watched", systemImage: "bookmark",
-                                               description: Text(items?.isEmpty ?? true ? "Add movies and shows from their pages to find them here." : "Turn off Hide Watched to see them."))
+                        empty
                             .padding(.top, 20)
                     }
                 } else if let error {
@@ -43,13 +50,39 @@ struct WatchlistView: View {
         .navigationTitle("Watchlist")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Toggle(isOn: $hideWatched) { Label("Hide Watched", systemImage: "eye.slash") }
-            }
-        }
         .refreshable { await load() }
         .task(id: state.refreshTick) { await load() }
+        .task(id: state.user?.id) {
+            if let hide = try? await state.api?.prefs().hideWatched { hideWatched = hide }
+        }
+    }
+
+    private var choices: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach([("", "All"), ("movie", "Movies"), ("show", "TV Shows")], id: \.0) { k, name in
+                    Chip(name, selected: kind == k) { kind = k }
+                }
+                Chip("Hide watched", selected: hideWatched) {
+                    hideWatched.toggle()
+                    let on = hideWatched
+                    Task { try? await state.api?.setHideWatched(on) }
+                }
+            }
+            .padding(.horizontal, m.gutter)
+        }
+        .padding(.top, 14)
+    }
+
+    @ViewBuilder
+    private var empty: some View {
+        if items?.isEmpty ?? true {
+            ContentUnavailableView("Your watchlist is empty", systemImage: "bookmark", description: Text("Add movies and shows from their pages to find them here."))
+        } else if hideWatched {
+            ContentUnavailableView("You've watched everything", systemImage: "bookmark", description: Text("Turn off Hide watched to see it all."))
+        } else {
+            ContentUnavailableView("Nothing here yet", systemImage: "bookmark", description: Text("Show All to see the rest of your watchlist."))
+        }
     }
 
     @ViewBuilder

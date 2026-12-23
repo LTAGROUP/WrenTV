@@ -30,13 +30,13 @@ export async function viewLayoutPage(scope, title, fallback, browseAll) {
   const feature = titles.length ? null : rows.filter((r) => r.kind === 'items' || r.kind === 'collection').flatMap((r) => r.items || [])
     .find((it) => it.backdropPath && it.kind !== 'episode');
   let html = titles.length ? discoverHero(titles) : feature ? featureHero(feature) : `<div class="page-head"><h1>${esc(title)}</h1></div>`;
-  html += `<div class="page-actions">${browseAll ? `<a class="btn" href="${browseAll}">Browse all</a>` : ''}
-    <a class="btn ghost" href="/layouts/${encodeURIComponent(scope)}?title=${encodeURIComponent(title)}">${icons.settings}<span>Customize</span></a></div>`;
+  html += `<div class="chips">${browseAll ? `<a class="chip" href="${browseAll}">Browse all</a>` : ''}
+    <a class="chip" href="/layouts/${encodeURIComponent(scope)}?title=${encodeURIComponent(title)}">Edit page</a></div>`;
   const seen = new Set(rows.map((r) => r.id));
   html += `<div class="layout-rows-live">${layoutRows(rows)}</div>`;
   if (layout.nextOffset != null) html += '<div class="layout-more"><div class="spinner"></div></div>';
   if (!rows.length && layout.nextOffset == null) {
-    html += `<div class="empty"><h2>Nothing here yet</h2><p>${isAdmin() ? 'Add a library, or choose rows with Customize.' : 'The server owner hasn\'t shared anything here yet.'}</p></div>`;
+    html += `<div class="empty"><h2>Nothing here yet</h2><p>${isAdmin() ? 'Add a library in the server\'s web console.' : 'Ask the server owner to share a library.'}</p></div>`;
   }
   const node = el(`<div class="discover">${html}</div>`);
   bindPlayLinks(node);
@@ -128,32 +128,28 @@ export async function viewHub(id) {
 
 // viewLayouts lists the pages whose rows can be chosen.
 export function viewLayouts() {
-  setTitle('Layouts');
+  setTitle('Page layouts');
   const link = (scope, title, icon) => `<a class="layout-link" href="/layouts/${encodeURIComponent(scope)}?title=${encodeURIComponent(title)}">${icon}<span>${esc(title)}</span></a>`;
   let html = link('home', 'Home', icons.home);
   if (canStream()) html += link('movies', 'Movies', icons.movies) + link('shows', 'TV Shows', icons.shows);
   for (const l of getLibraries()) html += link(`library:${l.id}`, l.name, l.type === 'shows' ? icons.shows : icons.movies);
-  return `<div class="layouts"><div class="page-head"><h1>Layouts</h1></div>
+  return `<div class="layouts"><div class="page-head"><h1>Page layouts</h1></div>
     <p class="muted">Choose which rows each page shows, and in what order.</p><div class="layout-links">${html}</div></div>`;
 }
 
-// viewLayoutEditor moves, hides, removes and adds one page's rows. Admins
-// also choose whether they're editing their own layout or everyone's default.
+// viewLayoutEditor moves, hides, removes and adds one page's rows, for this
+// viewer. Everyone's default is set in the server's console.
 export async function viewLayoutEditor(scope) {
   scope = decodeURIComponent(scope);
   const qs = new URLSearchParams(location.search);
   const title = qs.get('title') || 'Layout';
-  const everyone = isAdmin() && qs.get('target') === 'default';
-  const target = everyone ? 'default' : 'me';
   setTitle(title);
-  const c = await api(`/api/layouts/${scope}/config?target=${target}`);
+  const c = await api(`/api/layouts/${scope}/config?target=me`);
   const entries = c.entries || [];
   const key = (e) => `${e.type}|${e.ref}`;
   const have = new Set(entries.map(key));
   const options = (c.options || []).filter((o) => !have.has(key(o)));
-  const here = `/layouts/${encodeURIComponent(scope)}?title=${encodeURIComponent(title)}`;
-  const node = el(`<div class="layouts"><div class="page-head"><h1>${esc(title)} <span class="muted small">${everyone ? 'Default for everyone' : 'Your layout'}</span></h1>
-    ${isAdmin() ? `<div class="toolbar"><a class="chip${everyone ? '' : ' on'}" href="${here}">My layout</a><a class="chip${everyone ? ' on' : ''}" href="${here}&target=default">Default for everyone</a></div>` : ''}</div>
+  const node = el(`<div class="layouts"><div class="page-head"><h1>${esc(title)} <span class="muted small">Your layout</span></h1></div>
     <ul class="layout-rows">${entries.map((e, i) => `<li class="${e.hidden ? 'hidden' : ''}" data-i="${i}"><div><b>${esc(e.title || e.ref)}</b>${e.detail ? `<div class="small muted">${esc(e.detail)}</div>` : ''}</div>
       <button class="btn ghost small" data-act="top" title="Move to top" ${i ? '' : 'disabled'}>⤒</button>
       <button class="btn ghost small" data-act="up" title="Move up" ${i ? '' : 'disabled'}>↑</button>
@@ -161,11 +157,11 @@ export async function viewLayoutEditor(scope) {
       <button class="btn ghost small" data-act="hide">${e.hidden ? 'Show' : 'Hide'}</button>
       <button class="btn ghost small" data-act="remove" title="Remove">✕</button></li>`).join('')}</ul>
     ${options.length ? `<div class="layout-add"><select id="add"><option value="">Add a row…</option>${options.map((o, i) => `<option value="${i}">${esc(o.title || o.ref)}${o.detail ? ` — ${esc(o.detail)}` : ''}</option>`).join('')}</select></div>` : ''}
-    <p class="muted small">${c.custom ? '' : !everyone && c.hasDefault ? 'Showing the server\'s default. Changing anything makes it your own.' : 'Showing Wren TV\'s built-in layout.'}</p>
-    ${c.custom ? `<button class="btn" id="reset">${!everyone && c.hasDefault ? 'Use the default layout' : 'Back to the built-in layout'}</button>` : ''}</div>`);
+    <p class="muted small">${c.custom ? '' : c.hasDefault ? 'Showing the server\'s default. Changing anything makes it your own.' : 'Showing Wren TV\'s built-in layout.'}</p>
+    ${c.custom ? `<button class="btn" id="reset">${c.hasDefault ? 'Use the default layout' : 'Back to the built-in layout'}</button>` : ''}</div>`);
   const save = async (next) => {
     try {
-      await api(`/api/layouts/${scope}?target=${target}`, { method: 'PUT', body: { entries: next.map((e) => ({ type: e.type, ref: e.ref, hidden: !!e.hidden })) } });
+      await api(`/api/layouts/${scope}?target=me`, { method: 'PUT', body: { entries: next.map((e) => ({ type: e.type, ref: e.ref, hidden: !!e.hidden })) } });
     } catch (e) { toast(e.message); }
     render();
   };
@@ -186,7 +182,7 @@ export async function viewLayoutEditor(scope) {
   });
   $('#add', node)?.addEventListener('change', (ev) => { if (ev.target.value) save([...entries, options[Number(ev.target.value)]]); });
   $('#reset', node)?.addEventListener('click', async () => {
-    try { await api(`/api/layouts/${scope}?target=${target}`, { method: 'DELETE' }); } catch (e) { toast(e.message); }
+    try { await api(`/api/layouts/${scope}?target=me`, { method: 'DELETE' }); } catch (e) { toast(e.message); }
     render();
   });
   return node;

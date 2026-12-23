@@ -8,6 +8,7 @@ struct WrenTVApp: App {
     @State private var state = AppState()
 
     init() {
+        WrenFonts.register()
         URLCache.shared = URLCache(memoryCapacity: 96 << 20, diskCapacity: 1 << 30)
     }
 

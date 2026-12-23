@@ -133,17 +133,17 @@ struct ItemDetailView: View {
         if item.kind == "episode" || item.kind == "season" {
             if let show = detail?.show {
                 NavigationLink(value: show) {
-                    Text(show.title).font(.title2.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(show.title).font(.heading(.title2)).foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
             }
             Text(item.kind == "episode" ? "\(item.episodeLabel) — \(item.title)" : item.displayTitle)
-                .font(.system(size: m.compact ? 26 : 34, weight: .bold))
+                .font(.heading(size: m.compact ? 26 : 34))
         } else if let logo {
             RemoteImage(url: state.api?.imageURL(logo, size: "w500"), contentMode: .fit)
                 .frame(maxWidth: m.compact ? 280 : 420, maxHeight: m.compact ? 110 : 150, alignment: .bottomLeading)
         } else {
-            Text(item.title).font(.system(size: m.compact ? 30 : 40, weight: .bold))
+            Text(item.title).font(.heading(size: m.compact ? 30 : 40))
         }
     }
 
@@ -186,7 +186,7 @@ struct ItemDetailView: View {
                 .buttonStyle(.primaryCapsule)
                 .help(resume.map { "Resume from \(formatClock($0))" } ?? "Play")
                 if resume != nil {
-                    Button { play(item, fromStart: true) } label: { Label("Start Over", systemImage: "arrow.counterclockwise") }
+                    Button { play(item, fromStart: true) } label: { Label("Start over", systemImage: "arrow.counterclockwise") }
                         .buttonStyle(.glassCapsule)
                 }
             } else if item.kind == "show", let next = detail?.nextEpisode {
@@ -195,7 +195,7 @@ struct ItemDetailView: View {
                 }
                 .buttonStyle(.primaryCapsule)
                 if next.inProgress {
-                    Button { play(next, fromStart: true) } label: { Label("Start Over", systemImage: "arrow.counterclockwise") }
+                    Button { play(next, fromStart: true) } label: { Label("Start over", systemImage: "arrow.counterclockwise") }
                         .buttonStyle(.glassCapsule)
                 }
             }
@@ -213,17 +213,11 @@ struct ItemDetailView: View {
                     await load()
                 }
             } label: {
-                Label(item.isWatched ? "Watched" : "Mark Watched", systemImage: item.isWatched ? "checkmark.circle.fill" : "checkmark.circle")
+                Label(item.isWatched ? "Watched" : "Mark as watched", systemImage: item.isWatched ? "checkmark.circle.fill" : "checkmark.circle")
             }
             .buttonStyle(.glassCapsule)
             if item.isPlayable, detail?.canDownload == true, !(detail?.files ?? []).isEmpty || detail?.streaming == true {
                 DownloadButton(item: item, show: detail?.show, fileId: versionId)
-            }
-            if state.isAdmin && (item.kind == "movie" || item.kind == "show") {
-                AddToCollectionMenu(item: item)
-            }
-            if state.isAdmin, detail?.streaming == true {
-                StreamAdminMenu(item: item) { Task { await load() } }
             }
         }
     }
@@ -291,18 +285,13 @@ struct ItemDetailView: View {
                         }
                     }
                     if !ex.moreLikeThis.isEmpty {
-                        Shelf(title: "More Like This") {
+                        Shelf(title: "More like this") {
                             ForEach(ex.moreLikeThis) { TitleCard(title: $0) }
                         }
                     }
                     if let studios = ex.studios, !studios.isEmpty { StudioTiles(studios: studios) }
-                    if !ex.omdb && state.isAdmin {
-                        Text("Add an OMDb key in Server → Settings to show Rotten Tomatoes and IMDb ratings.")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .padding(.horizontal, m.gutter)
-                    }
                 } else if !extrasLoaded {
-                    SkeletonShelf(title: "More Like This")
+                    SkeletonShelf(title: "More like this")
                 }
             }
             .padding(.top, 28)
@@ -322,7 +311,7 @@ struct ItemDetailView: View {
                 }
                 .pickerStyle(.menu)
                 .fixedSize()
-                .font(.title3.bold())
+                .font(.heading(.title3))
                 Spacer()
                 if detail?.canDownload == true, !episodes.isEmpty {
                     let missing = episodes.filter { state.downloads.item($0.id) == nil }
@@ -375,7 +364,7 @@ struct ItemDetailView: View {
 
     private func fileSection(_ files: [MediaFileView]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Media").font(.title3.bold())
+            Text("Media").font(.heading(.title3))
             if let n = detail?.files?.first?.info?.chapters?.count, n > 0 {
                 Label("\(n) chapters", systemImage: "list.bullet.rectangle").font(.caption).foregroundStyle(.secondary)
             }
@@ -476,49 +465,5 @@ struct EpisodeRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-    }
-}
-
-/// Picks which file to play when an item has several (4K and 1080p, say).
-/// "Automatic" lets the server choose the best one that plays without converting.
-/// Adds or removes the item from hand-picked collections (admins).
-private struct AddToCollectionMenu: View {
-    @Environment(AppState.self) private var state
-    let item: Item
-    @State private var collections: [WrenCollection] = []
-    @State private var member: Set<String> = []
-
-    var body: some View {
-        Menu {
-            let manual = collections.filter { $0.kind == "manual" }
-            if manual.isEmpty {
-                Text("No hand-picked collections yet")
-            }
-            ForEach(manual) { c in
-                Toggle(c.name, isOn: Binding(get: { member.contains(c.id) }, set: { on in toggle(c, on) }))
-            }
-            Divider()
-            Text("Create collections in the web app under Collections.")
-        } label: {
-            Label("Collection", systemImage: "plus.rectangle.on.rectangle")
-        }
-        .controlSize(.large)
-        .fixedSize()
-        .task(id: item.id) { await load() }
-    }
-
-    private func load() async {
-        guard let api = state.api else { return }
-        collections = (try? await api.collections()) ?? []
-        member = Set((try? await api.itemCollections(item.id)) ?? [])
-    }
-
-    private func toggle(_ c: WrenCollection, _ on: Bool) {
-        Task {
-            if on { try? await state.api?.addToCollection(c.id, items: [item.id]) }
-            else { try? await state.api?.removeFromCollection(c.id, item: item.id) }
-            await load()
-            state.refreshTick += 1
-        }
     }
 }

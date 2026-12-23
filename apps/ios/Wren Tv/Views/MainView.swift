@@ -1,19 +1,18 @@
 import SwiftUI
 
+/// The menu's pages, in every app's order.
 enum AppTab: Hashable {
-    case home, movies, shows, library, liveTV, downloads, more
+    case home, movies, shows, library, liveTV, collections, calendar, watchlist, downloads, dashboard, settings, more
 }
 
-/// Tabs on iPhone, a sidebar on iPad.
+/// Five tabs on iPhone, with the rest under More; on iPad every page is in the sidebar.
 struct MainView: View {
     @Environment(AppState.self) private var state
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var tab: AppTab = .home
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
 
-    /// Live TV gets a tab unless the iPhone's bar is already full (Movies
-    /// and TV Shows); then it's the first row under More.
-    private var liveTab: Bool { state.hasLiveTV && (sizeClass != .compact || !state.canStream) }
+    private var compact: Bool { sizeClass == .compact }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -34,24 +33,31 @@ struct MainView: View {
                     TabStack { LibrariesView() }
                 }
             }
-            if liveTab {
+            if state.hasLiveTV {
                 Tab("Live TV", systemImage: "antenna.radiowaves.left.and.right", value: AppTab.liveTV) {
                     TabStack { LiveTVView() }
                 }
             }
-            // iPhone fits five tabs: with Movies and TV Shows, or Live TV, Downloads moves into More.
-            if state.showsDownloads && !state.canStream && !(liveTab && sizeClass == .compact) {
-                Tab("Downloads", systemImage: "arrow.down.circle", value: AppTab.downloads) {
-                    TabStack { DownloadsView() }
+            if compact {
+                Tab("More", systemImage: "ellipsis.circle", value: AppTab.more) {
+                    TabStack { MoreView() }
                 }
-                .badge(state.downloads.items.filter(\.active).count)
-            }
-            Tab("More", systemImage: "ellipsis.circle", value: AppTab.more) {
-                TabStack { MoreView() }
+            } else {
+                Tab("Collections", systemImage: "rectangle.stack", value: AppTab.collections) { TabStack { CollectionsView() } }
+                Tab("Calendar", systemImage: "calendar", value: AppTab.calendar) { TabStack { CalendarView() } }
+                Tab("Watchlist", systemImage: "bookmark", value: AppTab.watchlist) { TabStack { WatchlistView() } }
+                Tab("Downloads", systemImage: "arrow.down.circle", value: AppTab.downloads) { TabStack { DownloadsView() } }
+                    .badge(state.downloads.items.filter(\.active).count)
+                if state.isAdmin {
+                    Tab("Dashboard", systemImage: "chart.bar", value: AppTab.dashboard) { TabStack { DashboardView() } }
+                }
+                Tab("Settings", systemImage: "gearshape", value: AppTab.settings) { TabStack { PreferencesView() } }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
         .minimizesTabBarOnScroll()
+        // A tab this width doesn't have would leave nothing selected.
+        .onChange(of: compact) { tab = .home }
         // Card sizes are read as pages draw, so a new size redraws them.
         .id(posterSize)
     }
@@ -72,23 +78,17 @@ struct TabStack<Root: View>: View {
 /// since a stack that mixes value links with view links pops the view-linked
 /// page as soon as something is pushed from it.
 enum PageRoute: Hashable {
-    case liveTV, watchlist, downloads, collections, calendar, preferences, linkTV
-    case stats, libraries, users, serverDownloads, serverSettings
+    case watchlist, downloads, collections, calendar, preferences, linkTV, dashboard
 
     @ViewBuilder var page: some View {
         switch self {
-        case .liveTV: LiveTVView()
         case .watchlist: WatchlistView()
         case .downloads: DownloadsView()
         case .collections: CollectionsView()
         case .calendar: CalendarView()
         case .preferences: PreferencesView()
         case .linkTV: LinkTVView()
-        case .stats: StatsView()
-        case .libraries: ManageLibrariesView()
-        case .users: UsersView()
-        case .serverDownloads: ServerDownloadsView()
-        case .serverSettings: ServerSettingsView()
+        case .dashboard: DashboardView()
         }
     }
 }
@@ -122,23 +122,17 @@ struct LibraryPage: View {
     }
 }
 
-/// Libraries and collections when the server doesn't stream.
+/// The libraries, when the server doesn't stream.
 struct LibrariesView: View {
     @Environment(AppState.self) private var state
 
     var body: some View {
-        List {
-            Section {
-                NavigationLink(value: PageRoute.watchlist) { Label("Watchlist", systemImage: "bookmark") }
-                NavigationLink(value: PageRoute.collections) { Label("Collections", systemImage: "square.stack") }
-                if state.libraries.contains(where: { $0.type == "shows" }) {
-                    NavigationLink(value: PageRoute.calendar) { Label("Calendar", systemImage: "calendar") }
-                }
-            }
-            Section("Libraries") {
-                ForEach(state.libraries) { lib in
-                    NavigationLink(value: LibraryPageRoute(library: lib)) { Label(lib.name, systemImage: lib.symbol) }
-                }
+        List(state.libraries) { lib in
+            NavigationLink(value: LibraryPageRoute(library: lib)) { Label(lib.name, systemImage: lib.symbol) }
+        }
+        .overlay {
+            if state.libraries.isEmpty {
+                ContentUnavailableView("No libraries", systemImage: "folder", description: Text("Ask the server owner to share a library."))
             }
         }
         .navigationTitle("Library")
@@ -146,76 +140,38 @@ struct LibrariesView: View {
     }
 }
 
-/// Collections, your settings, the server's admin pages and the account.
+/// The pages a phone's tab bar has no room for.
 struct MoreView: View {
     @Environment(AppState.self) private var state
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var confirmSignOut = false
+    @State private var watching = 0
 
     var body: some View {
         List {
-            if state.canStream || (state.hasLiveTV && sizeClass == .compact) {
-                Section {
-                    if state.hasLiveTV && state.canStream && sizeClass == .compact {
-                        NavigationLink(value: PageRoute.liveTV) { Label("Live TV", systemImage: "antenna.radiowaves.left.and.right") }
-                    }
-                    if state.canStream {
-                        NavigationLink(value: PageRoute.watchlist) { Label("Watchlist", systemImage: "bookmark") }
-                    }
-                    if state.showsDownloads && (state.canStream || (state.hasLiveTV && sizeClass == .compact)) {
-                        NavigationLink(value: PageRoute.downloads) { Label("Downloads", systemImage: "arrow.down.circle") }
-                            .badge(state.downloads.items.filter(\.active).count)
-                    }
-                    if state.canStream {
-                        NavigationLink(value: PageRoute.collections) { Label("Collections", systemImage: "square.stack") }
-                        NavigationLink(value: PageRoute.calendar) { Label("Calendar", systemImage: "calendar") }
-                    }
-                }
-            }
-            Section {
-                NavigationLink(value: PageRoute.preferences) { Label("Settings", systemImage: "slider.horizontal.3") }
-                NavigationLink(value: LayoutsRoute()) { Label("Layouts", systemImage: "rectangle.3.group") }
-                NavigationLink(value: PageRoute.linkTV) { Label("Link a TV", systemImage: "tv.badge.wifi") }
-            }
             if state.isAdmin {
-                Section("Server") {
-                    NavigationLink(value: PageRoute.stats) { Label("Stats", systemImage: "chart.bar") }
-                    NavigationLink(value: PageRoute.libraries) { Label("Libraries", systemImage: "folder") }
-                    NavigationLink(value: PageRoute.users) { Label("Users", systemImage: "person.2") }
-                    if state.server?.streaming == true {
-                        NavigationLink(value: PageRoute.serverDownloads) { Label("Server Downloads", systemImage: "externaldrive.badge.plus") }
-                    }
-                    NavigationLink(value: PageRoute.serverSettings) { Label("Settings", systemImage: "gearshape") }
+                Section {
+                    NavigationLink(value: PageRoute.dashboard) { Label("Dashboard", systemImage: "chart.bar") }
+                        .badge(watching > 0 ? Text("\(watching) watching") : nil)
                 }
             }
             Section {
-                LabeledContent {
-                    Text(state.accountEmail ?? state.user?.displayName ?? "")
-                } label: {
-                    Label(state.user?.displayName ?? "Account", systemImage: "person.crop.circle")
-                }
-                if let server = state.server {
-                    LabeledContent {
-                        Text(state.api?.baseURL.host() ?? "")
-                    } label: {
-                        Label(server.name, systemImage: "server.rack")
-                    }
-                }
-                if state.account != nil {
-                    Button { state.switchServer() } label: {
-                        Label("Switch Server", systemImage: "arrow.left.arrow.right")
-                    }
-                }
-                Button(role: .destructive) { confirmSignOut = true } label: {
-                    Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
-                }
+                NavigationLink(value: PageRoute.collections) { Label("Collections", systemImage: "rectangle.stack") }
+                NavigationLink(value: PageRoute.calendar) { Label("Calendar", systemImage: "calendar") }
+                NavigationLink(value: PageRoute.watchlist) { Label("Watchlist", systemImage: "bookmark") }
+                NavigationLink(value: PageRoute.downloads) { Label("Downloads", systemImage: "arrow.down.circle") }
+                    .badge(state.downloads.items.filter(\.active).count)
+            }
+            Section {
+                NavigationLink(value: PageRoute.preferences) { Label("Settings", systemImage: "gearshape") }
+                NavigationLink(value: PageRoute.linkTV) { Label("Sign in a TV", systemImage: "tv.badge.wifi") }
             }
         }
         .navigationTitle("More")
-        .confirmationDialog(state.account != nil ? "Sign out of your Wren TV account?" : "Sign out of \(state.server?.name ?? "this server")?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-            Button("Sign Out", role: .destructive) { state.signOut() }
-        } message: {
-            Text("Downloads stay on this device.")
+        .task {
+            // Counted only while the page is open.
+            while state.isAdmin, !Task.isCancelled {
+                if let a = try? await state.api?.activity() { watching = a.sessions.count }
+                try? await Task.sleep(for: .seconds(15))
+            }
         }
     }
 }
@@ -240,7 +196,7 @@ private struct InPlaceSearch: ViewModifier {
                     SearchView(query: text)
                         .safeAreaPadding(.top, 54)
                         .scrollDismissesKeyboard(.immediately)
-                        .background(Color(.systemBackground).ignoresSafeArea())
+                        .background(Color.wrenBackground.ignoresSafeArea())
                         .overlay(alignment: .leading) { backEdge }
                 } else if open {
                     Color.black.opacity(0.35)
@@ -324,6 +280,4 @@ extension AppState {
     /// The server has live TV channels.
     var hasLiveTV: Bool { server?.liveTv == true }
 
-    /// Downloads exist on this device or this user may make them.
-    var showsDownloads: Bool { !downloads.items.isEmpty || limits?.canDownload == true }
 }

@@ -243,6 +243,8 @@ data class UserPrefs(
     val watchedPercent: Int = 90,
     /** Seconds (10–1800) watched before a title is on Continue Watching. */
     val continueAfter: Int = 30,
+    /** Watched titles are left off the watchlist page. */
+    val hideWatched: Boolean = true,
 )
 
 /** The choices the settings offer, as on the web. */
@@ -749,6 +751,9 @@ data class DebridAccount(
 @Serializable
 data class ServerUser(
     val id: String,
+    /** Their Wren TV account's id; null for an account on this server only. */
+    val externalId: String? = null,
+    val libraryIds: List<String>? = null,
     val username: String = "",
     val displayName: String = "",
     val email: String? = null,
@@ -834,7 +839,19 @@ data class LibraryStats(
     val hdr: List<StatCount>? = null,
     val videoCodecs: List<StatCount>? = null,
     val containers: List<StatCount>? = null,
-)
+    val libraries: List<Lib>? = null,
+) {
+    @Serializable
+    data class Lib(
+        val id: String,
+        val name: String = "",
+        val type: String = "movies",
+        val items: Int = 0,
+        val episodes: Int? = null,
+        val bytes: Long = 0,
+        val plays: Int? = null,
+    )
+}
 
 /** A file's tracks, or what a stream sends of them. */
 @Serializable
@@ -870,6 +887,7 @@ data class StreamDelivery(
 @Serializable
 data class NowPlaying(
     val sessionId: String,
+    val userId: String? = null,
     val userName: String = "",
     val itemId: String = "",
     /** movie, episode or live */
@@ -967,6 +985,7 @@ data class SystemResponse(
 @Serializable
 data class HistoryRow(
     val id: String,
+    val userId: String? = null,
     val userName: String = "",
     val itemId: String? = null,
     val kind: String = "",
@@ -1170,27 +1189,86 @@ data class LayoutConfig(
     val options: List<LayoutEntry> = emptyList(),
 )
 
-/** Episodes airing over a stretch of days, from shows in the library and ones being watched. */
+/** What comes out between two dates: episodes, and movies the server has or people saved. */
 @Serializable
-data class CalendarResponse(val from: String, val to: String, val episodes: List<CalendarEpisode> = emptyList())
+data class CalendarResponse(
+    val from: String,
+    val to: String,
+    /** Episodes only, all a server from before the new calendar sends. */
+    val episodes: List<CalendarEntry> = emptyList(),
+    val entries: List<CalendarEntry>? = null,
+) {
+    val all: List<CalendarEntry> get() = entries ?: episodes
+}
 
+/** An episode or a movie on the calendar. */
 @Serializable
-data class CalendarEpisode(
+data class CalendarEntry(
     /** YYYY-MM-DD */
     val date: String,
-    val show: Item,
-    val seasonNumber: Int,
-    val episodeNumber: Int,
+    /** "episode" or "movie". */
+    val kind: String = "episode",
+    /** "available", "today", "upcoming" or "unavailable". */
+    val state: String = "",
+    /** The show, when the server has it. */
+    val show: Item? = null,
+    val showTitle: String? = null,
+    val seasonNumber: Int = 0,
+    val episodeNumber: Int = 0,
     val title: String = "",
     val overview: String? = null,
-    val stillPath: String? = null,
-    /** The episode in the library, when it's there. */
+    /** The episode or movie in the library, when it's there. */
     val itemId: String? = null,
+    val tmdbId: Int = 0,
     val watched: Boolean = false,
     /** Some of the show has been watched; [upNext] is the episode they're up to. */
     val watching: Boolean = false,
     val upNext: Boolean = false,
+    val badges: List<String>? = null,
+    val reasons: List<String>? = null,
+    val stillPath: String? = null,
+    val still: String? = null,
+    val backdrop: String? = null,
+    val poster: String? = null,
+    val runtime: Int = 0,
 ) {
-    val id: String get() = "${show.id}:$seasonNumber:$episodeNumber"
+    val isMovie: Boolean get() = kind == "movie"
+    val id: String get() = "$kind:${show?.id ?: tmdbId.takeIf { it > 0 } ?: itemId ?: name}:$seasonNumber:$episodeNumber:$date"
     val code: String get() = "S$seasonNumber E$episodeNumber"
+    /** The show's or movie's name. */
+    val name: String get() = if (isMovie) title else showTitle ?: show?.title ?: title
+    val detail: String get() = if (isMovie) "Movie" else listOf(code, title).filter { it.isNotEmpty() }.joinToString(" · ")
+    val art: String? get() = still ?: stillPath ?: backdrop ?: show?.backdropPath
+    val wide: String? get() = backdrop ?: show?.backdropPath ?: still ?: stillPath
+    /** On the viewer's own list: being watched, or on their watchlist. */
+    val isMine: Boolean get() = watching || reasons.orEmpty().any { it == "watching" || it == "watchlist" }
+    /** An older server doesn't say how things stand, only what it has. */
+    private val standing: String get() = state.ifEmpty {
+        val today = java.time.LocalDate.now().toString()
+        if (itemId != null) "available" else if (date > today) "upcoming" else if (date == today) "today" else "unavailable"
+    }
+    val stateLabel: String get() = when (standing) {
+        "available" -> "Ready to watch"
+        "today" -> "Out today"
+        "unavailable" -> "Not playable yet"
+        else -> "Upcoming"
+    }
+    /** ARGB, as in [com.wrentv.tv.ui.Tokens]. */
+    val stateColor: Long get() = when (standing) {
+        "available" -> com.wrentv.tv.ui.Tokens.good
+        "today" -> com.wrentv.tv.ui.Tokens.ember
+        "unavailable" -> com.wrentv.tv.ui.Tokens.warn
+        else -> com.wrentv.tv.ui.Tokens.info
+    }
+    val badgeLabels: List<String> get() = badges.orEmpty().mapNotNull {
+        when (it) {
+            "seriesPremiere" -> "Series premiere"
+            "seasonPremiere" -> "Season premiere"
+            "finale" -> "Finale"
+            else -> null
+        }
+    }
 }
+
+/** What the calendar can show, as on the web. */
+val CalendarKinds = listOf("all" to "TV and movies", "tv" to "TV", "movies" to "Movies")

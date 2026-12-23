@@ -20,13 +20,13 @@ struct LivePlayerScreen: View {
                 case .loading:
                     VStack(spacing: 24) {
                         ProgressView()
-                        Text(model.channel.name).font(.title2.bold())
+                        Text(model.channel.name).font(.heading(.title2))
                         if let now = model.channel.now { Text(now.title).foregroundStyle(.secondary) }
                     }
                 case .error(let message):
                     VStack(spacing: 30) {
                         Image(systemName: "exclamationmark.triangle").font(.system(size: 64)).foregroundStyle(Color.wrenEmber)
-                        Text(model.channel.name).font(.title2.bold())
+                        Text(model.channel.name).font(.heading(.title2))
                         Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 1100)
                         HStack(spacing: 30) {
                             Button("Try Again") { model.retry() }

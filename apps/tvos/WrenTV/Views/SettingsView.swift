@@ -41,19 +41,8 @@ struct SettingsView: View {
                     LabeledContent("Server", value: state.server?.name ?? "")
                     if let v = state.server?.version { LabeledContent("Server version", value: v) }
                     if state.account != nil {
-                        Button("Switch Server") { state.switchServer() }
+                        Button("Switch server") { state.switchServer() }
                     }
-                    Button("Sign Out", role: .destructive) { state.signOut() }
-                }
-                Section {
-                    NavigationLink("Layouts", value: LayoutsRoute())
-                    Picker("Poster size", selection: $posterSize) {
-                        ForEach(PosterSize.allCases) { Text($0.label).tag($0.rawValue) }
-                    }
-                } header: {
-                    Text("Pages")
-                } footer: {
-                    Text("Choose which rows Home, Movies, TV Shows and each library show, and in what order. Layouts and poster size are saved to your account, so every app you sign in to uses them.")
                 }
                 Section {
                     Picker("Audio language", selection: $audioLanguage) {
@@ -88,19 +77,19 @@ struct SettingsView: View {
                     Text("How far in a movie or episode counts as watched, and how long you watch before it's on Continue Watching.")
                 }
                 .disabled(!loaded)
-                ForEach(Tracker.allCases) { TrackerSection(tracker: $0, links: links) }
-                if state.isAdmin {
-                    Section {
-                        ForEach(state.libraries) { lib in
-                            Button { scan(lib) } label: {
-                                LabeledContent(lib.name, value: lib.itemCount.map { "\($0) titles · Scan" } ?? "Scan")
-                            }
-                        }
-                    } header: {
-                        Text("Libraries")
-                    } footer: {
-                        Text("Server settings, users and libraries are managed in the Wren TV app on a computer or in a web browser.")
+                Section {
+                    NavigationLink("Page layouts", value: LayoutsRoute())
+                    Picker("Poster size", selection: $posterSize) {
+                        ForEach(PosterSize.allCases) { Text($0.label).tag($0.rawValue) }
                     }
+                } header: {
+                    Text("Browsing")
+                } footer: {
+                    Text("Choose which rows Home, Movies, TV Shows and each library show, and in what order. Layouts and poster size are saved to your account, so every app you sign in to uses them.")
+                }
+                ForEach(Tracker.allCases) { TrackerSection(tracker: $0, links: links) }
+                Section("This Apple TV") {
+                    Button("Sign out", role: .destructive) { state.signOut() }
                 }
             }
         }
@@ -142,17 +131,6 @@ struct SettingsView: View {
                 status = "Saved."
             } catch {
                 status = "Couldn't save: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func scan(_ lib: Library) {
-        Task {
-            do {
-                try await state.api?.scanLibrary(lib.id)
-                status = "Scanning \(lib.name)…"
-            } catch {
-                status = error.localizedDescription
             }
         }
     }

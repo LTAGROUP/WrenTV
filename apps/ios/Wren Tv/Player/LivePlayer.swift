@@ -80,7 +80,7 @@ struct LivePlayerView: View {
             case .error(let msg):
                 VStack(spacing: 14) {
                     Image(systemName: "exclamationmark.triangle").font(.system(size: 36)).foregroundStyle(Color.wrenEmber)
-                    Text("Can't play \(model.channel.name)").font(.title3.bold())
+                    Text("Can't play \(model.channel.name)").font(.heading(.title3))
                     Text(msg).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     HStack(spacing: 12) {
                         Button("Try Again") { model.retry() }.buttonStyle(.glassCapsule)

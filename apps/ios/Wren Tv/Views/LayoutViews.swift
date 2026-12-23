@@ -19,7 +19,7 @@ struct LayoutPageView<Fallback: View>: View {
     let title: String
     /// A tab's first page: no navigation bar, the search bar over the hero.
     var root = false
-    /// Where "Browse All" goes, if anywhere.
+    /// Where "Browse all" goes, if anywhere.
     var browseAll: (any Hashable)?
     @ViewBuilder var fallback: () -> Fallback
     @State private var page: LayoutPage?
@@ -41,6 +41,7 @@ struct LayoutPageView<Fallback: View>: View {
             LazyVStack(alignment: .leading, spacing: 30) {
                 if let p = page {
                     LayoutHero(rows: p.rows)
+                    PageActions(scope: scope, title: title, browseAll: browseAll)
                     LayoutRows(rows: p.rows)
                     if p.nextOffset != nil {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20)
@@ -48,10 +49,9 @@ struct LayoutPageView<Fallback: View>: View {
                     }
                     if p.rows.isEmpty {
                         ContentUnavailableView("Nothing here yet", systemImage: "film.stack",
-                                               description: Text(state.isAdmin ? "Add a library under More → Libraries." : "Ask the server owner to share a library."))
+                                               description: Text(state.isAdmin ? "Add a library in the server's web console." : "Ask the server owner to share a library."))
                             .padding(.top, 120)
                     }
-                    PageActions(scope: scope, title: title, browseAll: browseAll)
                 } else if let error {
                     ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
                         .padding(.top, 120)
@@ -111,7 +111,7 @@ private struct RootChrome: ViewModifier {
     }
 }
 
-/// "Browse All" and "Customize" under a page's rows.
+/// "Browse all" and "Edit page", under a page's banner.
 private struct PageActions: View {
     @Environment(\.metrics) private var m
     let scope: String
@@ -119,17 +119,14 @@ private struct PageActions: View {
     let browseAll: (any Hashable)?
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             if let browseAll {
-                NavigationLink(value: browseAll) { Label("Browse All", systemImage: "square.grid.3x3") }
+                NavigationLink(value: browseAll) { ChipLabel("Browse all", symbol: "square.grid.3x3") }
             }
-            NavigationLink(value: LayoutEditorRoute(scope: scope, title: title)) { Label("Customize", systemImage: "slider.horizontal.3") }
+            NavigationLink(value: LayoutEditorRoute(scope: scope, title: title)) { ChipLabel("Edit page", symbol: "slider.horizontal.3") }
         }
-        .buttonStyle(.bordered)
-        .tint(.secondary)
-        .font(.callout)
+        .buttonStyle(.plain)
         .padding(.horizontal, m.gutter)
-        .padding(.top, 8)
     }
 }
 
@@ -214,12 +211,12 @@ struct HubView: View {
                 .frame(height: m.compact ? 300 : 380)
                 .frame(maxWidth: .infinity)
                 .clipped()
-                .overlay(LinearGradient(colors: [.clear, .black.opacity(0.4), Color(uiColor: .systemBackground)], startPoint: .top, endPoint: .bottom))
+                .overlay(LinearGradient(colors: [.clear, .black.opacity(0.4), .wrenBackground], startPoint: .top, endPoint: .bottom))
             VStack(alignment: .leading, spacing: 6) {
                 if let hub = page?.hub {
                     Text(hub.kindLabel.uppercased()).font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
                 }
-                Text(route.name).font(.system(size: m.heroTitle, weight: .bold))
+                Text(route.name).font(.heading(size: m.heroTitle))
                 if let t = page?.hub.tagline, !t.isEmpty {
                     Text(t).font(.callout).foregroundStyle(.secondary).lineLimit(3)
                 }
@@ -356,30 +353,20 @@ struct LayoutsView: View {
                 }
             }
         }
-        .navigationTitle("Layouts")
+        .navigationTitle("Page layouts")
     }
 }
 
 /// One page's rows: drag to reorder, swipe to hide or remove, add more.
-/// Admins also choose whether they're editing their own layout or everyone's default.
+/// The user's own layout only.
 struct LayoutEditorView: View {
     @Environment(AppState.self) private var state
     let route: LayoutEditorRoute
-    @State private var everyone = false
     @State private var config: LayoutConfig?
     @State private var error: String?
 
     var body: some View {
         List {
-            if state.isAdmin {
-                Picker("Editing", selection: $everyone) {
-                    Text("My layout").tag(false)
-                    Text("Default for everyone").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-            }
             if let c = config {
                 Section {
                     ForEach(Array(c.entries.enumerated()), id: \.element.id) { i, e in
@@ -421,13 +408,13 @@ struct LayoutEditorView: View {
                     Text("Rows")
                 } footer: {
                     if c.custom != true {
-                        Text(!everyone && c.hasDefault == true ? "Showing the server's default. Changing anything makes it your own."
+                        Text(c.hasDefault == true ? "Showing the server's default. Changing anything makes it your own."
                                                                : "Showing Wren TV's built-in layout.")
                     }
                 }
                 if c.custom == true {
                     Section {
-                        Button(!everyone && c.hasDefault == true ? "Use the Default Layout" : "Back to the Built-in Layout", role: .destructive) { reset() }
+                        Button(c.hasDefault == true ? "Use the Default Layout" : "Back to the Built-in Layout", role: .destructive) { reset() }
                     }
                 }
             } else if let error {
@@ -438,7 +425,7 @@ struct LayoutEditorView: View {
         }
         .environment(\.editMode, .constant(.active))
         .navigationTitle(route.title)
-        .task(id: "\(route.scope)|\(everyone)") { await load() }
+        .task(id: "\(route.scope)") { await load() }
     }
 
     /// Options not already on the page.
@@ -450,7 +437,7 @@ struct LayoutEditorView: View {
 
     private func load() async {
         do {
-            config = try await state.api?.layoutConfig(route.scope, everyone: everyone)
+            config = try await state.api?.layoutConfig(route.scope, everyone: false)
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -486,7 +473,7 @@ struct LayoutEditorView: View {
         config?.custom = true
         Task {
             do {
-                try await state.api?.setLayout(route.scope, everyone: everyone, entries: entries)
+                try await state.api?.setLayout(route.scope, everyone: false, entries: entries)
                 state.refreshTick += 1
             } catch {
                 self.error = error.localizedDescription
@@ -498,7 +485,7 @@ struct LayoutEditorView: View {
     private func reset() {
         Task {
             do {
-                try await state.api?.resetLayout(route.scope, everyone: everyone)
+                try await state.api?.resetLayout(route.scope, everyone: false)
                 state.refreshTick += 1
                 await load()
             } catch {

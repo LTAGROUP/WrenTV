@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 struct WatchState: Codable, Hashable {
     var position: Double
@@ -237,32 +238,78 @@ struct CollectionRow: Codable, Hashable {
     var index: [Int]
 }
 
-/// Episodes airing around now, from the library's shows still running and the ones being watched.
+/// What comes out between two dates: episodes, and movies the server has or people saved.
 struct CalendarResponse: Codable {
     var from: String
     var to: String
-    var episodes: [CalendarEpisode]
+    /// Episodes only, all a server from before the new calendar sends.
+    var episodes: [CalendarEntry]
+    var entries: [CalendarEntry]?
+
+    var all: [CalendarEntry] { entries ?? episodes }
 }
 
-struct CalendarEpisode: Codable, Hashable, Identifiable {
+/// An episode or a movie on the calendar.
+struct CalendarEntry: Codable, Hashable, Identifiable {
     var date: String // YYYY-MM-DD
-    var show: Item
-    var seasonNumber: Int
-    var episodeNumber: Int
+    /// "episode" or "movie"; missing from older servers, which only have episodes.
+    var kind: String?
+    /// "available", "today", "upcoming" or "unavailable".
+    var state: String?
+    /// The show, when the server has it.
+    var show: Item?
+    var showTitle: String?
+    var seasonNumber: Int?
+    var episodeNumber: Int?
     var title: String
     var overview: String?
-    var stillPath: String?
-    /// The episode in the library, when it's there.
+    /// The episode or movie in the library, when it's there.
     var itemId: String?
+    var tmdbId: Int?
     var watched: Bool
     /// The viewer has watched some of the show; upNext is the episode they're up to.
     var watching: Bool
     var upNext: Bool
+    var badges: [String]?
+    var reasons: [String]?
+    var stillPath: String?
+    var still: String?
+    var backdrop: String?
+    var poster: String?
 
-    var id: String { "\(show.id):\(seasonNumber):\(episodeNumber)" }
-    var code: String { "S\(seasonNumber) E\(episodeNumber)" }
-    var name: String { title.isEmpty ? "Episode \(episodeNumber)" : title }
-    var day: Date? { CalendarEpisode.parser.date(from: date) }
+    var isMovie: Bool { kind == "movie" }
+    var id: String { "\(kind ?? ""):\(show?.id ?? tmdbId.map(String.init) ?? itemId ?? name):\(seasonNumber ?? 0):\(episodeNumber ?? 0):\(date)" }
+    /// The show's or movie's name.
+    var name: String { isMovie ? title : showTitle ?? show?.title ?? title }
+    var detail: String { isMovie ? "Movie" : "S\(seasonNumber ?? 0) E\(episodeNumber ?? 0)" + (title.isEmpty ? "" : " · \(title)") }
+    /// A picture of the episode or movie, wide.
+    var art: String? { still ?? stillPath ?? backdrop ?? show?.backdropPath }
+    /// What fills a page behind it.
+    var wide: String? { backdrop ?? show?.backdropPath ?? still ?? stillPath }
+    /// On the viewer's own list: being watched, or on their watchlist.
+    var isMine: Bool { watching || (reasons ?? []).contains { $0 == "watching" || $0 == "watchlist" } }
+
+    enum Standing: String { case available, today, upcoming, unavailable }
+    var standing: Standing {
+        if let state, let s = Standing(rawValue: state) { return s }
+        // An older server doesn't say, only what it has.
+        if itemId != nil { return .available }
+        return date > Self.today ? .upcoming : date == Self.today ? .today : .unavailable
+    }
+    var stateLabel: String {
+        switch standing {
+        case .available: "Ready to watch"
+        case .today: "Out today"
+        case .upcoming: "Upcoming"
+        case .unavailable: "Not playable yet"
+        }
+    }
+    var badgeLabels: [String] {
+        (badges ?? []).compactMap { ["seriesPremiere": "Series premiere", "seasonPremiere": "Season premiere", "finale": "Finale"][$0] }
+    }
+
+    /// What the calendar can show, as on the web.
+    static let kinds: [(String, String)] = [("all", "TV and movies"), ("tv", "TV"), ("movies", "Movies")]
 
     static let parser: DateFormatter = {
         let f = DateFormatter()
@@ -282,20 +329,11 @@ struct CalendarEpisode: Codable, Hashable, Identifiable {
         return d.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
     }
 
-    /// "Airs tomorrow", "Aired Oct 12, 2026".
-    var airs: String {
-        guard let d = day else { return date }
-        let cal = Calendar.current
-        let name = Self.dayName(date)
-        let when = ["Today", "Tomorrow", "Yesterday"].contains(name) ? name.lowercased() : d.formatted(date: .abbreviated, time: .omitted)
-        return cal.isDateInToday(d) || d > Date() ? "Airs \(when)" : "Aired \(when)"
-    }
-
-    /// Episodes grouped by day, in order.
-    static func days(_ eps: [CalendarEpisode]) -> [(date: String, episodes: [CalendarEpisode])] {
-        var out: [(date: String, episodes: [CalendarEpisode])] = []
-        for e in eps {
-            if out.last?.date == e.date { out[out.count - 1].episodes.append(e) } else { out.append((e.date, [e])) }
+    /// Entries grouped by day, in order.
+    static func days(_ list: [CalendarEntry]) -> [(date: String, entries: [CalendarEntry])] {
+        var out: [(date: String, entries: [CalendarEntry])] = []
+        for e in list {
+            if out.last?.date == e.date { out[out.count - 1].entries.append(e) } else { out.append((e.date, [e])) }
         }
         return out
     }
@@ -309,6 +347,22 @@ struct CalendarEpisode: Codable, Hashable, Identifiable {
         let cal = Calendar.current
         guard let d = parser.date(from: date), let start = cal.dateInterval(of: .weekOfYear, for: d)?.start else { return [date] }
         return (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: start) }.map { parser.string(from: $0) }
+    }
+
+    /// The six weeks of days a month's page shows.
+    static func month(of date: String) -> [String] {
+        let cal = Calendar.current
+        guard let d = parser.date(from: date), let first = cal.dateInterval(of: .month, for: d)?.start,
+              let start = cal.dateInterval(of: .weekOfYear, for: first)?.start else { return [date] }
+        return (0..<42).compactMap { cal.date(byAdding: .day, value: $0, to: start) }.map { parser.string(from: $0) }
+    }
+
+    /// The first of the month n months from date's.
+    static func addingMonths(_ n: Int, to date: String) -> String {
+        let cal = Calendar.current
+        guard let d = parser.date(from: date), let first = cal.dateInterval(of: .month, for: d)?.start,
+              let t = cal.date(byAdding: .month, value: n, to: first) else { return date }
+        return parser.string(from: t)
     }
 
     /// date moved by n days.
@@ -337,7 +391,7 @@ struct Person: Codable, Hashable {
     /// "Born February 3, 1970 (age 56)", "Died …", where they were born.
     var facts: [String] {
         var out: [String] = []
-        let d = CalendarEpisode.parser
+        let d = CalendarEntry.parser
         func long(_ s: String) -> String { d.date(from: s)?.formatted(date: .long, time: .omitted) ?? s }
         func age(_ from: String, _ to: String?) -> Int? {
             guard let b = d.date(from: from) else { return nil }
@@ -421,6 +475,12 @@ enum PosterSize: String, CaseIterable, Identifiable {
         }
     }
     static var current: PosterSize { PosterSize(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .medium }
+    #if os(macOS)
+    /// A poster's width at this size, from its medium one.
+    static func width(_ medium: CGFloat) -> CGFloat { medium * current.scale }
+    /// Grids of posters at this size.
+    static var columns: [GridItem] { [GridItem(.adaptive(minimum: width(150), maximum: width(180)), spacing: 22)] }
+    #endif
 }
 
 struct GenreCount: Codable, Hashable, Identifiable {
@@ -463,6 +523,8 @@ struct UserPrefs: Codable, Hashable {
     var continueAfter: Int?
     /// Poster size in every app: small, medium or large.
     var posterSize: String?
+    /// Leaves watched titles off the watchlist page.
+    var hideWatched: Bool?
 
     static let watchedPercents = [50, 60, 70, 75, 80, 85, 90, 95, 98]
     static let continueAfters: [(Int, String)] = [(10, "10 seconds"), (30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"),
@@ -973,6 +1035,9 @@ struct DebridAccount: Codable {
 /// A server account with its streaming limits (-1 = server default, 0 = no limit).
 struct ServerUser: Codable, Hashable, Identifiable {
     let id: String
+    /// Their Wren TV account's id; nil for an account on this server only.
+    var externalId: String?
+    var libraryIds: [String]?
     var username: String
     var displayName: String
     var email: String?
@@ -1502,6 +1567,7 @@ struct LivePlayResponse: Codable {
     var sessionId: String
 }
 
+#if !os(macOS)
 /// What the full-screen player plays.
 struct PlayTarget: Codable, Hashable, Identifiable {
     var itemId: String
@@ -1527,6 +1593,7 @@ struct LiveTarget: Hashable, Identifiable {
     var channelIds: [String]? = nil
     var id: String { channelId }
 }
+#endif
 
 /// A sign-in code a TV shows for a server with its own usernames.
 struct PairStart: Decodable, Sendable {

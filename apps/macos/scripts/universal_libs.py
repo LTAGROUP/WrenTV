@@ -3,7 +3,7 @@
 conda environment, into universal libraries that find each other by their own
 folder.
 
-    universal_libs.py <conda dir> <output dir>   # writes <out>/lib and <out>/include/mpv
+    universal_libs.py <conda dir> <output dir>   # writes <out>/lib, <out>/include/mpv and <out>/ssl
 """
 import os
 import shutil
@@ -95,6 +95,9 @@ def main(conda, out):
             run("codesign", "--force", "--sign", "-", os.path.join(out, "lib", name))
     os.symlink("libmpv.2.dylib", os.path.join(out, "lib", "libmpv.dylib"))
     shutil.copytree(os.path.join(conda, ARCHS[0], "include", "mpv"), os.path.join(out, "include", "mpv"))
+    # The certificates OpenSSL trusts; its own path to them was removed above.
+    os.mkdir(os.path.join(out, "ssl"))
+    shutil.copyfile(os.path.join(conda, ARCHS[0], "ssl", "cacert.pem"), os.path.join(out, "ssl", "cacert.pem"))
     print(f"{len(names)} universal libraries in {out}/lib")
 
 

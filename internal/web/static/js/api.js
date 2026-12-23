@@ -206,6 +206,8 @@ export function listenEvents(onEvent) {
   return () => { stopped = true; ctrl?.abort(); };
 }
 
+// A server path (a stream, subtitles, a channel's logo) as this page can reach it.
+export const abs = (u) => u;
 export const img = (path, size = 'w342') => (path ? `/api/images/${size}/${path.replace(/^\//, '')}` : '');
 
 // ---------- local accounts ----------

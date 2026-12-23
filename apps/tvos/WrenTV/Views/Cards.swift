@@ -36,7 +36,7 @@ struct ShelfTitle: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 18) {
-            Text(title).font(.title3.bold())
+            Text(title).font(.heading(.title3))
             if let subtitle { Text(subtitle).font(.callout).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, TV.gutter)
@@ -185,7 +185,7 @@ struct TitleCard: View {
             .overlay(alignment: .bottomLeading) {
                 if let rank {
                     Text("\(rank)")
-                        .font(.system(size: 72, weight: .heavy))
+                        .font(.heading(size: 72))
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.7), radius: 8)
                         .padding(.leading, 12)
@@ -217,22 +217,22 @@ struct ItemMenu: View {
                     var t = item.playTarget
                     t.fromStart = true
                     state.play(t)
-                } label: { Label("Play from Beginning", systemImage: "backward.end.fill") }
+                } label: { Label("Start over", systemImage: "backward.end.fill") }
             }
         }
         if showDetails {
             Button { router.push(ItemRoute(id: item.id, title: item.title)) } label: { Label("Details", systemImage: "info.circle") }
             if item.kind == "episode", let show = item.showId {
-                Button { router.push(ItemRoute(id: show, title: item.showTitle ?? "")) } label: { Label("Go to Show", systemImage: "tv") }
+                Button { router.push(ItemRoute(id: show, title: item.showTitle ?? "")) } label: { Label("Go to show", systemImage: "tv") }
             }
         }
         if item.kind != "season" {
             if !item.isWatched {
-                Button { mark(true) } label: { Label("Mark as Watched", systemImage: "checkmark") }
+                Button { mark(true) } label: { Label("Mark as watched", systemImage: "checkmark") }
             }
             // Part way through counts too: unwatching clears where it left off.
             if item.isWatched || item.inProgress {
-                Button { mark(false) } label: { Label("Mark as Unwatched", systemImage: "eye.slash") }
+                Button { mark(false) } label: { Label("Mark as unwatched", systemImage: "eye.slash") }
             }
         }
     }

@@ -54,7 +54,7 @@ struct ConnectView: View {
                 .resizable()
                 .frame(width: 84, height: 84)
                 .padding(.top, 40)
-            Text("Wren TV").font(.system(size: 34, weight: .bold))
+            Text("Wren TV").font(.heading(size: 34))
 
             VStack(alignment: .leading, spacing: 12) {
                 if state.account != nil && !byAddress {

@@ -58,7 +58,7 @@ struct DownloadsView: View {
         .contextMenu {
             if x.status == .done {
                 Button { play(x) } label: { Label("Play", systemImage: "play") }
-                Button { play(x, fromStart: true) } label: { Label("Play from Beginning", systemImage: "arrow.counterclockwise") }
+                Button { play(x, fromStart: true) } label: { Label("Start over", systemImage: "arrow.counterclockwise") }
                 Divider()
             }
             Button(role: .destructive) { confirmRemove = x } label: { Label("Remove Download", systemImage: "trash") }

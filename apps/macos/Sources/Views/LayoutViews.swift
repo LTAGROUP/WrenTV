@@ -42,6 +42,13 @@ struct LayoutPageView<Fallback: View>: View {
             fallback()
         } else {
             CinematicPage(fallback: first, fallbackBackdrop: firstBackdrop, label: label) {
+                if let browseAll {
+                    NavigationLink(value: browseAll) { ChipLabel("Browse all", symbol: "square.grid.3x3") }.buttonStyle(.plain)
+                }
+                NavigationLink(value: LayoutEditorRoute(scope: scope, title: title)) { ChipLabel("Edit page", symbol: "slider.horizontal.3") }
+                    .buttonStyle(.plain)
+                    .help("Choose this page's rows")
+            } rows: {
                 if let p = page {
                     LayoutRows(rows: p.rows)
                     if p.nextOffset != nil {
@@ -50,7 +57,7 @@ struct LayoutPageView<Fallback: View>: View {
                     }
                     if p.rows.isEmpty {
                         ContentUnavailableView("Nothing here yet", systemImage: "film.stack",
-                                               description: Text(state.isAdmin ? "Add a library under Server → Libraries." : "Ask the server owner to share a library."))
+                                               description: Text(state.isAdmin ? "Add a library in the server's web console." : "Ask the server owner to share a library."))
                             .padding(.top, 60)
                     }
                 } else if let error {
@@ -60,16 +67,6 @@ struct LayoutPageView<Fallback: View>: View {
                 }
             }
             .navigationTitle(title)
-            .toolbar {
-                ToolbarItemGroup {
-                    if let browseAll {
-                        NavigationLink(value: browseAll) { Label("Browse All", systemImage: "square.grid.3x3") }
-                            .help("Browse All")
-                    }
-                    NavigationLink(value: LayoutEditorRoute(scope: scope, title: title)) { Label("Customize", systemImage: "slider.horizontal.3") }
-                        .help("Choose this page's rows")
-                }
-            }
             .task(id: "\(scope)|\(state.refreshTick)") { await load() }
         }
     }
@@ -147,32 +144,46 @@ struct HubView: View {
     }
 }
 
-/// The hovered title's details at the top, the page's rows scrolling below.
-struct CinematicPage<Rows: View>: View {
+/// The hovered title's details at the top, the page's controls under them,
+/// and its rows scrolling below.
+struct CinematicPage<Controls: View, Rows: View>: View {
     var fallback: HeroEntry?
     var fallbackBackdrop: String?
     var label: String?
+    @ViewBuilder var controls: () -> Controls
     @ViewBuilder var rows: () -> Rows
 
     var body: some View {
-        CinematicBody(fallback: fallback, fallbackBackdrop: fallbackBackdrop, label: label, rows: rows)
+        CinematicBody(fallback: fallback, fallbackBackdrop: fallbackBackdrop, label: label, controls: controls, rows: rows)
             .ambientBackdrop()
     }
 }
 
-private struct CinematicBody<Rows: View>: View {
+extension CinematicPage where Controls == EmptyView {
+    init(fallback: HeroEntry?, fallbackBackdrop: String?, label: String?, @ViewBuilder rows: @escaping () -> Rows) {
+        self.init(fallback: fallback, fallbackBackdrop: fallbackBackdrop, label: label, controls: { EmptyView() }, rows: rows)
+    }
+}
+
+private struct CinematicBody<Controls: View, Rows: View>: View {
     @Environment(\.ambient) private var ambient
     var fallback: HeroEntry?
     var fallbackBackdrop: String?
     var label: String?
+    var controls: () -> Controls
     var rows: () -> Rows
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HeroText(entry: ambient?.entry ?? fallback, label: label)
-                .frame(height: 250, alignment: .bottomLeading)
+                .frame(height: 230, alignment: .bottomLeading)
                 .padding(.horizontal, 28)
                 .padding(.bottom, 10)
+            if Controls.self != EmptyView.self {
+                HStack(spacing: 8) { controls() }
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 6)
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 30) { rows() }
                     .padding(.top, 14)
@@ -198,7 +209,7 @@ private struct HeroText: View {
                     RemoteImage(url: state.api?.imageURL(logo, size: "w500"), contentMode: .fit)
                         .frame(maxWidth: 310, maxHeight: 78, alignment: .bottomLeading)
                 } else {
-                    Text(e.title).font(.system(size: 38, weight: .bold)).lineLimit(1)
+                    Text(e.title).font(.heading(size: 38)).lineLimit(1)
                 }
                 if !e.meta.isEmpty { Text(e.meta).font(.callout).foregroundStyle(.white.opacity(0.75)) }
                 if let o = e.overview, !o.isEmpty {
@@ -272,7 +283,7 @@ struct HubTile: View {
                 } else {
                     RemoteImage(url: state.api?.imageURL(hub.backdropPath, size: "w780"))
                     LinearGradient(colors: [.clear, (Color(hex: hub.color) ?? .black).opacity(0.85)], startPoint: .center, endPoint: .bottom)
-                    Text(hub.name).font(.title3.bold()).lineLimit(2).padding(14)
+                    Text(hub.name).font(.heading(.title3)).lineLimit(2).padding(14)
                 }
             }
             .frame(width: width, height: width * 9 / 16)
@@ -353,8 +364,8 @@ struct LayoutsView: View {
 
     var body: some View {
         PageScroll(maxWidth: 780) {
-            CardSection("Pages", footer: state.isAdmin ? "Choose the rows each page shows, and their order. You can change your own layout or the default for everyone."
-                                                       : "Choose the rows each page shows, and their order. Saved to your account, so it applies on every device.") {
+            PageHeader("Layouts")
+            CardSection("Pages", footer: "Choose the rows each page shows, and their order. Saved to your account, so it applies on every device.") {
                 page("Home", "house", "home")
                 if state.canStream {
                     page("Movies", "film", "movies")
@@ -395,10 +406,19 @@ struct LayoutEditorView: View {
 
     var body: some View {
         PageScroll(maxWidth: 780) {
-            if state.isAdmin {
-                HStack(spacing: 8) {
-                    Chip("My layout", selected: !everyone) { everyone = false }
-                    Chip("Default for everyone", selected: everyone) { everyone = true }
+            PageHeader("\(route.title) layout") {
+                if let options = available, !options.isEmpty {
+                    Menu {
+                        ForEach(options) { o in
+                            Button { add(o) } label: { Text([o.title ?? o.ref, o.detail].compactMap { $0 }.joined(separator: " — ")) }
+                        }
+                    } label: {
+                        ChipLabel("Add a row", symbol: "plus")
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                }
+                if config?.custom == true {
+                    Button { reset() } label: { ChipLabel("Use the default", symbol: "arrow.uturn.backward") }.buttonStyle(.plain)
                 }
             }
             if let c = config {
@@ -418,21 +438,6 @@ struct LayoutEditorView: View {
             }
         }
         .navigationTitle("\(route.title) Layout")
-        .toolbar {
-            if config?.custom == true {
-                Button(!everyone && config?.hasDefault == true ? "Use the Default Layout" : "Back to the Built-in Layout") { reset() }
-            }
-            if let options = available, !options.isEmpty {
-                Menu {
-                    ForEach(options) { o in
-                        Button { add(o) } label: { Text([o.title ?? o.ref, o.detail].compactMap { $0 }.joined(separator: " — ")) }
-                    }
-                } label: {
-                    Label("Add a Row", systemImage: "plus")
-                }
-                .help("Add a Row")
-            }
-        }
         .task(id: "\(route.scope)|\(everyone)") { await load() }
     }
 

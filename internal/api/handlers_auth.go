@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -396,6 +397,8 @@ func (s *Server) handleRevokeUser(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{}
 	if u.ID == principal(r).User.ID {
 		out["token"] = s.reissue(r, u)
+	} else {
+		s.stopUserStreams(r.Context(), u.ID)
 	}
 	writeJSON(w, 200, out)
 }
@@ -413,6 +416,30 @@ func validLimits(l db.UserLimits) error {
 	return nil
 }
 
+// stopUserStreams ends what someone is playing. A stream already open doesn't
+// ask who is signed in again, so it would run on to the end.
+func (s *Server) stopUserStreams(ctx context.Context, userID string) {
+	const why = "You were signed out of this server."
+	for _, x := range s.Streams.List() {
+		if x.UserID != userID {
+			continue
+		}
+		s.act().kill(x.ID, userID, x.ItemID, why)
+		s.attemptEnd(x.ID, outStopped, "", x.Delivery().Bytes)
+		s.forgetSession(ctx, x.ID)
+		s.Streams.Stop(x.ID)
+		if s.Tracking != nil {
+			s.Tracking.Stopped(userID, x.ItemID)
+		}
+	}
+	for _, x := range s.LiveTV.Sessions() {
+		if x.UserID == userID {
+			s.act().kill(x.ID, userID, "live:"+x.ChannelID, why)
+			s.LiveTV.Stop(x.ID, userID, true)
+		}
+	}
+}
+
 func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if id == principal(r).User.ID {
@@ -423,5 +450,6 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.stopUserStreams(r.Context(), id)
 	w.WriteHeader(http.StatusNoContent)
 }

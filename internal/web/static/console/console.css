@@ -1,13 +1,11 @@
-@font-face { font-family: Figtree; src: url(fonts/figtree.woff2) format("woff2"); font-weight: 300 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-@font-face { font-family: Figtree; src: url(fonts/figtree-ext.woff2) format("woff2"); font-weight: 300 900; font-display: swap; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20AB, U+2C60-2C7F, U+A720-A7FF; }
 :root {
   /* Surfaces go up in small steps; lines do the separating. */
-  --bg: #121016; --panel: #19171d; --raise: #232028; --raise-2: #2d2933; --line: #2a2730; --line-2: #3d3846;
-  --text: #f7f1e8; --muted: #aaa39d; --faint: #857e7b;
+  --bg: var(--wren-background); --panel: var(--wren-panel); --raise: var(--wren-raised); --raise-2: var(--wren-raised-high); --line: var(--wren-line); --line-2: var(--wren-line-strong);
+  --text: var(--wren-text); --muted: var(--wren-muted); --faint: var(--wren-faint);
   /* Ember is the brand and "live"; the main action is Cream. */
-  --ember: #E04A2A; --ember-text: #ff8a6e; --cream: #F7F1E8; --ink: #1C1A21;
-  --ok: #4cc38a; --warn: #e2a93b; --bad: #f2655a; --info: #6aa9f0;
-  --r: 14px; --r2: 9px; --ease: cubic-bezier(.2,.7,.2,1); --side: 236px;
+  --ember: var(--wren-ember); --ember-text: var(--wren-ember-text); --cream: var(--wren-text); --ink: var(--wren-ink);
+  --ok: var(--wren-good); --warn: var(--wren-warn); --bad: var(--wren-bad); --info: var(--wren-info);
+  --r: var(--wren-panel-radius); --r2: var(--wren-control-radius); --ease: cubic-bezier(.2,.7,.2,1); --side: 236px;
   font-family: Figtree, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color-scheme: dark;
 }
 * { box-sizing: border-box; }

@@ -1,9 +1,31 @@
 import SwiftUI
 
+/// Settings in the main window: the account, then the viewer's own choices.
+struct SettingsPage: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                PageHeader("Settings").padding(.horizontal, 20)
+                PreferencesView(page: true)
+            }
+            .frame(maxWidth: 720)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .navigationTitle("Settings")
+    }
+}
+
 /// The signed-in user's own settings. They're stored on the server, so they
 /// follow the user to every device and the web app.
 struct PreferencesView: View {
     @Environment(AppState.self) private var state
+    @Environment(\.openURL) private var openURL
+    /// Shown as a page of the main window, with the account and page layouts.
+    var page = false
     @State private var audioLanguage = "en"
     @State private var subtitleLanguage = ""
     @State private var forcedSubtitles = true
@@ -27,6 +49,7 @@ struct PreferencesView: View {
 
     var body: some View {
         Form {
+            if page { account }
             Section {
                 Picker("Preferred audio language", selection: $audioLanguage) {
                     Text("File's default track").tag("")
@@ -72,6 +95,9 @@ struct PreferencesView: View {
                 Picker("Poster size", selection: $posterSize) {
                     ForEach(PosterSize.allCases) { Text($0.label).tag($0.rawValue) }
                 }
+                if page {
+                    NavigationLink(value: LayoutsRoute()) { Text("Page layouts") }
+                }
             } header: {
                 Text("Browsing")
             } footer: {
@@ -81,7 +107,9 @@ struct PreferencesView: View {
             LinkTVSection()
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        .scrollContentBackground(page ? .hidden : .automatic)
+        .scrollDisabled(page)
+        .frame(width: page ? nil : 460)
         .fixedSize(horizontal: false, vertical: true)
         .task(id: "\(state.user?.id ?? "") \(links.tick)") { await links.watch(state.api) }
         .task(id: state.user?.id) {
@@ -117,6 +145,20 @@ struct PreferencesView: View {
         }
         .onChange(of: posterSize) { old, new in
             if old != new { save() }
+        }
+    }
+
+    @ViewBuilder
+    private var account: some View {
+        Section("Account") {
+            LabeledContent("Signed in as", value: state.accountEmail ?? state.user?.displayName ?? "")
+            LabeledContent("Server", value: state.server?.name ?? "")
+            HStack(spacing: 10) {
+                if state.account != nil { Button("Switch Server") { state.switchServer() } }
+                if state.isAdmin, let url = state.api?.baseURL { Button("Manage Server") { openURL(url) } }
+                Spacer()
+                Button("Sign Out", role: .destructive) { state.signOut() }
+            }
         }
     }
 

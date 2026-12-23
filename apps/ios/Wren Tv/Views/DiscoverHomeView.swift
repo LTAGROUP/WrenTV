@@ -39,7 +39,7 @@ struct DiscoverHomeView: View {
                     if home.rows.count < 2 { recentlyWatched(home) }
                     if !home.enabled {
                         ContentUnavailableView("Discovery needs TMDB", systemImage: "sparkles.tv",
-                                               description: Text(state.isAdmin ? "Add a TMDB API key under Server → Settings." : "The server owner hasn't set up TMDB yet."))
+                                               description: Text(state.isAdmin ? "Add a TMDB API key in the server's web console." : "The server owner hasn't set up TMDB yet."))
                             .padding(.top, 120)
                     } else if home.rows.isEmpty {
                         ContentUnavailableView("Nothing to show", systemImage: "wifi.exclamationmark",
@@ -132,7 +132,7 @@ struct DiscoverHero: View {
                         .frame(maxWidth: m.compact ? 220 : 330, maxHeight: m.compact ? 84 : 106, alignment: .bottomLeading)
                         .id(title.id)
                 } else {
-                    Text(title.title).font(.system(size: m.heroTitle, weight: .bold)).id(title.id)
+                    Text(title.title).font(.heading(size: m.heroTitle)).id(title.id)
                 }
                 Text(metaLine).font(.callout).foregroundStyle(.white.opacity(0.75))
                 if let o = title.overview {

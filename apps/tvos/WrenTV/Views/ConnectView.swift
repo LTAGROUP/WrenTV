@@ -110,7 +110,7 @@ private struct LinkCard: View {
     var body: some View {
         VStack(spacing: 26) {
             Label("Sign in with your phone", systemImage: "iphone")
-                .font(.title3.bold())
+                .font(.heading(.title3))
                 .labelStyle(TintedIconLabel())
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -169,7 +169,7 @@ private struct AccountForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            Text(creating ? "Create your Wren TV account" : title).font(.title2.bold())
+            Text(creating ? "Create your Wren TV account" : title).font(.heading(.title2))
             if creating {
                 TextField("Name", text: $name).textContentType(.name)
             }
@@ -237,7 +237,7 @@ private struct ServerPicker: View {
                 Button("Sign Out") { state.signOut() }
             }
             InviteList()
-            Text("Your servers").font(.title2.bold())
+            Text("Your servers").font(.heading(.title2))
             if let servers = state.accountServers, !servers.isEmpty {
                 VStack(spacing: 16) {
                     ForEach(servers) { s in
@@ -368,7 +368,7 @@ private struct ByAddressView: View {
     @ViewBuilder private func content(_ server: ServerInfo?) -> some View {
         VStack(alignment: .leading, spacing: 24) {
             if !connected || server == nil {
-                Text("Connect to a server").font(.title.bold())
+                Text("Connect to a server").font(.heading(.title))
                 Text("Enter the address of a Wren TV server, like 192.168.1.20 or wrentv.example.com.")
                     .foregroundStyle(.secondary)
                 TextField("Server address", text: $address)
@@ -481,7 +481,7 @@ private struct LocalForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            Text(setup ? "Create the owner account for this server" : "Sign in").font(.title2.bold())
+            Text(setup ? "Create the owner account for this server" : "Sign in").font(.heading(.title2))
             TextField("Username", text: $username)
                 .textContentType(.username)
                 .autocorrectionDisabled()
@@ -522,7 +522,7 @@ private struct InviteList: View {
     var body: some View {
         if !state.accountInvites.isEmpty {
             VStack(alignment: .leading, spacing: 20) {
-                Text("Invites").font(.title2.bold())
+                Text("Invites").font(.heading(.title2))
                 Text("Only accept servers from people you know.").font(.callout).foregroundStyle(.secondary)
                 ForEach(state.accountInvites) { i in
                     HStack(spacing: 24) {

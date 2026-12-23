@@ -152,7 +152,7 @@ struct CastShelf: View {
                     RemoteImage(url: state.api?.imageURL(c.profilePath, size: "w185"))
                         .overlay {
                             if c.profilePath == nil {
-                                Text(initials(c.name)).font(.title2.bold()).foregroundStyle(.secondary)
+                                Text(initials(c.name)).font(.heading(.title2)).foregroundStyle(.secondary)
                             }
                         }
                         .frame(width: 96, height: 96)
@@ -251,7 +251,7 @@ struct PersonView: View {
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.12)))
                 VStack(alignment: .leading, spacing: 8) {
                     Text((person?.knownFor ?? "").uppercased()).font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
-                    Text(person?.name ?? route.name).font(.system(size: m.heroTitle, weight: .bold)).lineLimit(2)
+                    Text(person?.name ?? route.name).font(.heading(size: m.heroTitle)).lineLimit(2)
                     ForEach((person?.facts ?? []).filter { !$0.hasPrefix("Known for") }, id: \.self) {
                         Text($0).font(.callout).foregroundStyle(.secondary)
                     }
@@ -405,7 +405,7 @@ struct StudioView: View {
                 StudioLogo(studio: Studio(id: route.id, name: company?.name ?? route.name, logoPath: company?.logoPath), width: m.poster * 1.4)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("STUDIO").font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
-                    Text(company?.name ?? route.name).font(.system(size: m.heroTitle, weight: .bold)).lineLimit(2)
+                    Text(company?.name ?? route.name).font(.heading(size: m.heroTitle)).lineLimit(2)
                     let facts = [company?.headquarters, company?.originCountry].compactMap { $0 }.filter { !$0.isEmpty }
                     if !facts.isEmpty { Text(facts.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary) }
                 }

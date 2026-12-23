@@ -233,7 +233,7 @@ fun CatalogScreen(type: String) {
         when {
             loading -> fullWidth("loading") { Loading(Modifier.padding(vertical = if (titles.isEmpty()) 60.dp else 0.dp)) }
             !enabled -> fullWidth("empty") {
-                EmptyState("$label need TMDB", if (state.isAdmin) "Add a TMDB API key in Settings → Server Settings." else "The server owner hasn't set up TMDB yet.", icon = Icons.Rounded.AutoAwesome)
+                EmptyState("$label need TMDB", if (state.isAdmin) "Add a TMDB API key in the server's web console." else "The server owner hasn't set up TMDB yet.", icon = Icons.Rounded.AutoAwesome)
             }
             error != null && titles.isEmpty() -> fullWidth("error") { EmptyState("Couldn't load", error, icon = Icons.Rounded.WifiOff) }
             titles.isEmpty() -> fullWidth("none") { EmptyState("Nothing matches") }
@@ -395,7 +395,7 @@ fun CollectionsScreen() {
             all == null -> extra("loading") { Loading() }
             all.isEmpty() -> extra("none") {
                 EmptyState("No collections yet",
-                    if (state.isAdmin) "Create collections in the web app: hand-picked, smart rules, or synced from TMDB." else "Collections the server owner makes show up here.",
+                    if (state.isAdmin) "Create collections in the server's web console: hand-picked, smart rules, or synced from TMDB." else "Collections the server owner makes show up here.",
                     icon = Icons.Rounded.ViewCarousel)
             }
             else -> shelves.forEach { (group, cs) ->
@@ -443,7 +443,6 @@ fun CollectionDetailScreen(seed: WrenCollection) {
     val nav = LocalNavigator.current
     var sort by rememberSaveable { mutableStateOf("") }
     var picker by remember { mutableStateOf(false) }
-    var removing by remember { mutableStateOf<Item?>(null) }
     // One shelf in the collection's order, a page at a time; the pager
     // outlives the screen, so coming back finds what was loaded.
     val pager = remember(seed.id, sort) { CollectionPager.of(seed.id, sort) }
@@ -466,7 +465,6 @@ fun CollectionDetailScreen(seed: WrenCollection) {
         }
     }
     val entries = pager.entries
-    val removable = state.isAdmin && c.kind == "manual"
     CinematicBrowse(list, fallback = hero, label = "Collection", pills = {
         Chip(collectionSorts.firstOrNull { it.value == sort }?.label ?: "Collection order", false, { picker = true },
             Modifier.rememberFocus("chip:sort"), icon = Icons.AutoMirrored.Rounded.Sort)
@@ -478,13 +476,7 @@ fun CollectionDetailScreen(seed: WrenCollection) {
             else -> row("shelf:$sort") {
                 Shelf(c.name, subtitle = pager.total.takeIf { it > 0 }?.toString(), state = shelf) {
                     items(entries, key = { it.key }) { t ->
-                        val item = t.item
-                        val focus = Modifier.rememberFocus("c:${t.key}", default = t === entries.first())
-                        if (item != null && removable) {
-                            PosterCard(item, { nav.push(Route.Detail(item.id, item)) }, focus, width = CinematicPoster, onLongClick = { removing = item })
-                        } else {
-                            TitleCard(t, focus, width = CinematicPoster)
-                        }
+                        TitleCard(t, Modifier.rememberFocus("c:${t.key}", default = t === entries.first()), width = CinematicPoster)
                     }
                     if (pager.error != null && api != null) item("retry") {
                         RetryCard({ pager.retry(api, state.scope) }, Modifier.rememberFocus("c:retry"))
@@ -494,41 +486,41 @@ fun CollectionDetailScreen(seed: WrenCollection) {
         }
     }
     if (picker) ChoicePanel("Order", collectionSorts, sort, { picker = false }) { sort = it }
-    removing?.let { item ->
-        com.wrentv.tv.ui.ConfirmPanel("Remove from collection?", "${item.displayTitle} is removed from ${c.name}. The title stays in your library.", "Remove",
-            { removing = null }, destructive = true) {
-            state.scope.launch {
-                runCatching { state.api?.removeFromCollection(seed.id, item.id) }
-                state.refreshTick++
-            }
-        }
-    }
 }
 
 /**
  * The movies and shows saved for later, newest added first: the banner
- * over them, then a row of each. Watched ones are hidden unless asked for.
+ * over them, then a row of each. Watched ones are hidden unless asked for,
+ * a choice saved to the account.
  */
 @Composable
 fun WatchlistScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    var showWatched by rememberSaveable { mutableStateOf(false) }
+    var kind by rememberSaveable { mutableStateOf("") }
+    var hideWatched by rememberSaveable { mutableStateOf(state.store.bool("watchlistHideWatched", true)) }
+    LaunchedEffect(state.user?.id) {
+        runCatching { state.api?.prefs() }.getOrNull()?.let { hideWatched = it.hideWatched; state.store.setBool("watchlistHideWatched", it.hideWatched) }
+    }
     val all = rememberLoaded<List<Item>>("watchlist", state.refreshTick) { state.api?.watchlist() }
     val menu = rememberItemMenu()
-    val items = all.value?.filter { showWatched || !it.isWatched }
+    val items = all.value?.filter { (!hideWatched || !it.isWatched) && (kind.isEmpty() || (it.kind == "movie") == (kind == "movie")) }
     val movies = items.orEmpty().filter { it.kind == "movie" }
     val shows = items.orEmpty().filter { it.kind != "movie" }
-    val hero = HeroEntry(
-        id = "watchlist", title = "Watchlist", backdrop = items?.firstOrNull { it.backdropPath != null }?.backdropPath, logo = null,
-        meta = listOfNotNull(items?.let { "${it.size} title${if (it.size == 1) "" else "s"}" }),
-        badges = emptyList(),
-        overview = "Movies and shows you saved for later, newest first.",
-        item = null,
-    )
+    val hero = (movies.firstOrNull() ?: shows.firstOrNull())?.heroEntry()
+        ?: HeroEntry(id = "watchlist", title = "Watchlist", backdrop = null, logo = null, meta = emptyList(), badges = emptyList(),
+            overview = "Movies and shows you saved for later.", item = null)
     val list = rememberLazyListState()
     CinematicBrowse(list, fallback = hero, label = "Watchlist", pills = {
-        Chip("Show watched", showWatched, { showWatched = !showWatched }, Modifier.rememberFocus("chip:watched"), icon = Icons.Rounded.Visibility)
+        listOf("" to "All", "movie" to "Movies", "show" to "TV Shows").forEach { (k, name) ->
+            Chip(name, kind == k, { kind = k }, Modifier.rememberFocus("chip:kind:$k"))
+        }
+        Chip("Hide watched", hideWatched, {
+            hideWatched = !hideWatched
+            state.store.setBool("watchlistHideWatched", hideWatched)
+            val v = hideWatched
+            state.scope.launch { runCatching { state.api?.setHideWatched(v) } }
+        }, Modifier.rememberFocus("chip:watched"), icon = Icons.Rounded.VisibilityOff)
     }) {
         val first = (movies.firstOrNull() ?: shows.firstOrNull())?.id
         val shelf = { key: String, title: String, list: List<Item> ->
@@ -544,10 +536,9 @@ fun WatchlistScreen() {
         when {
             items == null && all.error != null -> extra("error") { EmptyState("Couldn't load", all.error, icon = Icons.Rounded.WifiOff) }
             items == null -> extra("loading") { Loading() }
-            items.isEmpty() -> extra("none") {
-                EmptyState(if (all.value.isNullOrEmpty()) "Your watchlist is empty" else "All watched",
-                    if (all.value.isNullOrEmpty()) "Add movies and shows from their pages to find them here." else "Turn on Show watched to see them.")
-            }
+            all.value.isNullOrEmpty() -> extra("none") { EmptyState("Your watchlist is empty", "Add movies and shows from their pages to find them here.") }
+            items.isEmpty() && hideWatched -> extra("none") { EmptyState("You've watched everything", "Turn off Hide watched to see it all.") }
+            items.isEmpty() -> extra("none") { EmptyState("Nothing here yet", "Show All to see the rest of your watchlist.") }
             else -> {
                 shelf("movies", "Movies", movies)
                 shelf("shows", "TV Shows", shows)
@@ -670,7 +661,7 @@ fun SearchScreen() {
             if (recent.isNotEmpty()) {
                 fullWidth("recent") {
                     Column {
-                        SectionTitle("Recent Searches")
+                        SectionTitle("Recent searches")
                         Row(Modifier.padding(top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             recent.take(6).forEach { q -> Chip(q, false, { query = q; runCatching { field.requestFocus() } }, Modifier.rememberFocus("recent:$q"), icon = Icons.Rounded.History) }
                         }
@@ -678,7 +669,7 @@ fun SearchScreen() {
                 }
             }
             if (popular.isNotEmpty()) {
-                fullWidth("popular") { SectionTitle("Popular Right Now") }
+                fullWidth("popular") { SectionTitle("Popular right now") }
                 items(popular, key = { "p:${it.id}" }) { t -> TitleCard(t, Modifier.rememberFocus("p:${t.id}"), width = CardWidth) }
             }
         }

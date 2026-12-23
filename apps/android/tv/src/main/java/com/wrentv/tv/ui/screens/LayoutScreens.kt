@@ -127,7 +127,7 @@ fun LayoutPageScreen(scope: String, label: String? = null, fallback: @Composable
                 }
                 if (p.rows.isEmpty()) extra("empty") {
                     EmptyState("Nothing here yet",
-                        if (state.isAdmin) "Add a library from Settings → Libraries." else "Ask the server owner to share a library.",
+                        if (state.isAdmin) "Add a library in the server's web console." else "Ask the server owner to share a library.",
                         icon = Icons.Rounded.Movie)
                 }
             }

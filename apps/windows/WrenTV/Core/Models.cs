@@ -192,32 +192,58 @@ public sealed class WrenCollection
     public string? Group { get; set; }
 }
 
-/// Episodes airing from a week back to a month ahead (GET /api/calendar).
+/// What comes out between two dates (GET /api/calendar).
 public sealed class CalendarResponse
 {
     public string From { get; set; } = "";
     public string To { get; set; } = "";
-    public List<CalendarEpisode> Episodes { get; set; } = [];
+    /// Episodes only, all a server from before the new calendar sends.
+    public List<CalendarEntry> Episodes { get; set; } = [];
+    public List<CalendarEntry>? Entries { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<CalendarEntry> All => Entries ?? Episodes;
 }
 
-public sealed class CalendarEpisode
+/// An episode or a movie on the calendar.
+public sealed class CalendarEntry
 {
     public string Date { get; set; } = ""; // YYYY-MM-DD
-    public Item Show { get; set; } = new();
+    public string Kind { get; set; } = "episode"; // episode | movie
+    /// "available", "today", "upcoming" or "unavailable".
+    public string State { get; set; } = "";
+    public Item? Show { get; set; }
+    public string? ShowTitle { get; set; }
     public int SeasonNumber { get; set; }
     public int EpisodeNumber { get; set; }
     public string Title { get; set; } = "";
     public string? Overview { get; set; }
-    public string? StillPath { get; set; }
-    /// The episode in the library, when it's there.
+    /// The episode or movie in the library, when it's there.
     public string? ItemId { get; set; }
+    public int TmdbId { get; set; }
     public bool Watched { get; set; }
     /// The viewer has watched some of the show; UpNext is the episode they're up to.
     public bool Watching { get; set; }
     public bool UpNext { get; set; }
+    public List<string>? Badges { get; set; }
+    public List<string>? Reasons { get; set; }
+    public string? StillPath { get; set; }
+    public string? Still { get; set; }
+    public string? Backdrop { get; set; }
+    public string? Poster { get; set; }
+    public int Runtime { get; set; }
 
-    public string Code => $"S{SeasonNumber} · E{EpisodeNumber}";
-    public string Name => Title.Length > 0 ? Title : $"Episode {EpisodeNumber}";
+    public bool IsMovie => Kind == "movie";
+    /// The show's or movie's name.
+    public string Name => IsMovie ? Title : ShowTitle ?? Show?.Title ?? Title;
+    public string Detail => IsMovie ? "Movie" : $"S{SeasonNumber} E{EpisodeNumber}" + (Title.Length > 0 ? $" · {Title}" : "");
+    /// On the viewer's own list: being watched, or on their watchlist.
+    public bool IsMine => Watching || Reasons?.Any(r => r is "watching" or "watchlist") == true;
+    public string StateLabel => State switch { "available" => "Ready to watch", "today" => "Out today", "unavailable" => "Not playable yet", _ => "Upcoming" };
+    public IEnumerable<string> BadgeLabels => (Badges ?? []).Select(b => b switch
+    {
+        "seriesPremiere" => "Series premiere", "seasonPremiere" => "Season premiere", "finale" => "Finale", _ => "",
+    }).Where(b => b.Length > 0);
 }
 
 public sealed class CollectionDetail
@@ -261,6 +287,8 @@ public sealed class GenreRow
     public List<Item> Items { get; set; } = [];
 }
 
+public sealed class HideWatchedPref { public bool HideWatched { get; set; } }
+
 /// The account's poster size: small, medium or large, the same on every device.
 public sealed class PosterPref
 {
@@ -280,6 +308,8 @@ public sealed class UserPrefs
     public int? WatchedPercent { get; set; }
     /// Seconds watched before a title is on Continue Watching.
     public int? ContinueAfter { get; set; }
+    /// Leaves watched titles off the watchlist page.
+    public bool? HideWatched { get; set; }
 
     public static readonly int[] WatchedPercents = [50, 60, 70, 75, 80, 85, 90, 95, 98];
     public static readonly (int Seconds, string Label)[] ContinueAfters =

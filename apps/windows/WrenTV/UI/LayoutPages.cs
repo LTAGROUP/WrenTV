@@ -33,16 +33,12 @@ sealed class RowsPage(string scope, string title, Func<Page> fallback, Func<Page
         shown = layout.Rows.Count;
 
         var sections = new List<UIElement>();
-        var hero = LayoutHero.Make(layout.Rows);
-        if (hero != null) sections.Add(hero);
-        else sections.Add(PageTitle(title));
         sections.AddRange(LayoutRows.Make(layout.Rows));
         if (layout.Rows.Count == 0)
             sections.Add(Ui.Empty("", "Nothing here yet",
-                App.State.IsAdmin ? "Add a library on the Server page, and it'll show up here." : "Ask the server owner to share a library."));
+                App.State.IsAdmin ? "Add a library in the server's web console." : "Ask the server owner to share a library."));
         var scroll = Scroll(sections.ToArray());
         var col = (StackPanel)scroll.Content;
-        if (hero != null) col.Padding = new Thickness(0, 0, 0, 48);
 
         // The next rows load as the last ones scroll into view.
         var next = layout.NextOffset;
@@ -71,17 +67,23 @@ sealed class RowsPage(string scope, string title, Func<Page> fallback, Func<Page
         scroll.ViewChanged += (_, _) => More();
         scroll.Loaded += (_, _) => More();
 
-        // Browse All and Customize, top right over the banner.
-        var tools = Ui.Row(8);
-        tools.HorizontalAlignment = HorizontalAlignment.Right;
-        tools.VerticalAlignment = VerticalAlignment.Top;
-        tools.Margin = new Thickness(0, 16, Gutter, 0);
-        if (browseAll != null) tools.Children.Add(Ui.Button("Browse All", () => App.Shell?.Push(browseAll()), ""));
-        tools.Children.Add(Ui.Button("Customize", () => App.Shell?.Push(new LayoutEditorPage(scope, title)), ""));
-        var g = new Grid();
-        g.Children.Add(scroll);
-        g.Children.Add(tools);
-        return g;
+        var tools = new List<UIElement>();
+        if (browseAll != null) tools.Add(Ui.Chip("Browse all", false, () => App.Shell?.Push(browseAll()), "\uE80A"));
+        tools.Add(Ui.Chip("Edit page", false, () => App.Shell?.Push(new LayoutEditorPage(scope, title)), "\uE713"));
+        var (first, art) = First(layout.Rows);
+        return Cinematic(scope == "home" ? null : title, first ?? new HeroEntry(title), art, tools, scroll);
+    }
+
+    /// The page's first title, shown until something is pointed at.
+    static (HeroEntry?, string?) First(List<LayoutRow> rows)
+    {
+        foreach (var r in rows)
+        {
+            if (r.Items is { Count: > 0 } i) return (HeroEntry.Of(i[0]), i[0].BackdropPath ?? i[0].StillPath);
+            if (r.Titles is { Count: > 0 } t) return (HeroEntry.Of(t[0]), t[0].BackdropPath);
+            if (r.Hubs is { Count: > 0 } h) return (HeroEntry.Of(h[0]), h[0].BackdropPath);
+        }
+        return (null, null);
     }
 }
 
@@ -95,19 +97,10 @@ sealed class HubPage(string id, string name) : Page
         var page = await App.State.Api!.Hub(id);
         var hub = page.Hub;
         if (hub.BackdropPath != null) Backdrop?.Show(hub.BackdropPath);
-        var head = Ui.Column(6);
-        var kicker = Ui.Text(hub.KindLabel.ToUpperInvariant(), 12, FontWeights.Bold, Theme.EmberBrush);
-        kicker.CharacterSpacing = 80;
-        head.Children.Add(kicker);
-        head.Children.Add(Ui.Title(hub.Name.Length > 0 ? hub.Name : name, 40));
-        if (!string.IsNullOrEmpty(hub.Tagline)) head.Children.Add(Ui.Secondary(hub.Tagline, 15, 3));
-        head.MaxWidth = 640;
-        head.HorizontalAlignment = HorizontalAlignment.Left;
-        head.Margin = new Thickness(Gutter, 120, Gutter, 0);
-        var sections = new List<UIElement> { head };
+        var sections = new List<UIElement>();
         sections.AddRange(LayoutRows.Make(page.Rows));
         if (page.Rows.Count == 0) sections.Add(Ui.Empty("", "Nothing here yet", "None of this hub's shelves found any titles."));
-        return Scroll(sections.ToArray());
+        return Cinematic(hub.KindLabel, HeroEntry.Of(hub) with { Title = hub.Name.Length > 0 ? hub.Name : name }, hub.BackdropPath, [], Scroll(sections.ToArray()));
     }
 }
 
@@ -251,29 +244,6 @@ sealed class StudioPage(int id, string name) : Page
             s.ViewChanged += (_, _) => Near();
             s.SizeChanged += (_, _) => Near();
         });
-    }
-}
-
-/// The page's banner: its first titles with artwork.
-static class LayoutHero
-{
-    public static UIElement? Make(List<LayoutRow> rows)
-    {
-        var titles = rows.FirstOrDefault(r => r.Kind == "titles" && r.Titles is { Count: > 0 })?.Titles ?? [];
-        var picks = titles.DistinctBy(t => t.MediaType + t.TmdbId).Where(t => t.BackdropPath != null).Take(6).ToList();
-        if (picks.Count > 0) return new DiscoverHero(picks);
-
-        // Servers that don't stream: library titles with artwork.
-        var item = rows.Where(r => r.Kind is "items" or "collection").SelectMany(r => r.Items ?? [])
-            .FirstOrDefault(i => i.BackdropPath != null && i.Kind != "episode");
-        if (item == null) return null;
-        var hero = Hero.Make(item.Title, item.Overview, item.BackdropPath, Format.Meta(item),
-        [
-            Ui.Button(item.InProgress ? "Resume" : "Play", () => Nav.Play(item), "", accent: true),
-            Ui.Button("More Info", () => Nav.Item(item), ""),
-        ]);
-        ((FrameworkElement)hero).Margin = new Thickness(Page.Gutter, 24, Page.Gutter, 0);
-        return hero;
     }
 }
 
@@ -435,7 +405,7 @@ static class LayoutRows
         };
         ToolTipService.SetToolTip(b, hub.Name);
         b.Click += (_, _) => App.Shell?.Push(new HubPage(hub.Id, hub.Name));
-        b.PointerEntered += (_, _) => Ambient.Hover(hub.BackdropPath);
+        b.PointerEntered += (_, _) => Ambient.Hover(hub.BackdropPath, () => HeroEntry.Of(hub));
         return b;
     }
 
@@ -481,30 +451,22 @@ sealed class LayoutsPage : Page
     }
 }
 
-/// One page's rows: move, hide, remove, add. Admins also choose whether
-/// they're editing their own layout or everyone's default.
+/// One page's rows: move, hide, remove, add. The default for everyone is set in the
+/// server's web console.
 sealed class LayoutEditorPage(string scope, string title) : Page
 {
     public override bool ReloadsOnRefresh => false;
 
-    bool everyone;
     LayoutConfig? config;
 
     protected override async Task<UIElement> Build()
     {
         var api = App.State.Api!;
-        config = await api.LayoutConfig(scope, everyone);
+        config = await api.LayoutConfig(scope, false);
         var c = config;
         var col = Ui.Column(12);
         col.MaxWidth = 720;
         col.HorizontalAlignment = HorizontalAlignment.Left;
-
-        if (App.State.IsAdmin)
-        {
-            var who = new ComboBox { Items = { "My layout", "Default for everyone" }, SelectedIndex = everyone ? 1 : 0, MinWidth = 220 };
-            who.SelectionChanged += (_, _) => { everyone = who.SelectedIndex == 1; Reload(quiet: true); };
-            col.Children.Add(who);
-        }
 
         for (var i = 0; i < c.Entries.Count; i++)
         {
@@ -553,19 +515,19 @@ sealed class LayoutEditorPage(string scope, string title) : Page
                 item.Click += (_, _) => { c.Entries.Add(opt); Save(); };
                 menu.Items.Add(item);
             }
-            col.Children.Add(new DropDownButton { Content = Ui.Label("", "Add a Row"), Flyout = menu, Padding = new Thickness(14, 8, 14, 8), CornerRadius = new CornerRadius(8) });
+            col.Children.Add(new DropDownButton { Content = Ui.Label("", "Add a row"), Flyout = menu, Padding = new Thickness(14, 8, 14, 8), CornerRadius = new CornerRadius(8) });
         }
 
         if (!c.Custom)
-            col.Children.Add(Ui.Secondary(!everyone && c.HasDefault ? "Showing the server's default. Changing anything makes it your own." : "Showing Wren TV's built-in layout.", 13, 2));
+            col.Children.Add(Ui.Secondary(c.HasDefault ? "Showing the server's default. Changing anything makes it your own." : "Showing Wren TV's built-in layout.", 13, 2));
         else
-            col.Children.Add(Ui.Button(!everyone && c.HasDefault ? "Use the Default Layout" : "Back to the Built-in Layout", async () =>
+            col.Children.Add(Ui.Button(c.HasDefault ? "Use the default" : "Use the built-in layout", async () =>
             {
-                try { await api.ResetLayout(scope, everyone); App.State.Bump(); Reload(quiet: true); }
+                try { await api.ResetLayout(scope, false); App.State.Bump(); Reload(quiet: true); }
                 catch (Exception ex) { App.Shell?.ShowError(ex.Message); }
             }));
 
-        return Scroll(PageTitle(title, everyone ? "The default layout for everyone" : "Your layout"), Padded(col));
+        return Scroll(PageTitle(title, "Your layout"), Padded(col));
     }
 
     void Move(int from, int to)
@@ -582,7 +544,7 @@ sealed class LayoutEditorPage(string scope, string title) : Page
         if (config == null || App.State.Api is not { } api) return;
         try
         {
-            await api.SetLayout(scope, everyone, config.Entries);
+            await api.SetLayout(scope, false, config.Entries);
             App.State.Bump();
         }
         catch (Exception e) { App.Shell?.ShowError(e.Message); }

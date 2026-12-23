@@ -13,6 +13,9 @@ struct DownloadsView: View {
         let shows = Dictionary(grouping: downloads.items.filter(\.isEpisode)) { $0.showTitle ?? "" }
             .sorted { $0.key < $1.key }
         PageScroll(maxWidth: 960) {
+            PageHeader("Downloads", subtitle: downloads.usedBytes > 0 ? ByteCountFormatter.string(fromByteCount: downloads.usedBytes, countStyle: .file) + " on this Mac" : nil) {
+                Button { NSWorkspace.shared.open(downloads.folder) } label: { ChipLabel("Show in Finder", symbol: "folder") }.buttonStyle(.plain)
+            }
             if downloads.items.isEmpty {
                 ContentUnavailableView("No downloads", systemImage: "arrow.down.circle",
                                        description: Text("Use Download on a movie, episode or season to watch it without a connection."))
@@ -29,11 +32,6 @@ struct DownloadsView: View {
             }
         }
         .navigationTitle("Downloads")
-        .navigationSubtitle(downloads.usedBytes > 0 ? ByteCountFormatter.string(fromByteCount: downloads.usedBytes, countStyle: .file) + " on this Mac" : "")
-        .toolbar {
-            Button { NSWorkspace.shared.open(downloads.folder) } label: { Label("Show in Finder", systemImage: "folder") }
-                .help("Open the downloads folder")
-        }
         .confirmationDialog("Remove \(confirmRemove?.displayTitle ?? "")?", isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } })) {
             Button("Remove Download", role: .destructive) {
                 if let x = confirmRemove { downloads.remove(x.id) }
@@ -63,7 +61,7 @@ struct DownloadsView: View {
         .contextMenu {
             if x.status == .done {
                 Button("Play") { play(x) }
-                Button("Play from Beginning") { play(x, fromStart: true) }
+                Button("Start over") { play(x, fromStart: true) }
                 Button("Show in Finder") { downloads.revealInFinder(x) }
                 Divider()
             }

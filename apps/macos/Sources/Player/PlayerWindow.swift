@@ -94,7 +94,7 @@ private struct PlayerContent: View {
         case .error(let msg):
             VStack(spacing: 14) {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 40)).foregroundStyle(Color.wrenEmber)
-                Text("Can't play this right now").font(.title2.bold())
+                Text("Can't play this right now").font(.heading(.title2))
                 Text(msg).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 480)
                 HStack {
                     Button("Try Again") { model.retry() }
@@ -155,7 +155,7 @@ private struct PlayerContent: View {
     private var topBar: some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.title).font(.title3.bold())
+                Text(model.title).font(.heading(.title3))
                 if let s = model.subtitle { Text(s).foregroundStyle(.secondary) }
                 if !model.methodLabel.isEmpty {
                     Text(model.methodLabel).font(.caption).foregroundStyle(.secondary)
@@ -178,7 +178,7 @@ private struct WaitingView: View {
     var body: some View {
         VStack(spacing: 16) {
             ProgressView().controlSize(.large)
-            Text(title).font(.title2.bold())
+            Text(title).font(.heading(.title2))
             Text(message).foregroundStyle(.secondary)
             Button("Cancel", action: close).padding(.top, 8)
         }
@@ -269,7 +269,7 @@ private struct PlayerMenuSection<Rows: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(title.uppercased())
-                .font(.system(size: 10.5, weight: .bold))
+                .font(.heading(size: 10.5))
                 .kerning(0.6)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 10)

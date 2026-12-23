@@ -1,9 +1,11 @@
-import { api, account, claimServer, local, state, saveSession, isSupabase, usingAccount, img, ApiError, listenEvents } from './api.js';
+import * as host from './host.js';
+import { api, state, saveSession, img, ApiError, listenEvents } from './api.js';
 import { esc, $, $$, el, toast, icons, fmtRuntime, fmtDuration, fmtSize } from './ui.js';
 import { openPlayer } from './player.js';
 import * as browse from './browse.js';
 import * as ambient from './ambient.js';
 import * as layouts from './layouts.js';
+import { viewCalendar } from './calendar.js';
 import { viewLive } from './live.js';
 
 const app = $('#app');
@@ -11,16 +13,19 @@ let libraries = [];
 
 // ---------------------------------------------------------------- routing
 
-// The player lives under /watch; the server's console has the rest of the
-// address space. Pages here are named without it ("/item/…"), so only here()
-// and go() know. /link stays where TVs and phones expect it.
-const BASE = '/watch';
-export const here = () => (location.pathname.startsWith(BASE) ? location.pathname.slice(BASE.length) || '/' : location.pathname);
+// Pages are named without the part of the address that comes before them
+// ("/item/…"): only here() and go() add or take it away. See host.js.
+export const here = () => {
+  const base = host.base();
+  return base && location.pathname.startsWith(base) ? location.pathname.slice(base.length) || '/' : location.pathname;
+};
 
-export function go(path, replace = false) {
+export const go = (path, replace = false) => goTo(host.outside(path) ? path : host.base() + (path === '/' ? '' : path), replace);
+
+// An address of the site, rather than one of the player's pages.
+export function goTo(address, replace = false) {
   popped = false;
-  const full = /^\/link(\?|$)/.test(path) ? path : BASE + (path === '/' ? '' : path);
-  if (location.pathname + location.search !== full) history[replace ? 'replaceState' : 'pushState'](null, '', full);
+  if (location.pathname + location.search !== address) history[replace ? 'replaceState' : 'pushState'](null, '', address);
   render();
 }
 window.addEventListener('popstate', () => { popped = true; render(); });
@@ -39,7 +44,7 @@ document.addEventListener('click', (e) => {
   if (!a || e.metaKey || e.ctrlKey || e.shiftKey || a.target) return;
   e.preventDefault();
   $('.shell')?.classList.remove('open');
-  go(a.getAttribute('href'));
+  ('site' in a.dataset ? goTo : go)(a.getAttribute('href'));
 });
 
 const routes = [
@@ -62,7 +67,7 @@ const routes = [
   [/^\/genre$/, browse.viewGenre],
   [/^\/collections$/, () => browse.viewCollections()],
   [/^\/collection\/([^/]+)$/, browse.viewCollection],
-  [/^\/calendar$/, browse.viewCalendar],
+  [/^\/calendar$/, viewCalendar],
   [/^\/person\/(\d+)$/, browse.viewPerson],
   [/^\/studio\/(\d+)$/, browse.viewStudio],
   [/^\/account$/, browse.viewAccount],
@@ -135,50 +140,12 @@ document.addEventListener('focusin', settle);
 
 export const isAdmin = () => state.user && (state.user.role === 'owner' || state.user.role === 'admin' || state.user.isAdmin);
 
-async function boot() {
-  try {
-    state.server = await api('/api/server');
-  } catch (e) {
-    app.innerHTML = `<div class="center"><div class="auth"><h2>Can't reach the server</h2><p class="muted">${esc(e.message)}</p></div></div>`;
-    return;
-  }
-  document.title = state.server.name ? `${state.server.name} · Wren TV` : 'Wren TV';
-  setPosterSize(posterSize());
-  // A session from another server or auth mode is useless here.
-  const s = state.session;
-  if (s && !s.token && !(isSupabase() && s.access_token)) saveSession(null);
-  render();
-}
-
 let renderSeq = 0;
-async function render() {
+export async function render() {
   const seq = ++renderSeq;
-  const srv = state.server;
-  if (!srv) return;
-
-  if (!state.session) {
-    return viewSignIn();
-  }
-  if (isSupabase() && srv.setupRequired) return viewClaim();
-  if (!state.user) {
-    try {
-      await loadMe();
-    } catch (e) {
-      if (e.status === 401) { saveSession(null); return render(); }
-      if (e.status === 409) { srv.setupRequired = true; return render(); }
-      if (e.status === 403) return viewNoAccess();
-      app.innerHTML = `<div class="center"><div class="auth"><h2>Something went wrong</h2><p class="muted">${esc(e.message)}</p></div></div>`;
-      return;
-    }
-  }
-  // A TV's sign-in code (from its QR code) is approved on its own page.
-  if (here() === '/link') return viewLink();
-  // Signed in on the way to the console.
-  const next = new URLSearchParams(location.search).get('next');
-  if (next && isAdmin()) {
-    const to = URL.parse ? URL.parse(next, location.origin) : (() => { try { return new URL(next, location.origin); } catch { return null; } })();
-    if (to?.origin === location.origin) return location.replace(to.pathname + to.search + to.hash);
-  }
+  const current = () => seq === renderSeq;
+  // Until someone is signed in to a server, its own screens are up instead.
+  if (!(await host.enter(current)) || !current()) return;
   for (const [re, view] of routes) {
     const m = here().match(re);
     if (!m) continue;
@@ -186,9 +153,9 @@ async function render() {
   }
   go('/', true);
 }
-export { render };
 
-async function loadMe() {
+// What this account may see on the server.
+export async function loadMe() {
   const me = await api('/api/me');
   state.user = me.user;
   state.libraryIds = me.libraryIds;
@@ -205,181 +172,6 @@ export async function refreshLibraries() {
   return libraries;
 }
 
-export function signOut() {
-  (usingAccount() ? account.signOut() : Promise.resolve(saveSession(null))).finally(() => {
-    state.user = null;
-    go('/');
-  });
-}
-
-// ---------------------------------------------------------------- auth screens
-
-function authCard(inner) {
-  app.innerHTML = `<div class="center"><div class="auth"><div class="brand"><img class="lockup" src="/brand/wren-tv-horizontal-on-dark.svg" alt="Wren TV"></div>${inner}</div></div>`;
-}
-
-function bindForm(onSubmit) {
-  const f = $('form', app);
-  f.onsubmit = async (e) => {
-    e.preventDefault();
-    const btn = $('button[type=submit], button:not([type])', f);
-    const err = $('.error', f);
-    err.hidden = true;
-    btn.disabled = true;
-    try {
-      await onSubmit(Object.fromEntries(new FormData(f)));
-    } catch (ex) {
-      err.textContent = ex.message;
-      err.hidden = false;
-    } finally {
-      btn.disabled = false;
-    }
-  };
-  $('input', f)?.focus();
-}
-
-function viewSignIn(mode = 'in') {
-  const srv = state.server;
-  if (!isSupabase() || mode === 'local') {
-    authCard(`<p class="muted">${here() === '/link' ? 'Sign in to approve your TV.' : `Sign in to <b>${esc(srv.name)}</b>${isSupabase() ? ' with the username the server admin gave you' : ''}.`}</p>
-      <form><div class="field"><label>Username</label><input name="username" autocomplete="username" required></div>
-      <div class="field"><label>Password</label><input name="password" type="password" autocomplete="current-password" required></div>
-      <p class="error" hidden></p><button class="btn primary lg" style="width:100%">Sign in</button></form>
-      ${isSupabase() ? '<p class="switch muted">Have a Wren TV account? <a data-acct>Sign in with it</a></p>' : ''}`);
-    if (isSupabase()) $('[data-acct]', app).onclick = () => viewSignIn('in');
-    return bindForm(async (v) => { await local.login(v.username, v.password); render(); });
-  }
-  const up = mode === 'up';
-  const linking = here() === '/link';
-  authCard(`<p class="muted">${up ? 'Create your Wren TV account.' : linking ? 'Sign in with your Wren TV account to sign in your TV.' : `Sign in with your Wren TV account to use <b>${esc(srv.name)}</b>.`}</p>
-    <form>${up ? '<div class="field"><label>Name</label><input name="name" autocomplete="name" required></div>' : ''}
-    <div class="field"><label>Email</label><input name="email" type="email" autocomplete="email" required></div>
-    <div class="field"><label>Password</label><input name="password" type="password" minlength="8" autocomplete="${up ? 'new-password' : 'current-password'}" required></div>
-    <p class="error" hidden></p><button class="btn primary lg" style="width:100%">${up ? 'Create account' : 'Sign in'}</button></form>
-    <p class="switch muted">${up ? 'Already have an account? <a data-sw>Sign in</a>' : 'New to Wren TV? <a data-sw>Create an account</a>'}</p>
-    ${srv.localAccounts ? '<p class="switch muted">Got a username from this server\'s admin? <a data-local>Sign in with it</a></p>' : ''}`);
-  $('[data-sw]', app).onclick = () => viewSignIn(up ? 'in' : 'up');
-  if (srv.localAccounts) $('[data-local]', app).onclick = () => viewSignIn('local');
-  bindForm(async (v) => {
-    if (up) {
-      const signedIn = await account.signUp(v.email.trim(), v.password, v.name.trim());
-      if (!signedIn) {
-        authCard(`<h2 style="margin-bottom:8px">Check your email</h2><p class="muted">We sent a confirmation link to <b>${esc(v.email)}</b>. Open it, then come back and sign in.</p>
-          <button class="btn primary lg" style="width:100%;margin-top:12px" id="back">Back to sign in</button>`);
-        $('#back').onclick = () => viewSignIn('in');
-        return;
-      }
-    } else {
-      await account.signIn(v.email.trim(), v.password);
-    }
-    render();
-  });
-}
-
-function viewClaim() {
-  const email = state.session?.user?.email || '';
-  authCard(`<h2 style="margin-bottom:6px">Claim ${esc(state.server.name)}</h2>
-    <p class="muted">This server isn't linked to an account yet. Enter the claim code from the server log to make <b>${esc(email)}</b> its owner.</p>
-    <pre class="mono" style="background:#0e0c11;padding:10px;border-radius:6px;margin:12px 0">docker logs wrentv 2>&1 | grep claim_code</pre>
-    <form><div class="field"><label>Claim code</label><input name="code" class="code-input" placeholder="XXXX-XXXX" autocomplete="off" required></div>
-    <p class="error" hidden></p><button class="btn primary lg" style="width:100%">Claim server</button></form>
-    <p class="switch muted">Not you? <a data-out>Sign out</a></p>`);
-  $('[data-out]', app).onclick = signOut;
-  bindForm(async (v) => {
-    await claimServer(v.code.trim());
-    state.server = await api('/api/server');
-    toast('Server claimed. Welcome to Wren TV!');
-    location.assign('/libraries');
-  });
-}
-
-// Signs a TV in as this account. A TV connected by address shows a code and a
-// QR code of /link?code=…; one that doesn't know a server yet shows an account
-// code (watch.wrentv.com/link), which this page also takes when this server
-// uses Wren TV accounts. Whoever approves here is who the TV is signed in as.
-async function viewLink() {
-  const params = new URLSearchParams(location.search);
-  const code = (params.get('code') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const who = state.user?.displayName || state.user?.username || state.session?.user?.email || '';
-  const pretty = (c) => c.length === 8 ? c.slice(0, 4) + '-' + c.slice(4) : c;
-  if (!code) {
-    authCard(`<h2 style="margin-bottom:6px">Sign in a TV</h2>
-      <p class="muted">Enter the code shown on your TV.</p>
-      <form><div class="field"><label>Code</label><input name="code" class="code-input" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" required></div>
-      <p class="error" hidden></p><button class="btn primary lg" style="width:100%">Continue</button></form>`);
-    return bindForm(async (v) => go('/link?code=' + encodeURIComponent(v.code.trim()), true));
-  }
-  let info;
-  let viaAccount = false;
-  let accountErr;
-  if (usingAccount()) {
-    try {
-      const d = await account.fn('link-device', { code, check: true });
-      info = { device: d.deviceName || 'Your TV' };
-      viaAccount = true;
-    } catch (e) {
-      accountErr = e;
-    }
-  }
-  try {
-    info ??= await api('/api/pair/' + code);
-  } catch (ex) {
-    const e = accountErr || ex;
-    authCard(`<h2 style="margin-bottom:8px">Code expired</h2><p class="muted">${esc(e.message)}</p>
-      <div class="actions"><button class="btn" id="other">Enter a code</button><a class="btn ghost" href="/">Open Wren TV</a></div>`);
-    $('#other').onclick = () => go('/link', true);
-    return;
-  }
-  authCard(`<h2 style="margin-bottom:6px">Sign in ${esc(info.device)}?</h2>
-    <p class="muted">${esc(info.device)} will be signed in ${viaAccount ? `to your Wren TV account (<b>${esc(state.session?.user?.email || who)}</b>) and open your servers` : `to <b>${esc(state.server.name)}</b> as <b>${esc(who)}</b>`}. Only approve a code you see on your own TV.</p>
-    <p class="mono" style="font-size:22px;letter-spacing:3px;text-align:center;margin:14px 0">${esc(pretty(code))}</p>
-    <p class="error" hidden></p>
-    <div class="actions"><button class="btn primary lg" id="approve" style="flex:1">Sign in TV</button><a class="btn ghost lg" href="/">Not now</a></div>
-    <p class="switch muted">Not you? <a data-out>Sign out</a></p>`);
-  // Signing out stays on this page, so another account can approve.
-  $('[data-out]', app).onclick = () => (usingAccount() ? account.signOut() : Promise.resolve(saveSession(null))).finally(() => { state.user = null; render(); });
-  $('#approve').onclick = async (e) => {
-    e.target.disabled = true;
-    try {
-      if (viaAccount) await account.fn('link-device', { code });
-      else await api('/api/pair/' + code + '/approve', { method: 'POST' });
-      authCard(`<h2 style="margin-bottom:8px">You're all set</h2><p class="muted">${esc(info.device)} is signed in as <b>${esc(who)}</b>. You can close this page.</p>
-        <div class="actions"><a class="btn primary lg" href="/" style="flex:1">Open Wren TV</a></div>`);
-    } catch (ex) {
-      const err = $('.error', app);
-      err.textContent = ex.message;
-      err.hidden = false;
-      e.target.disabled = false;
-    }
-  };
-}
-
-// An invite only gives access once it's accepted, so they're offered here.
-async function viewNoAccess() {
-  const email = state.session?.user?.email || '';
-  const invites = await account.invites();
-  authCard(`<h2 style="margin-bottom:8px">No access</h2>
-    <p class="muted"><b>${esc(email)}</b> doesn't have access to ${esc(state.server.name)}. ${invites.length ? 'If its owner invited you, accept the invite below' : 'Ask the owner to share it with this email address'}.</p>
-    ${invites.map((i) => `<div class="field" data-invite="${esc(i.id)}"><div><b>${esc(i.server_name)}</b><br><span class="muted">From ${i.from_name ? `${esc(i.from_name)}, ` : ''}${esc(i.from_email)}. Only accept servers from people you know.</span></div>
-      <div class="actions"><button class="btn primary" data-accept>Accept</button><button class="btn" data-decline>Decline</button></div></div>`).join('')}
-    <p class="error" hidden></p>
-    <div class="actions"><button class="btn" id="retry">Check again</button><button class="btn ghost" id="out">Sign out</button></div>`);
-  $('#retry').onclick = () => render();
-  for (const row of $$('[data-invite]', app)) for (const b of $$('button', row)) b.onclick = async () => {
-    for (const x of $$('button', row)) x.disabled = true;
-    try {
-      await account.answerInvite(row.dataset.invite, 'accept' in b.dataset);
-      render();
-    } catch (ex) {
-      const err = $('.error', app);
-      err.textContent = ex.message;
-      err.hidden = false;
-      for (const x of $$('button', row)) x.disabled = false;
-    }
-  };
-  $('#out').onclick = signOut;
-}
-
 // ---------------------------------------------------------------- shell
 
 function libNav() {
@@ -387,32 +179,30 @@ function libNav() {
 }
 
 async function shell(view, seq) {
-  if (!$('.shell')) {
+  const base = host.base();
+  if ($('.shell')?.dataset.base !== base) {
+    // Nothing of another server's pages is worth going back to.
+    under = null;
+    shown = '';
     const u = state.user;
     const name = u?.displayName || u?.username || state.session?.user?.email || '';
-    const admin = isAdmin();
-    app.innerHTML = `<div class="shell">
+    app.innerHTML = `<div class="shell" data-base="${esc(base)}">
       <aside class="sidebar">
         <a class="brand" href="/"><img class="logo" src="/brand/wren-symbol-small-on-dark.svg" alt="">${esc(state.server.name || 'Wren TV')}</a>
         <a class="nav" href="/" data-path="/">${icons.home}<span>Home</span></a>
-        <a class="nav" href="/watchlist" data-path="/watchlist">${icons.bookmark}<span>Watchlist</span></a>
-        ${state.server.liveTv ? `<a class="nav" href="/live" data-path="/live">${icons.live}<span>Live TV</span></a>` : ''}
         ${canStream() ? `<a class="nav" href="/movies" data-path="/movies">${icons.movies}<span>Movies</span></a>
-          <a class="nav" href="/shows" data-path="/shows">${icons.shows}<span>TV Shows</span></a>
-          <a class="nav" href="/collections" data-path="/collections">${icons.stack}<span>Collections</span></a>
-          <a class="nav" href="/calendar" data-path="/calendar">${icons.calendar}<span>Calendar</span></a>`
-        : `<a class="nav" href="/collections" data-path="/collections">${icons.stack}<span>Collections</span></a>
-          ${libraries.some((l) => l.type === 'shows') ? `<a class="nav" href="/calendar" data-path="/calendar">${icons.calendar}<span>Calendar</span></a>` : ''}
-          <div class="nav-title">Libraries</div>
-          <div id="lib-nav">${libNav()}</div>`}
-<div class="spacer"></div>
-        <a class="nav" href="/layouts" data-path="/layouts">${icons.stack}<span>Layouts</span></a>
-        ${admin ? `<a class="nav" href="/" target="_self">${icons.server}<span>Manage server</span></a>` : ''}
+          <a class="nav" href="/shows" data-path="/shows">${icons.shows}<span>TV Shows</span></a>`
+        : `<div id="lib-nav">${libNav()}</div>`}
+        ${state.server.liveTv ? `<a class="nav" href="/live" data-path="/live">${icons.live}<span>Live TV</span></a>` : ''}
+        <a class="nav" href="/collections" data-path="/collections">${icons.stack}<span>Collections</span></a>
+        <a class="nav" href="/calendar" data-path="/calendar">${icons.calendar}<span>Calendar</span></a>
+        <a class="nav" href="/watchlist" data-path="/watchlist">${icons.bookmark}<span>Watchlist</span></a>
+        <div class="spacer"></div>
+        <a class="nav" href="/account" data-path="/account">${icons.settings}<span>Settings</span></a>
+        ${host.links()}
         <div class="account"><div class="avatar">${esc((name[0] || '?').toUpperCase())}</div>
           <div style="min-width:0;flex:1"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(name)}</div>
-          <div class="small muted">${esc(u?.role || '')}</div></div>
-          <a class="btn ghost small" href="/account" title="Your settings" aria-label="Your settings">${icons.settings}</a>
-          <button class="btn ghost small" id="signout" title="Sign out">Sign out</button></div>
+          <div class="small muted">${esc(host.role())}</div></div></div>
       </aside>
       <div class="main">
         <div class="topbar"><button class="btn ghost menu-btn" id="menu">${icons.menu}</button>
@@ -421,7 +211,6 @@ async function shell(view, seq) {
         <div class="page" id="page"></div>
       </div></div>`;
     ambient.mount($('.main'));
-    $('#signout').onclick = signOut;
     $('#menu').onclick = () => $('.shell').classList.toggle('open');
     $('#search-form').onsubmit = (e) => {
       e.preventDefault();
@@ -431,16 +220,25 @@ async function shell(view, seq) {
       // Searching again replaces the results, so Back still leaves them.
       go('/search?q=' + encodeURIComponent(q), isSearch(here()));
     };
-    // Emptying the box leaves the results.
+    // Results come as you type; emptying the box leaves them.
+    let typing = null;
     $('#search-form input').oninput = (e) => {
-      if (!e.target.value && isSearch(here()) && under) history.back();
+      clearTimeout(typing);
+      const q = e.target.value.trim();
+      if (!q) {
+        if (isSearch(here())) under ? history.back() : go('/', true);
+        return;
+      }
+      typing = setTimeout(() => {
+        if (e.target.value.trim() === q) go('/search?q=' + encodeURIComponent(q), isSearch(here()));
+      }, 300);
     };
   }
   for (const a of $$('.nav[data-path]')) {
     const p = a.dataset.path;
     const at = here();
     a.classList.toggle('active', p === '/' ? at === '/' : at === p || at.startsWith(p + '/')
-      || (p === '/genres' && at === '/genre') || (p === '/collections' && at.startsWith('/collection/')));
+      || (p === '/genres' && at === '/genre') || (p === '/collections' && at.startsWith('/collection/')) || (p === '/account' && at.startsWith('/layouts')));
   }
   const page = $('#page');
   ambient.route(here());
@@ -464,8 +262,11 @@ async function shell(view, seq) {
       }
     }
   }
+  // The last results stay up while the next ones load.
+  if (!isSearch(path) || !isSearch(shown)) {
+    page.innerHTML = '<div class="center" style="min-height:50vh"><div class="spinner"></div></div>';
+  }
   shown = '';
-  page.innerHTML = '<div class="center" style="min-height:50vh"><div class="spinner"></div></div>';
   window.scrollTo(0, 0);
   try {
     const out = await view();
@@ -602,8 +403,8 @@ async function viewHome() {
   if (canStream()) return viewDiscoverHome();
   const home = await api('/api/home');
   if (!libraries.length) {
-    return `<div class="empty"><h2>No libraries yet</h2><p>${isAdmin() ? 'Add a folder with your movies or shows to get started.' : 'The server owner hasn\'t shared any libraries with you yet.'}</p>
-      ${isAdmin() ? '<a class="btn primary" href="/libraries" target="_self">Add a library</a>' : ''}</div>`;
+    return `<div class="empty"><h2>No libraries yet</h2><p>${isAdmin() ? 'Add a library in the server\'s web console.' : 'Ask the server owner to share a library.'}</p>
+      ${isAdmin() ? `<a class="btn primary" ${host.consoleLink('/libraries')}>Add a library</a>` : ''}</div>`;
   }
   const featured = pickFeatured(home);
   let html = featured ? featureHero(featured) : '';
@@ -632,8 +433,8 @@ async function viewHome() {
 async function viewDiscoverHome() {
   const home = await api('/api/discover/home');
   if (!home.enabled) {
-    return `<div class="empty"><h2>Discovery needs TMDB</h2><p>${isAdmin() ? 'Add a TMDB API key in Settings to fill the home page.' : 'The server owner hasn\'t set up TMDB yet.'}</p>
-      ${isAdmin() ? '<a class="btn primary" href="/settings" target="_self">Open settings</a>' : ''}</div>`;
+    return `<div class="empty"><h2>Discovery needs TMDB</h2><p>${isAdmin() ? 'Add a TMDB API key in the server\'s web console.' : 'The server owner hasn\'t set up TMDB yet.'}</p>
+      ${isAdmin() ? `<a class="btn primary" ${host.consoleLink('/settings')}>Open settings</a>` : ''}</div>`;
   }
   let html = home.hero.length ? discoverHero(home.hero) : '';
   if (home.continueWatching.length) html += shelf('Continue Watching', home.continueWatching.map(wideCard).join(''));
@@ -652,26 +453,32 @@ async function viewDiscoverHome() {
 }
 
 // watchlistShelf is the home row of what the viewer saved for later.
-const watchlistShelf = (items) => items?.length ? shelf('My Watchlist', items.map((it) => posterCard(it)).join(''), { see: '/watchlist' }) : '';
+const watchlistShelf = (items) => items?.length ? shelf('Watchlist', items.map((it) => posterCard(it)).join(''), { see: '/watchlist' }) : '';
 
 // viewWatchlist is the movies and shows the viewer saved for later, newest
 // added first: a banner of them, then a row of each.
 async function viewWatchlist() {
   setTitle('Watchlist');
-  const all = await api('/api/watchlist');
-  const showWatched = new URLSearchParams(location.search).get('watched') === '1';
-  const items = showWatched ? all : all.filter((it) => !isWatched(it));
+  const [all, prefs] = await Promise.all([api('/api/watchlist'), api('/api/me/prefs').catch(() => ({}))]);
+  const hide = prefs.hideWatched !== false;
+  const kind = new URLSearchParams(location.search).get('kind') || '';
+  const items = all.filter((it) => (!hide || !isWatched(it)) && (!kind || (it.kind === 'movie') === (kind === 'movies')));
   const movies = items.filter((it) => it.kind === 'movie');
   const shows = items.filter((it) => it.kind !== 'movie');
   const hero = items.filter((it) => it.backdropPath).slice(0, 10).map(itemTitle);
-  const chip = `<button class="chip${showWatched ? ' on' : ''}" id="show-watched" aria-pressed="${showWatched}">Show watched</button>`;
-  const count = `${items.length} title${items.length === 1 ? '' : 's'}`;
+  const chip = (on, label, attr) => `<button class="chip${on ? ' on' : ''}" aria-pressed="${on}" ${attr}>${label}</button>`;
+  const [none, hint] = !all.length ? ['Your watchlist is empty', 'Add movies and shows from their pages to find them here.']
+    : hide ? ["You've watched everything", 'Turn off Hide watched to see it all.'] : ['Nothing here yet', 'Show All to see the rest of your watchlist.'];
   const node = el(`<div>${hero.length ? discoverHero(hero, 'On your watchlist') : `<div class="page-head"><h1>Watchlist</h1></div>`}
-    <div class="page-head"><h2>Watchlist <span class="muted small">${count}</span></h2><div class="toolbar">${chip}</div></div>
+    <div class="chips">${[['', 'All'], ['movies', 'Movies'], ['shows', 'TV Shows']].map(([k, l]) => chip(k === kind, l, `data-kind="${k}"`)).join('')}${chip(hide, 'Hide watched', 'id="hide"')}</div>
     ${movies.length ? shelf('Movies', movies.map((it) => posterCard(it)).join(''), { sub: `${movies.length}` }) : ''}
     ${shows.length ? shelf('TV Shows', shows.map((it) => posterCard(it)).join(''), { sub: `${shows.length}` }) : ''}
-    ${items.length ? '' : `<div class="empty"><h2>${all.length ? 'All watched' : 'Your watchlist is empty'}</h2><p>${all.length ? 'Turn on Show watched to see them.' : 'Add movies and shows from their pages to find them here.'}</p></div>`}</div>`);
-  $('#show-watched', node).onclick = () => go('/watchlist' + (showWatched ? '' : '?watched=1'), true);
+    ${items.length ? '' : `<div class="empty"><h2>${none}</h2><p>${hint}</p></div>`}</div>`);
+  for (const b of $$('[data-kind]', node)) b.onclick = () => go('/watchlist' + (b.dataset.kind ? `?kind=${b.dataset.kind}` : ''), true);
+  // Saved to the account, so every app hides the same titles.
+  $('#hide', node).onclick = async () => {
+    try { await api('/api/me/prefs', { method: 'PATCH', body: { hideWatched: !hide } }); render(); } catch (e) { toast(e.message); }
+  };
   if (hero.length) bindHero(node, hero, 'On your watchlist');
   bindShelves(node);
   return node;
@@ -694,7 +501,7 @@ async function viewCatalog(type) {
   const query = (page) => `/api/discover/browse?${new URLSearchParams({ type, sort, genre, page: String(page) })}`;
   const first = await api(query(1));
   if (!first.enabled) {
-    return `<div class="empty"><h2>${label} need TMDB</h2><p>${isAdmin() ? 'Add a TMDB API key in Settings.' : 'The server owner hasn\'t set up TMDB yet.'}</p></div>`;
+    return `<div class="empty"><h2>${label} need TMDB</h2><p>${isAdmin() ? 'Add a TMDB API key in the server\'s web console.' : 'The server owner hasn\'t set up TMDB yet.'}</p></div>`;
   }
   const node = el(`<div><div class="page-head"><h1>${label}</h1>
     <div class="toolbar"><select id="genre" data-caption="Genre"><option value="">All</option>${first.genres.map((g) => `<option value="${g.id}" ${String(g.id) === genre ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>
@@ -757,7 +564,7 @@ function heroContent(titles, i, eyebrow = 'Trending this week') {
       : `<a class="btn primary lg" href="/item/stream" ${stream} data-stream-play="1">▶ Play</a>`)
       + (it ? `<a class="btn lg" href="/item/${it.id}">Details</a>` : `<a class="btn lg" href="/item/stream" ${stream}>Details</a>`);
   } else {
-    actions = it ? `<a class="btn primary lg" href="/item/${it.id}">▶ Watch Now</a>` : `<a class="btn primary lg" href="/item/stream" ${stream}>▶ Watch Now</a>`;
+    actions = it ? `<a class="btn primary lg" href="/item/${it.id}">▶ Watch now</a>` : `<a class="btn primary lg" href="/item/stream" ${stream}>▶ Watch now</a>`;
   }
   const dots = titles.length > 1 ? `<div class="dots">${titles.map((t, n) => `<button type="button" data-dot="${n}" class="${n === i ? 'on' : ''}" title="${esc(t.title)}" aria-label="${esc(t.title)}"></button>`).join('')}</div>` : '';
   return `<div class="eyebrow">${esc(eyebrow)}</div>
@@ -855,8 +662,7 @@ async function viewLibrary(id) {
     { see: `/collection/${c.collection.id}` })).join('');
   const noun = lib?.type === 'shows' ? 'shows' : 'movies';
   const node = el(`<div>${libraryTabs(id, 'all')}<div class="page-head"><h1>${esc(lib?.name || '')} <span class="muted small">${res.total} ${noun}</span></h1>
-    <div class="toolbar">${isAdmin() ? '<button class="btn" id="rows" title="Pick which collections show as rows here, and their order">Edit rows</button>' : ''}
-    <button class="chip${unwatched ? ' on' : ''}" id="unwatched" aria-pressed="${unwatched}">Unwatched</button>
+    <div class="toolbar"><button class="chip${unwatched ? ' on' : ''}" id="unwatched" aria-pressed="${unwatched}">Unwatched</button>
     <select id="genre" data-caption="Genre"><option value="">All</option>${genres.map((g) => `<option value="${esc(g.genre)}" ${g.genre === genre ? 'selected' : ''}>${esc(g.genre)} (${g.count})</option>`).join('')}</select>
     <select id="sort" data-caption="Sort">${sorts.map(([k, v]) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div>
     ${rowsHtml ? `<div class="lib-rows">${rowsHtml}</div><h2 class="grid-title">All ${noun}</h2>` : ''}
@@ -871,7 +677,6 @@ async function viewLibrary(id) {
   $('#sort', node).onchange = (e) => nav({ sort: e.target.value === 'title' ? '' : e.target.value });
   $('#genre', node).onchange = (e) => nav({ genre: e.target.value });
   $('#unwatched', node).onclick = () => nav({ unwatched: unwatched ? '' : '1' });
-  $('#rows', node)?.addEventListener('click', () => browse.editLibraryRows(id));
   bindPlayLinks(node);
   bindShelves(node);
   return node;
@@ -881,7 +686,7 @@ async function viewSearch() {
   const q = new URLSearchParams(location.search).get('q') || '';
   setTitle('Search');
   const input = $('#search-form input');
-  if (input) input.value = q;
+  if (input && document.activeElement !== input) input.value = q;
   if (!q) return '<div class="empty"><h2>Search for a movie or show</h2></div>';
   const [items, more, colls] = await Promise.all([
     api('/api/search?q=' + encodeURIComponent(q)),
@@ -1020,7 +825,7 @@ async function viewItem(id) {
   let actions = '';
   if (playable) {
     actions += resumeAt
-      ? `<button class="btn primary lg" data-act="resume" title="Resume from ${fmtDuration(resumeAt)}">▶ Resume${left ? ` · ${left}` : ''}</button><button class="btn lg" data-act="start">↺ Start Over</button>`
+      ? `<button class="btn primary lg" data-act="resume" title="Resume from ${fmtDuration(resumeAt)}">▶ Resume${left ? ` · ${left}` : ''}</button><button class="btn lg" data-act="start">↺ Start over</button>`
       : `<button class="btn primary lg" data-act="start">▶ Play</button>`;
   } else if (d.nextEpisode) {
     const n = d.nextEpisode;
@@ -1028,11 +833,11 @@ async function viewItem(id) {
   }
   actions += `<button class="btn lg" data-act="trailer" hidden>Trailer</button>`;
   if (d.onWatchlist !== undefined) {
-    actions += `<button class="btn lg${d.onWatchlist ? ' on' : ''}" data-act="watchlist" aria-pressed="${d.onWatchlist}" title="${d.onWatchlist ? 'Remove from your watchlist' : 'Add to your watchlist'}">${icons.bookmark} ${d.onWatchlist ? 'On Watchlist' : 'Watchlist'}</button>`;
+    actions += `<button class="btn lg${d.onWatchlist ? ' on' : ''}" data-act="watchlist" aria-pressed="${d.onWatchlist}" title="${d.onWatchlist ? 'Remove from watchlist' : 'Add to watchlist'}">${icons.bookmark} ${d.onWatchlist ? 'On Watchlist' : 'Watchlist'}</button>`;
   }
-  actions += `<button class="btn lg${isWatched(it) ? ' on' : ''}" data-act="watched">${isWatched(it) ? '✓ Watched' : 'Mark Watched'}</button>`;
+  actions += `<button class="btn lg${isWatched(it) ? ' on' : ''}" data-act="watched">${isWatched(it) ? '✓ Watched' : 'Mark as watched'}</button>`;
   if (playable && d.canDownload && (d.files?.length || d.streaming)) actions += `<button class="btn lg" data-act="download" title="Save to this device">${icons.download} Download</button>`;
-  if (isAdmin()) actions += `<a class="btn lg" href="/libraries/title/${esc(it.id)}" target="_self" title="Match, streams, collections and downloads">${icons.settings} Manage</a>`;
+  if (isAdmin()) actions += `<a class="btn lg" ${host.consoleLink('/libraries/title/' + esc(it.id))} title="Match, streams, collections and downloads">${icons.settings} Manage</a>`;
 
   // What will play: version, audio and subtitles, from the viewer's settings
   // unless they pick another version.
@@ -1199,7 +1004,6 @@ async function loadExtras(it, node) {
   if (!x) { cast.remove(); more.remove(); return; }
   const r = $('#ratings', node);
   r.innerHTML = ratingsHtml(x.ratings);
-  if (!x.omdb && isAdmin()) r.insertAdjacentHTML('beforeend', '<span class="hint">Add an OMDb key in <a href="/settings" target="_self">Settings</a> for IMDb and Rotten Tomatoes scores.</span>');
   if (x.trailer) {
     const b = $('[data-act=trailer]', node);
     b.hidden = false;
@@ -1230,4 +1034,4 @@ async function loadExtras(it, node) {
   for (const b of $$('#cast-shelf .arrows button', node)) b.onclick = () => { const c = $('.cast', node); c.scrollBy({ left: Number(b.dataset.dir) * c.clientWidth * 0.85 }); };
 }
 
-boot();
+host.boot();

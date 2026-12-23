@@ -1,5 +1,7 @@
 package com.wrentv.phone.ui
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.foundation.clickable
 import android.content.Intent
@@ -67,6 +69,7 @@ import com.wrentv.tv.data.Item
 import com.wrentv.tv.data.TitleView
 import com.wrentv.tv.data.roleLine
 import com.wrentv.tv.data.WatchState
+import com.wrentv.tv.ui.Tokens
 import com.wrentv.tv.ui.playTarget
 import kotlinx.coroutines.launch
 
@@ -350,21 +353,21 @@ fun ItemMenu(item: Item, expanded: Boolean, dismiss: () -> Unit, onWatchlist: Bo
     DropdownMenu(expanded, dismiss) {
         if (item.isPlayable) {
             DropdownMenuItem({ Text(if (item.inProgress) "Resume" else "Play") }, { dismiss(); nav.play(item.playTarget()) })
-            if (item.inProgress) DropdownMenuItem({ Text("Play from Beginning") }, { dismiss(); nav.play(item.playTarget(fromStart = true)) })
+            if (item.inProgress) DropdownMenuItem({ Text("Start over") }, { dismiss(); nav.play(item.playTarget(fromStart = true)) })
         }
         DropdownMenuItem({ Text("Details") }, { dismiss(); nav.push(Route.Detail(item.id, item)) })
         if (item.kind == "episode" && item.showId != null) {
-            DropdownMenuItem({ Text("Go to Show") }, { dismiss(); nav.push(Route.Detail(item.showId!!)) })
+            DropdownMenuItem({ Text("Go to show") }, { dismiss(); nav.push(Route.Detail(item.showId!!)) })
         }
         val mark = { watched: Boolean ->
             dismiss()
             scope.launch { runCatching { state.api?.setWatched(item.id, watched) }; state.refreshTick++ }
         }
-        if (!item.isWatched) DropdownMenuItem({ Text("Mark as Watched") }, { mark(true) })
+        if (!item.isWatched) DropdownMenuItem({ Text("Mark as watched") }, { mark(true) })
         // Part way through counts too: unwatching clears where it left off.
-        if (item.isWatched || item.inProgress) DropdownMenuItem({ Text("Mark as Unwatched") }, { mark(false) })
+        if (item.isWatched || item.inProgress) DropdownMenuItem({ Text("Mark as unwatched") }, { mark(false) })
         if (item.kind == "movie" || item.kind == "show") {
-            DropdownMenuItem({ Text(if (onWatchlist) "Remove from Watchlist" else "Add to Watchlist") }, {
+            DropdownMenuItem({ Text(if (onWatchlist) "Remove from watchlist" else "Add to watchlist") }, {
                 dismiss()
                 scope.launch { runCatching { state.api?.setWatchlist(item.id, !onWatchlist) }; state.refreshTick++ }
             })
@@ -397,14 +400,42 @@ fun ChannelLogo(logo: String?, name: String, modifier: Modifier) {
     }
 }
 
-/** A chip like the iPhone app's group filters. */
+/** A choice on a page: cream when it's on, the same in every app. */
 @Composable
-fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
-    Text(
-        text, color = if (selected) Color.Black else Color.White, style = MaterialTheme.typography.bodyMedium,
-        modifier = Modifier.clip(CircleShape).background(if (selected) Color.White else Color.White.copy(alpha = 0.1f))
-            .combinedClickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
-    )
+fun Chip(text: String, selected: Boolean, icon: ImageVector? = null, onClick: () -> Unit) {
+    Row(
+        Modifier.height(36.dp).clip(CircleShape).background(if (selected) Color(Tokens.text) else Color.White.copy(alpha = 0.09f))
+            .combinedClickable(onClick = onClick).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        val ink = Color(if (selected) Tokens.ink else Tokens.text)
+        if (icon != null) Icon(icon, null, Modifier.size(16.dp), tint = ink)
+        Text(text, color = ink, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/** The page's choices in one row under its banner, scrolling when they don't fit. */
+@Composable
+fun ChipRow(modifier: Modifier = Modifier, chips: @Composable RowScope.() -> Unit) {
+    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = metrics().gutter),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), content = chips)
+}
+
+/** A large switch between a few views of a page: the open one in ember, the others plain beside it. */
+@Composable
+fun <T> ViewSwitch(options: List<Triple<T, String, ImageVector>>, selected: T, modifier: Modifier = Modifier, pick: (T) -> Unit) {
+    Row(modifier.clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.08f)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        options.forEach { (key, label, icon) ->
+            val on = key == selected
+            Row(
+                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(11.dp)).background(if (on) Wren.ember else Color.Transparent).clickable { pick(key) },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            ) {
+                Icon(icon, null, Modifier.size(20.dp), tint = if (on) Color.White else Wren.secondary)
+                Text(label, color = if (on) Color.White else Wren.secondary, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
 }
 
 @Composable

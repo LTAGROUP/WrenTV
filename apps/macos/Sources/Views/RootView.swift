@@ -13,7 +13,10 @@ struct RootView: View {
                 MainView()
             }
         }
-        .background(Color.black.opacity(0.92))
+        .background(Color.wrenBackground.ignoresSafeArea())
+        // Nothing across the top while connecting or signing in either.
+        .toolbarBackground(.hidden, for: .windowToolbar)
+        .toolbar(removing: .title)
     }
 }
 
@@ -40,7 +43,7 @@ struct ConnectView: View {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
                 .frame(width: 84, height: 84)
-            Text("Wren TV").font(.system(size: 34, weight: .bold))
+            Text("Wren TV").font(.heading(size: 34))
 
             VStack(alignment: .leading, spacing: 12) {
                 if state.account != nil && !byAddress {

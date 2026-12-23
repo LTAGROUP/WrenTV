@@ -359,7 +359,8 @@ function New({ query }) {
   const t = templates.data?.templates.find((x) => x.id === tid);
   const saved = useMemo(() => {
     if (tid) return t && draftOf({ ...t.collection, showMissing: t.collection.showMissing ?? true, showOnHome: !!t.collection.showOnHome });
-    if (from) return draftOf({ kind: 'tmdb', rules: blankSource(from) });
+    // The player links here with a franchise found on TMDB already chosen.
+    if (from) return draftOf({ kind: 'tmdb', name: query.get('name') || '', rules: { ...blankSource(from), ...(Number(query.get('source')) > 0 && { sourceId: Number(query.get('source')) }) } });
     return draftOf();
   }, [tid, from, t]);
   if (saved) return html`<${Editor} saved=${saved} needs=${t?.needs} />`;

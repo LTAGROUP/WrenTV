@@ -264,6 +264,60 @@ class AccountClient(info: SupabaseInfo) {
     /** Accepts or declines an invite; only an accepted one gives access. False when it's no longer there. */
     suspend fun answerInvite(id: String, accept: Boolean, s: AccountSession): Boolean =
         request("/rest/v1/rpc/answer_invite", buildJsonObject { put("p_invite_id", id); put("p_accept", accept) }, s.accessToken).trim() == "true"
+
+    // Who a server is shared with. The account service lets only its owner change this.
+
+    /** Reads or changes rows of a table; what changed comes back. */
+    private suspend fun rows(method: String, table: String, filters: Map<String, String>, bearer: String, body: JsonElement? = null): String {
+        val u = "$url/rest/v1/$table".toHttpUrl().newBuilder().apply { filters.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
+        val b = Request.Builder().url(u).header("apikey", key).header("Authorization", "Bearer $bearer")
+            .method(method, body?.toString()?.toRequestBody("application/json".toMediaType()))
+        if (method != "GET") b.header("Prefer", "return=representation")
+        return Http.client.newCall(b.build()).await().use { r ->
+            val text = withContext(Dispatchers.IO) { r.body?.string() ?: "" }
+            if (r.code >= 400) {
+                val e = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+                // 23505: that row exists already.
+                throw WrenTVException(if (e?.get("code")?.jsonPrimitive?.content == "23505") "They've already been invited."
+                    else e?.get("message")?.jsonPrimitive?.content ?: "Couldn't reach your Wren TV account.", r.code)
+            }
+            text
+        }
+    }
+
+    suspend fun sharing(serverId: String, token: String): ServerSharing {
+        val shares: List<ServerShare> = json.decodeFromString(rows("GET", "server_shares",
+            mapOf("server_id" to "eq.$serverId", "select" to "user_id,library_ids", "order" to "created_at"), token))
+        val invites: List<SentInvite> = json.decodeFromString(rows("GET", "share_invites",
+            mapOf("server_id" to "eq.$serverId", "select" to "id,email,library_ids", "order" to "created_at"), token))
+        val profiles: List<AccountProfile> = if (shares.isEmpty()) emptyList() else json.decodeFromString(rows("GET", "profiles",
+            mapOf("id" to "in.(${shares.joinToString(",") { it.user_id }})", "select" to "id,display_name,email"), token))
+        return ServerSharing(shares, invites, profiles)
+    }
+
+    private fun libraryIds(ids: List<String>?): JsonElement =
+        ids?.let { l -> kotlinx.serialization.json.JsonArray(l.map { kotlinx.serialization.json.JsonPrimitive(it) }) } ?: kotlinx.serialization.json.JsonNull
+
+    suspend fun invite(email: String, serverId: String, libraries: List<String>?, token: String): SentInvite {
+        val text = rows("POST", "share_invites", emptyMap(), token,
+            buildJsonObject { put("server_id", serverId); put("email", email); put("library_ids", libraryIds(libraries)) })
+        return json.decodeFromString<List<SentInvite>>(text).firstOrNull() ?: throw WrenTVException("Couldn't save the invite.")
+    }
+
+    /** Emails an invite, or emails it again. It stands even when this fails. */
+    suspend fun emailInvite(id: String, token: String) { request("/functions/v1/invite-email", buildJsonObject { put("inviteId", id) }, token) }
+
+    suspend fun cancelInvite(id: String, token: String) { rows("DELETE", "share_invites", mapOf("id" to "eq.$id"), token) }
+
+    suspend fun setShare(serverId: String, user: String, libraries: List<String>?, token: String) {
+        val text = rows("PATCH", "server_shares", mapOf("server_id" to "eq.$serverId", "user_id" to "eq.$user", "select" to "user_id,library_ids"), token,
+            buildJsonObject { put("library_ids", libraryIds(libraries)) })
+        if (json.decodeFromString<List<ServerShare>>(text).isEmpty()) throw WrenTVException("They no longer have access to this server.")
+    }
+
+    suspend fun removeShare(serverId: String, user: String, token: String) {
+        rows("DELETE", "server_shares", mapOf("server_id" to "eq.$serverId", "user_id" to "eq.$user"), token)
+    }
 }
 
 /**

@@ -82,6 +82,8 @@ final class AppState {
         watchNetwork()
     }
 
+    static var deviceName: String { Host.current().localizedName ?? "Mac" }
+
     /// Copies settings saved under the app's pre-rename bundle id.
     private static func adoptLegacyDefaults() {
         let d = UserDefaults.standard
@@ -310,7 +312,7 @@ final class AppState {
         if Keychain.get(key) == nil {
             do {
                 let ticket = try await accountClient.serverTicket(server: id, accessToken: try await auth.accountToken())
-                let r = try await WrenTVAPI(baseURL: url).exchange(ticket: ticket, device: (Host.current().localizedName ?? "Mac"))
+                let r = try await WrenTVAPI(baseURL: url).exchange(ticket: ticket, device: Self.deviceName)
                 Keychain.set(r.token, for: key)
                 await auth.setServerToken(r.token)
             } catch let e as WrenTVError where e.status == 404 || e.status == 405 {

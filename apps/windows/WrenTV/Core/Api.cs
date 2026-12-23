@@ -161,7 +161,10 @@ public sealed class WrenTVApi
         Get<List<WrenCollection>>("/api/collections", library == null ? null : [("libraryId", library)]);
 
     /// from and to are YYYY-MM-DD; a week at a time.
-    public Task<CalendarResponse> Calendar(string from, string to) => Get<CalendarResponse>("/api/calendar", [("from", from), ("to", to)]);
+    /// types is all, tv or movies.
+    public Task<CalendarResponse> Calendar(string from, string to, string types) =>
+        Get<CalendarResponse>("/api/calendar", [("from", from), ("to", to), ("types", types), ("movies", "library"),
+            ("tz", ((int)TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.Now).TotalSeconds).ToString())]);
 
     public Task<Person> Person(int id) => Get<Person>($"/api/people/{id}");
 
@@ -183,6 +186,8 @@ public sealed class WrenTVApi
     public Task<UserPrefs> Prefs() => Get<UserPrefs>("/api/me/prefs");
     public async Task<UserPrefs> SetPrefs(UserPrefs p) => Json.Parse<UserPrefs>((await Send(HttpMethod.Patch, "/api/me/prefs", body: p)).Body);
     /// Just the poster size, so changing it doesn't resend the rest.
+    /// Changes only whether the watchlist leaves out what's been watched.
+    public async Task SetHideWatched(bool on) => await Send(HttpMethod.Patch, "/api/me/prefs", body: new HideWatchedPref { HideWatched = on });
     public async Task SetPosterSize(string size) => await Send(HttpMethod.Patch, "/api/me/prefs", body: new PosterPref { PosterSize = size });
     public async Task<string?> PosterSize() => (await Get<PosterPref>("/api/me/prefs")).PosterSize;
 

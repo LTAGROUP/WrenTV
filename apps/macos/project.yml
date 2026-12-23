@@ -11,13 +11,22 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.6.14"
-    CURRENT_PROJECT_VERSION: "21"
+    MARKETING_VERSION: "1.7.0"
+    CURRENT_PROJECT_VERSION: "22"
 targets:
   WrenTV:
     type: application
     platform: macOS
-    sources: [Sources]
+    sources:
+      - Sources
+      # The server's models and client, colors and fonts are the iPhone
+      # app's; what the Mac does its own way is in Sources/Model.
+      - path: "../ios/Wren Tv/Model"
+        name: Shared
+        excludes: [AppState.swift, DownloadManager.swift, Keychain.swift]
+      # Pages and controls that are the same on iPhone, iPad and Mac.
+      - path: "../ios/Wren Tv/Shared"
+        name: Pages
     dependencies:
       - package: Sparkle
     info:

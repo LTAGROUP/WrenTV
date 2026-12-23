@@ -156,7 +156,7 @@ struct CastShelf: View {
                     RemoteImage(url: state.api?.imageURL(c.profilePath, size: "w185"))
                         .overlay {
                             if c.profilePath == nil {
-                                Text(initials(c.name)).font(.title2.bold()).foregroundStyle(.secondary)
+                                Text(initials(c.name)).font(.heading(.title2)).foregroundStyle(.secondary)
                             }
                         }
                         .frame(width: 96, height: 96)
@@ -235,7 +235,7 @@ private struct PersonBody: View {
                 .overlay {
                     if person != nil && person?.profilePath == nil {
                         Text(route.name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined())
-                            .font(.largeTitle.bold()).foregroundStyle(.secondary)
+                            .font(.heading(.largeTitle)).foregroundStyle(.secondary)
                     }
                 }
                 .frame(width: 180, height: 270)
@@ -246,7 +246,7 @@ private struct PersonBody: View {
                 if let k = person?.knownFor, !k.isEmpty {
                     Text(k.uppercased()).font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
                 }
-                Text(person?.name ?? route.name).font(.system(size: 40, weight: .bold)).lineLimit(2)
+                Text(person?.name ?? route.name).font(.heading(size: 40)).lineLimit(2)
                 let facts = (person?.facts ?? []).filter { !$0.hasPrefix("Known for") }
                 if !facts.isEmpty {
                     Text(facts.joined(separator: "  ·  ")).foregroundStyle(.secondary)
@@ -401,7 +401,7 @@ private struct StudioBody: View {
             StudioLogo(studio: Studio(id: route.id, name: company?.name ?? route.name, logoPath: company?.logoPath), width: 240)
             VStack(alignment: .leading, spacing: 10) {
                 Text("STUDIO").font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
-                Text(company?.name ?? route.name).font(.system(size: 40, weight: .bold)).lineLimit(2)
+                Text(company?.name ?? route.name).font(.heading(size: 40)).lineLimit(2)
                 let facts = [company?.headquarters, company?.originCountry].compactMap { $0 }.filter { !$0.isEmpty }
                 if !facts.isEmpty {
                     Text(facts.joined(separator: "  ·  ")).foregroundStyle(.secondary)

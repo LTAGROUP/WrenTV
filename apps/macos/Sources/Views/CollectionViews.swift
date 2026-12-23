@@ -22,7 +22,7 @@ struct CollectionsView: View {
             if let collections {
                 if collections.isEmpty {
                     ContentUnavailableView("No collections yet", systemImage: "square.stack",
-                                           description: Text(state.isAdmin ? "Create collections in the web app: hand-picked, smart rules, or synced from TMDB." : "Collections the server owner makes show up here."))
+                                           description: Text(state.isAdmin ? "Create collections in the server's web console." : "Collections the server owner makes show up here."))
                         .padding(.top, 60)
                 }
                 ForEach(grouped(collections), id: \.name) { g in
@@ -63,7 +63,7 @@ struct CollectionsView: View {
             if let collections {
                 if collections.isEmpty {
                     ContentUnavailableView("No collections yet", systemImage: "square.stack",
-                                           description: Text(state.isAdmin ? "Create collections in the web app: hand-picked, smart rules, or synced from TMDB." : "Collections the server owner makes show up here."))
+                                           description: Text(state.isAdmin ? "Create collections in the server's web console." : "Collections the server owner makes show up here."))
                         .padding(.top, 100)
                 } else {
                     LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 26) {
@@ -96,7 +96,7 @@ struct CollectionTile: View {
             ZStack(alignment: .bottomLeading) {
                 RemoteImage(url: state.api?.imageURL(collection.backdropPath ?? collection.posterPath, size: "w780"))
                 LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .center, endPoint: .bottom)
-                Text(collection.name).font(.title3.bold()).lineLimit(2).padding(14)
+                Text(collection.name).font(.heading(.title3)).lineLimit(2).padding(14)
             }
             .frame(width: width, height: width * 9 / 16)
             .overlay(alignment: .topLeading) {
@@ -189,6 +189,8 @@ struct CollectionDetailView: View {
     var body: some View {
         let pager = pager
         CinematicPage(fallback: hero, fallbackBackdrop: collection.backdropPath, label: "Collection") {
+            SortMenu(sort: $sort, options: [("", "Collection order")] + SortMenu.options)
+        } rows: {
             if let e = collection.syncError, !e.isEmpty, state.isAdmin {
                 Label(e, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Color.wrenEmber).padding(.horizontal, 28)
             }
@@ -220,22 +222,6 @@ struct CollectionDetailView: View {
             }
         }
         .navigationTitle(collection.name)
-        .toolbar {
-            Menu {
-                Picker("Order", selection: $sort) {
-                    Text("Collection order").tag("")
-                    Text("Title").tag("title")
-                    Text("Year (newest)").tag("year")
-                    Text("Year (oldest)").tag("year_asc")
-                    Text("Rating").tag("rating")
-                    Text("Recently added").tag("added")
-                }
-                .pickerStyle(.inline)
-            } label: {
-                Label("Order", systemImage: "arrow.up.arrow.down")
-            }
-            .help("Order")
-        }
         .task(id: "\(seed.id)|\(sort)|\(state.refreshTick)") {
             if let api = state.api { await pager.start(api, refresh: state.refreshTick) }
         }
@@ -256,24 +242,9 @@ struct CollectionDetailView: View {
         if let item = t.item {
             NavigationLink(value: item) { PosterCard(item: item) }
                 .buttonStyle(.plain)
-                .contextMenu { menu(item) }
+                .contextMenu { ItemContextMenu(item: item) }
         } else {
             TitleCard(title: t)
-        }
-    }
-
-    @ViewBuilder
-    private func menu(_ item: Item) -> some View {
-        ItemContextMenu(item: item)
-        if state.isAdmin && collection.kind == "manual" {
-            Button("Remove from Collection") { remove(item) }
-        }
-    }
-
-    private func remove(_ item: Item) {
-        Task {
-            try? await state.api?.removeFromCollection(seed.id, item: item.id)
-            state.refreshTick += 1
         }
     }
 }
@@ -324,7 +295,7 @@ private struct GenreTile: View {
                 .clipped()
                 .overlay(LinearGradient(colors: [.black.opacity(0.1), .black.opacity(0.8)], startPoint: .top, endPoint: .bottom))
             VStack(alignment: .leading, spacing: 2) {
-                Text(genre.genre).font(.title3.bold())
+                Text(genre.genre).font(.heading(.title3))
                 Text(countLabel).font(.caption).foregroundStyle(.secondary)
             }
             .padding(14)
@@ -353,6 +324,14 @@ struct GenreItemsView: View {
 
     var body: some View {
         ScrollView {
+            PageHeader(route.genre, subtitle: items.map { "\($0.count) title\($0.count == 1 ? "" : "s")" }) {
+                Chip("All", selected: kind == "") { kind = "" }
+                Chip("Movies", selected: kind == "movie") { kind = "movie" }
+                Chip("TV Shows", selected: kind == "show") { kind = "show" }
+                Chip("Hide watched", selected: unwatched) { unwatched.toggle() }
+                SortMenu(sort: $sort)
+            }
+            .padding(.horizontal, 28)
             if let items {
                 LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 26) {
                     ForEach(items) { item in
@@ -370,19 +349,6 @@ struct GenreItemsView: View {
             }
         }
         .navigationTitle(route.genre)
-        .navigationSubtitle(items.map { "\($0.count) title\($0.count == 1 ? "" : "s")" } ?? "")
-        .toolbar {
-            Picker("Show", selection: $kind) {
-                Text("All").tag("")
-                Text("Movies").tag("movie")
-                Text("Shows").tag("show")
-            }
-            .pickerStyle(.segmented)
-            .help("Movies or shows")
-            Toggle(isOn: $unwatched) { Label("Unwatched", systemImage: "eye.slash") }
-                .help("Only unwatched")
-            SortMenu(sort: $sort)
-        }
         .task(id: "\(route.genre)|\(route.libraryId ?? "")|\(kind)|\(sort)|\(unwatched)|\(state.refreshTick)") {
             items = (try? await state.api?.genreItems(route.genre, library: route.libraryId, kind: kind.isEmpty ? nil : kind,
                                                       sort: sort, unwatched: unwatched))?.items ?? []
@@ -390,26 +356,15 @@ struct GenreItemsView: View {
     }
 }
 
-/// A toolbar menu for ordering titles.
 struct SortMenu: View {
     @Binding var sort: String
+    var options = SortMenu.options
 
     static let options: [(String, String)] = [
-        ("title", "Title"), ("added", "Recently Added"), ("year", "Year (newest)"), ("year_asc", "Year (oldest)"), ("rating", "Rating"),
+        ("title", "Title"), ("added", "Recently added"), ("year", "Year (newest)"), ("year_asc", "Year (oldest)"), ("rating", "Rating"),
     ]
 
-    var body: some View {
-        Menu {
-            Picker("Sort", selection: $sort) {
-                ForEach(Self.options, id: \.0) { Text($0.1).tag($0.0) }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            Label("Sort: \(Self.options.first { $0.0 == sort }?.1 ?? "Title")", systemImage: "arrow.up.arrow.down")
-                .labelStyle(.titleAndIcon)
-        }
-        .help("Sort")
-    }
+    var body: some View { ChipMenu(symbol: "arrow.up.arrow.down", options: options, selection: $sort) }
 }
 
 /// Sets the navigation title only when the view isn't a tab inside another page.

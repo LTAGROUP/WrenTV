@@ -38,7 +38,7 @@ func TestAddresses(t *testing.T) {
 			t.Errorf("%s went to %q", p, l)
 		}
 	}
-	for _, p := range []string{"/js/app.js", "/console/console.css", "/console/fonts/figtree.woff2", "/favicon.svg"} {
+	for _, p := range []string{"/js/app.js", "/console/console.css", "/fonts/figtree.woff2", "/favicon.svg"} {
 		if w := get(p); w.Code != 200 {
 			t.Errorf("%s: %d", p, w.Code)
 		}

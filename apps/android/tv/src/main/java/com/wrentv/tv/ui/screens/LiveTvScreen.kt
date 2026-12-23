@@ -5,6 +5,8 @@ package com.wrentv.tv.ui.screens
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -131,8 +133,8 @@ private const val STEP = 1800L
 private const val GUIDE_HOURS = 6
 
 private val ChannelColumn = 260.dp
-private val StarGold = Color(0xFFF5C451)
-private val LiveRed = Color(0xFFD7263D)
+private val StarGold = Wren.star
+private val LiveRed = Wren.live
 private val RowHeight = 66.dp
 private val CardWidth = 248.dp
 
@@ -211,12 +213,18 @@ fun LiveTvScreen() {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = PageGutter),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(28.dp),
         ) {
-            Chip("Overview", view == "overview", { view = "overview" }, Modifier.rememberFocus("tab:overview"), icon = Icons.Rounded.Dashboard)
-            Chip("Guide", view == "guide", { view = "guide" }, Modifier.rememberFocus("tab:guide"), icon = Icons.Rounded.ViewList)
-            if (view == "guide" && channels.orEmpty().isNotEmpty()) {
-                Box(Modifier.padding(horizontal = 8.dp).width(1.dp).height(26.dp).background(Wren.line))
+            Text("Live TV", style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold), color = Wren.text)
+            ViewSwitch(view) { view = it }
+        }
+        // Filters and channel search belong to the guide.
+        if (view == "guide" && channels.orEmpty().isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = PageGutter, end = PageGutter, top = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 // Coming into the row lands on the chosen filter, kept in view, not whichever chip is nearest.
                 val chipList = rememberLazyListState()
                 val chosen = remember { FocusRequester() }
@@ -248,16 +256,14 @@ fun LiveTvScreen() {
                         )
                     }
                 }
-            } else {
-                Spacer(Modifier.weight(1f))
+                PillButton("Search", { searching = true }, Modifier.rememberFocus("search"), icon = Icons.Rounded.Search)
             }
-            PillButton("Search", { searching = true }, Modifier.rememberFocus("search"), icon = Icons.Rounded.Search)
         }
 
         when {
             channels == null && loaded.error != null -> EmptyState("Couldn't load channels", loaded.error, icon = Icons.Rounded.LiveTv)
             channels == null -> Loading()
-            channels.isEmpty() -> EmptyState("No channels yet", "Your server's admin can add an IPTV playlist in the web dashboard.", icon = Icons.Rounded.LiveTv)
+            channels.isEmpty() -> EmptyState("No channels yet", "An admin can add channels in the server's web console.", icon = Icons.Rounded.LiveTv)
             view == "guide" -> when {
                 shown.isEmpty() && filter == "favorites" -> EmptyState("No favorites yet", "Hold OK on a channel and choose Add to favorites.", icon = Icons.Rounded.Star)
                 shown.isEmpty() -> EmptyState("No channels here", null, icon = Icons.Rounded.LiveTv)
@@ -306,6 +312,38 @@ fun LiveTvScreen() {
     }
 }
 
+/** Overview or Guide: one large control, the open one in ember, first below the top bar. */
+@Composable
+private fun ViewSwitch(view: String, pick: (String) -> Unit) {
+    val current = remember { FocusRequester() }
+    Row(
+        Modifier.background(Color.White.copy(alpha = 0.08f), CircleShape).padding(5.dp)
+            .focusProperties { onEnter = { runCatching { current.requestFocus() } } }.focusGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        listOf(Triple("overview", "Overview", Icons.Rounded.Dashboard), Triple("guide", "Guide", Icons.Rounded.ViewList)).forEach { (key, label, icon) ->
+            val on = view == key
+            Surface(
+                onClick = { pick(key) },
+                modifier = Modifier.height(46.dp).then(if (on) Modifier.focusRequester(current) else Modifier).rememberFocus("tab:$key"),
+                shape = ClickableSurfaceDefaults.shape(CircleShape),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = if (on) Wren.ember else Color.Transparent,
+                    contentColor = if (on) Color.White else Wren.secondary,
+                    focusedContainerColor = Color.White,
+                    focusedContentColor = Color.Black,
+                ),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+            ) {
+                Row(Modifier.fillMaxHeight().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(icon, null, Modifier.size(22.dp))
+                    Text(label, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
 // Overview
 
 /**
@@ -341,7 +379,7 @@ private fun Overview(
         shelves == null && loaded.error != null -> EmptyState(
             "Couldn't load the overview",
             // An older server has no overview.
-            (if (loaded.error == "not found") "Your WrenTV server needs an update for it." else loaded.error) + " The guide still works: it's the tab next to this one.",
+            (if (loaded.error == "not found") "Your WrenTV server needs an update for it." else loaded.error) + " The guide still works.",
             icon = Icons.Rounded.LiveTv,
         )
         shelves == null -> Loading()

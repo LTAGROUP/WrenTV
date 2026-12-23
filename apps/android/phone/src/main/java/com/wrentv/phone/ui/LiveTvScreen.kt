@@ -1,5 +1,7 @@
 package com.wrentv.phone.ui
 
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -96,8 +98,8 @@ import java.util.Locale
 private fun nowSec() = System.currentTimeMillis() / 1000
 private fun clock(sec: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(sec * 1000))
 private fun LiveProgram.timeRange() = "${clock(start)} – ${clock(end)}"
-private val LiveRed = Color(0xFFD7263D)
-private val StarGold = Color(0xFFF5C451)
+private val LiveRed = Wren.live
+private val StarGold = Wren.star
 private val weekday = SimpleDateFormat("EEE", Locale.getDefault())
 
 /** "7:00 PM", "Tomorrow 7:00 PM" or "Sat 7:00 PM". */
@@ -247,9 +249,14 @@ fun LiveTvScreen() {
             !loaded -> Loading()
             error != null && channels.isEmpty() -> EmptyState(Icons.Rounded.Warning, "Couldn't load", error)
             channels.isEmpty() -> EmptyState(Icons.Rounded.LiveTv, "No channels",
-                if (state.isAdmin) "Add an IPTV playlist on the server's web dashboard under Settings → Live TV." else "The server owner hasn't added any channels yet.")
+                if (state.isAdmin) "Add channels in the server's web console." else "The server owner hasn't added any channels yet.")
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-                item("search") {
+                item("views") {
+                    ViewSwitch(listOf(Triple("overview", "Overview", Icons.Rounded.Dashboard), Triple("guide", "Guide", Icons.AutoMirrored.Rounded.ViewList)), view,
+                        Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(horizontal = m.gutter, vertical = 6.dp)) { view = it; query = "" }
+                }
+                // Channel search and filters belong to the guide.
+                if (!overview) item("search") {
                     TextField(
                         query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = m.gutter, vertical = 6.dp),
                         placeholder = { Text("Search channels and shows") }, singleLine = true,
@@ -261,12 +268,6 @@ fun LiveTvScreen() {
                             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
                         ),
                     )
-                }
-                if (!searching) item("views") {
-                    Row(Modifier.padding(horizontal = m.gutter, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Chip("Overview", view == "overview") { view = "overview" }
-                        Chip("Guide", view == "guide") { view = "guide" }
-                    }
                 }
                 if (overview) {
                     val all = shelves

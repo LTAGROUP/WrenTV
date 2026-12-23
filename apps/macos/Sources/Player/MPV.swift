@@ -29,6 +29,8 @@ final class MPVController {
     private var duration = 0.0
     /// Last position sent to the UI; time-pos fires every frame, which is far more than the controls need.
     private var publishedPosition = -1.0
+    /// Why the current file wouldn't open, from mpv's log. Only used on `queue`.
+    private var reason: String?
 
     init() {
         handle = mpv_create()
@@ -54,7 +56,12 @@ final class MPVController {
             ("slang", "eng,en"),
         ]
         for (k, v) in opts { mpv_set_option_string(handle, k, v) }
+        // mpv checks certificates but its own list isn't on this Mac: without
+        // one it refuses every HTTPS address. Local builds use macOS's list.
+        let bundled = Bundle.main.path(forResource: "cacert", ofType: "pem")
+        mpv_set_option_string(handle, "tls-ca-file", bundled ?? "/etc/ssl/cert.pem")
         mpv_initialize(handle)
+        mpv_request_log_messages(handle, "error")
         mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE)
         mpv_observe_property(handle, 0, "duration", MPV_FORMAT_DOUBLE)
         mpv_observe_property(handle, 0, "pause", MPV_FORMAT_FLAG)
@@ -124,11 +131,17 @@ final class MPVController {
                 DispatchQueue.main.async { self.onSeek?() }
             case MPV_EVENT_PLAYBACK_RESTART:
                 DispatchQueue.main.async { self.onStarted?() }
+            case MPV_EVENT_START_FILE:
+                reason = nil
+            case MPV_EVENT_LOG_MESSAGE:
+                if let m = e.data?.assumingMemoryBound(to: mpv_event_log_message.self).pointee {
+                    reason = reason ?? Self.reason(String(cString: m.text))
+                }
             case MPV_EVENT_FILE_LOADED:
                 publishTracks()
             case MPV_EVENT_END_FILE:
                 if let d = e.data?.assumingMemoryBound(to: mpv_event_end_file.self).pointee, d.reason == MPV_END_FILE_REASON_ERROR {
-                    let msg = String(cString: mpv_error_string(d.error))
+                    let msg = reason ?? "The video couldn't be opened (\(String(cString: mpv_error_string(d.error))))."
                     DispatchQueue.main.async { self.onError?(msg) }
                 }
             case MPV_EVENT_SHUTDOWN:
@@ -137,6 +150,20 @@ final class MPVController {
                 continue
             }
         }
+    }
+
+    /// What a line of mpv's log means to a viewer. The line itself isn't
+    /// shown: it can hold the stream's private address.
+    private static func reason(_ line: String) -> String? {
+        let l = line.lowercased()
+        if l.contains("certificate verify failed") { return "The server's security certificate couldn't be verified." }
+        if let r = l.range(of: #"http error (\d{3})"#, options: .regularExpression) {
+            return "The server answered with error \(l[r].suffix(3))."
+        }
+        if l.contains("connection refused") { return "The server refused the connection." }
+        if l.contains("timed out") { return "The server took too long to answer." }
+        if l.contains("failed to resolve") { return "The server's address couldn't be found." }
+        return nil
     }
 
     private func handleProperty(_ p: mpv_event_property) {

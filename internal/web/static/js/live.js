@@ -2,7 +2,7 @@
 // the top with its details and a muted live preview of its channel; below,
 // either shelves of games, the viewer's shows and channels and what's on by
 // kind, or filters and a grid of every channel's programmes with a now line.
-import { api } from './api.js';
+import { api, abs } from './api.js';
 import { esc, $, $$, el, toast, icons, pictureInPicture } from './ui.js';
 import { setTitle } from './app.js';
 
@@ -23,7 +23,7 @@ const initials = (n) => n.split(/\s+/).slice(0, 2).map((w) => w[0] || '').join('
 
 function logo(ch, cls = 'ch-logo') {
   const mark = `<b>${esc(initials(ch.name))}</b>`;
-  return ch.logo ? `<span class="${cls}"><img src="${esc(ch.logo)}" alt="" loading="lazy" data-error="broken">${mark}</span>`
+  return ch.logo ? `<span class="${cls}"><img src="${esc(abs(ch.logo))}" alt="" loading="lazy" data-error="broken">${mark}</span>`
     : `<span class="${cls} broken">${mark}</span>`;
 }
 
@@ -43,7 +43,7 @@ function startsAt(t) {
 // Two teams over their colours, like a scoreboard.
 function matchup(m, big = false) {
   const col = (t, d) => (/^[0-9a-f]{6}$/i.test(t.color || '') ? `#${t.color}` : d);
-  const team = (t) => `<span class="lv-team">${t.logo ? `<img src="${esc(t.logo)}" alt="" loading="lazy">` : `<i>${esc(initials(t.name))}</i>`}<small>${esc(t.short || t.name)}</small></span>`;
+  const team = (t) => `<span class="lv-team">${t.logo ? `<img src="${esc(abs(t.logo))}" alt="" loading="lazy">` : `<i>${esc(initials(t.name))}</i>`}<small>${esc(t.short || t.name)}</small></span>`;
   return `<span class="lv-match${big ? ' big' : ''}" style="--a:${col(m.away, '#2b2833')};--h:${col(m.home, '#3a3542')}">${team(m.away)}<em>@</em>${team(m.home)}</span>`;
 }
 const gameTitle = (m, short = false) => `${short ? m.away.short || m.away.name : m.away.name} at ${short ? m.home.short || m.home.name : m.home.name}`;
@@ -84,10 +84,10 @@ class Stream {
         if (d.type === window.Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
         else setTimeout(() => this.hls === hls && hls.startLoad(), 1000 * retries);
       });
-      hls.loadSource(r.url);
+      hls.loadSource(abs(r.url));
       hls.attachMedia(v);
     } else {
-      v.src = r.url;
+      v.src = abs(r.url);
     }
     await v.play().catch(() => {});
   }
@@ -104,6 +104,9 @@ class Stream {
 }
 
 const stopSession = (sid) => sid && api(`/api/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' }).catch(() => {});
+
+const squares = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>';
+const rowsIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h3M4 12h3M4 18h3M11 6h9M11 12h9M11 18h9"/></svg>';
 
 // ---------------------------------------------------------------- the page
 
@@ -127,9 +130,10 @@ export async function viewLive() {
     query: '',
   };
   if (!s.channels.length) {
-    return `<div class="empty"><h2>No channels</h2><p class="muted">Add an IPTV playlist under Settings → Live TV on the server's dashboard.</p></div>`;
+    return `<div class="empty"><h2>No channels</h2><p class="muted">Add channels in the server's web console.</p></div>`;
   }
   const node = el(`<div class="live">
+    <div class="lv-title"><h1>Live TV</h1><div class="lv-tabs" role="group" aria-label="View"><button data-view="overview">${squares}Overview</button><button data-view="guide">${rowsIcon}Guide</button></div></div>
     <section class="lv-hero">
       <div class="lv-preview"><video muted playsinline></video><div class="lv-art"></div>
         <div class="lv-pv-bar"><span class="lv-badge live">LIVE</span><span class="lv-pv-note"></span>
@@ -138,7 +142,6 @@ export async function viewLive() {
       <div class="lv-info"></div>
     </section>
     <div class="lv-tools">
-      <div class="lv-tabs"><button class="chip" data-view="overview">Overview</button><button class="chip" data-view="guide">Guide</button></div>
       <div class="lv-chips"></div>
       <label class="lv-search">${searchIcon}<input type="search" placeholder="Search channels and shows" autocomplete="off"></label>
     </div>
@@ -291,8 +294,9 @@ export async function viewLive() {
     $('.lv-results', node).hidden = !searching;
     overview.hidden = searching || s.view !== 'overview';
     $('.lv-guide', node).hidden = searching || s.view !== 'guide';
-    $('.lv-chips', node).hidden = s.view !== 'guide';
-    for (const b of $$('.lv-tabs .chip', node)) b.classList.toggle('on', b.dataset.view === s.view);
+    // Filters and channel search belong to the guide.
+    $('.lv-tools', node).hidden = s.view !== 'guide';
+    for (const b of $$('.lv-tabs button', node)) { b.classList.toggle('on', b.dataset.view === s.view); b.setAttribute('aria-pressed', b.dataset.view === s.view); }
   }
 
   function setView(v) {
@@ -325,7 +329,7 @@ export async function viewLive() {
     if (!ch) return '';
     const p = tile.program, m = tile.matchup;
     const later = p && p.start > now();
-    const art = m ? matchup(m) : tile.art ? `<img class="lv-card-pic" src="${esc(tile.art)}" alt="" loading="lazy" data-error="remove">${logo(ch, 'ch-logo huge')}` : logo(ch, 'ch-logo huge');
+    const art = m ? matchup(m) : tile.art ? `<img class="lv-card-pic" src="${esc(abs(tile.art))}" alt="" loading="lazy" data-error="remove">${logo(ch, 'ch-logo huge')}` : logo(ch, 'ch-logo huge');
     const title = m ? gameTitle(m, true) : p?.title || ch.name;
     const sub = p && airing(p) ? `${ch.name} · ${left(p)} min left` : p ? ch.name : ch.group || '';
     const picked = s.pick?.tile === tile;
@@ -401,7 +405,7 @@ export async function viewLive() {
       ${nextUp ? `<div class="lv-next"><small>Up next · ${clock(nextUp.start)}</small><b>${esc(nextUp.title)}</b></div>` : ''}`;
     const art = $('.lv-art', node);
     const pic = m ? '' : tile?.art || p?.icon || '';
-    art.style.backgroundImage = pic ? `url("${pic.replace(/"/g, '%22')}")` : '';
+    art.style.backgroundImage = pic ? `url("${abs(pic).replace(/"/g, '%22')}")` : '';
     art.innerHTML = m ? matchup(m, true) : pic ? '' : logo(ch, 'ch-logo huge');
   }
 

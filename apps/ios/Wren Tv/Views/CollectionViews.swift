@@ -17,7 +17,7 @@ struct CollectionsView: View {
             if let collections {
                 if collections.isEmpty {
                     ContentUnavailableView("No collections yet", systemImage: "square.stack",
-                                           description: Text(state.isAdmin ? "Create collections in the web app: hand-picked, smart rules, or synced from TMDB." : "Collections the server owner makes show up here."))
+                                           description: Text(state.isAdmin ? "Create collections in the server's web console: hand-picked, smart rules, or synced from TMDB." : "Collections the server owner makes show up here."))
                         .padding(.top, 100)
                 } else if !embedded {
                     // A shelf per kind: the server's own, franchises, lists, charts and smart collections.
@@ -152,6 +152,10 @@ struct CollectionDetailView: View {
     let seed: WrenCollection
     @State private var sort = ""
 
+    private static let orders: [(String, String)] = [
+        ("", "Collection order"), ("title", "Title"), ("added", "Recently added"), ("year", "Year (newest)"), ("year_asc", "Year (oldest)"), ("rating", "Rating"),
+    ]
+
     /// One shelf in the collection's order, a page at a time.
     private var pager: CollectionPager { CollectionPager.of(seed.id, sort: sort) }
     private var collection: WrenCollection { pager.collection ?? seed }
@@ -163,6 +167,8 @@ struct CollectionDetailView: View {
                 PageBanner(label: "COLLECTION", title: collection.name, overview: collection.description, meta: meta,
                            backdrop: collection.backdropPath ?? pager.entries.first { $0.backdropPath != nil }?.backdropPath,
                            warning: state.isAdmin ? collection.syncError : nil)
+                ChipMenu(symbol: "arrow.up.arrow.down", options: Self.orders, selection: $sort)
+                    .padding(.horizontal, m.gutter).padding(.top, 14)
                 if !pager.entries.isEmpty {
                     Shelf(title: collection.name, subtitle: pager.total > 0 ? "\(pager.total)" : nil) {
                         ForEach(Array(pager.entries.enumerated()), id: \.element.entryKey) { i, t in
@@ -195,22 +201,6 @@ struct CollectionDetailView: View {
         .navigationTitle(collection.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar {
-            Menu {
-                Picker("Order", selection: $sort) {
-                    Text("Collection order").tag("")
-                    Text("Title").tag("title")
-                    Text("Year (newest)").tag("year")
-                    Text("Year (oldest)").tag("year_asc")
-                    Text("Rating").tag("rating")
-                    Text("Recently added").tag("added")
-                }
-                .pickerStyle(.inline)
-            } label: {
-                Label("Order", systemImage: "arrow.up.arrow.down")
-            }
-            .help("Order")
-        }
         .task(id: "\(seed.id)|\(sort)|\(state.refreshTick)") {
             if let api = state.api { await pager.start(api, refresh: state.refreshTick) }
         }
@@ -229,24 +219,9 @@ struct CollectionDetailView: View {
         if let item = t.item {
             NavigationLink(value: item) { PosterCard(item: item) }
                 .buttonStyle(.plain)
-                .contextMenu { menu(item) }
+                .contextMenu { ItemContextMenu(item: item) }
         } else {
             TitleCard(title: t)
-        }
-    }
-
-    @ViewBuilder
-    private func menu(_ item: Item) -> some View {
-        ItemContextMenu(item: item)
-        if state.isAdmin && collection.kind == "manual" {
-            Button("Remove from Collection") { remove(item) }
-        }
-    }
-
-    private func remove(_ item: Item) {
-        Task {
-            try? await state.api?.removeFromCollection(seed.id, item: item.id)
-            state.refreshTick += 1
         }
     }
 }
@@ -274,7 +249,7 @@ struct PageBanner: View {
                 .overlay(LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .leading, endPoint: .center))
             VStack(alignment: .leading, spacing: 8) {
                 Text(label).font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
-                Text(title).font(.system(size: m.heroTitle, weight: .bold))
+                Text(title).font(.heading(size: m.heroTitle))
                 if !overview.isEmpty {
                     Text(overview).foregroundStyle(.secondary).lineLimit(3).frame(maxWidth: 680, alignment: .leading)
                 }
@@ -337,7 +312,7 @@ private struct GenreTile: View {
                 .clipped()
                 .overlay(LinearGradient(colors: [.black.opacity(0.1), .black.opacity(0.8)], startPoint: .top, endPoint: .bottom))
             VStack(alignment: .leading, spacing: 2) {
-                Text(genre.genre).font(.title3.bold())
+                Text(genre.genre).font(.heading(.title3))
                 Text(countLabel).font(.caption).foregroundStyle(.secondary)
             }
             .padding(14)
@@ -409,7 +384,7 @@ struct SortMenu: View {
     @Binding var sort: String
 
     static let options: [(String, String)] = [
-        ("title", "Title"), ("added", "Recently Added"), ("year", "Year (newest)"), ("year_asc", "Year (oldest)"), ("rating", "Rating"),
+        ("title", "Title"), ("added", "Recently added"), ("year", "Year (newest)"), ("year_asc", "Year (oldest)"), ("rating", "Rating"),
     ]
 
     var body: some View {

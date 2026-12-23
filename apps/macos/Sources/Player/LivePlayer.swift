@@ -39,7 +39,7 @@ final class LivePlayerModel {
         mpv.onPause = { [weak self] in self?.paused = $0 }
         mpv.onBuffering = { [weak self] in self?.buffering = $0 }
         mpv.onEnd = { [weak self] in self?.ended(self?.streamURL, fallback: "The channel stopped sending video.") }
-        mpv.onError = { [weak self] in self?.phase = .error($0) }
+        mpv.onError = { [weak self] in self?.ended(self?.streamURL, fallback: $0) }
     }
 
     func attach(_ layer: MPVLayer) {
@@ -202,7 +202,7 @@ struct LivePlayerWindow: View {
             case .error(let msg):
                 VStack(spacing: 14) {
                     Image(systemName: "exclamationmark.triangle").font(.system(size: 40)).foregroundStyle(Color.wrenEmber)
-                    Text("Can't play \(model.channel.name)").font(.title2.bold())
+                    Text("Can't play \(model.channel.name)").font(.heading(.title2))
                     Text(msg).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 480)
                     HStack {
                         Button("Try Again") { model.retry() }
@@ -246,7 +246,7 @@ struct LivePlayerWindow: View {
                         .background(Color.wrenEmber, in: RoundedRectangle(cornerRadius: 4))
                 }
                 if let p = airing(model.channel) {
-                    Text(p.title).font(.title3.bold())
+                    Text(p.title).font(.heading(.title3))
                     HStack(spacing: 8) {
                         Text(p.timeRange).font(.caption).foregroundStyle(.secondary)
                         ProgressView(value: p.progress(at: now)).frame(width: 140).tint(.white)

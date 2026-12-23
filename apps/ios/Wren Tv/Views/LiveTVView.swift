@@ -100,7 +100,7 @@ struct LiveTVView: View {
                 ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
             } else if channels.isEmpty {
                 ContentUnavailableView("No channels", systemImage: "antenna.radiowaves.left.and.right",
-                                       description: Text(state.isAdmin ? "Add an IPTV playlist on the server's web dashboard under Settings → Live TV."
+                                       description: Text(state.isAdmin ? "Add channels in the server's web console."
                                                          : "The server owner hasn't added any channels yet."))
             } else if searching {
                 searchList
@@ -111,7 +111,8 @@ struct LiveTVView: View {
             }
         }
         .navigationTitle("Live TV")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search channels and shows")
+        // Channel search and filters belong to the guide.
+        .modifier(GuideSearch(query: $query, on: !overview))
         .refreshable { await load() }
         .task(id: state.refreshTick) { await load() }
         .task(id: query) { await search() }
@@ -157,14 +158,7 @@ struct LiveTVView: View {
         }
     }
 
-    private var viewPicker: some View {
-        Picker("View", selection: $view) {
-            Text("Overview").tag("overview")
-            Text("Guide").tag("guide")
-        }
-        .pickerStyle(.segmented)
-        .frame(maxWidth: 360)
-    }
+    private var viewPicker: some View { LiveViewSwitch(view: $view) }
 
     // MARK: Overview
 
@@ -181,7 +175,7 @@ struct LiveTVView: View {
                     }
                     ForEach(shelves) { sh in
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(sh.title).font(.title3.bold()).padding(.horizontal, m.gutter)
+                            Text(sh.title).font(.heading(.title3)).padding(.horizontal, m.gutter)
                             ScrollView(.horizontal, showsIndicators: false) {
                                 LazyHStack(alignment: .top, spacing: 12) {
                                     ForEach(sh.tiles) { t in
@@ -315,7 +309,7 @@ struct LiveTVView: View {
             .contextMenu {
                 Button("Watch", systemImage: "play.fill") { play(ch) }
                 Button("Schedule", systemImage: "list.bullet.rectangle") { schedule = ch }
-                Button(fav ? "Remove from Favorites" : "Add to Favorites", systemImage: fav ? "star.slash" : "star") { toggleFavorite(ch) }
+                Button(fav ? "Remove from favorites" : "Add to favorites", systemImage: fav ? "star.slash" : "star") { toggleFavorite(ch) }
             }
     }
 
@@ -331,8 +325,8 @@ struct LiveTVView: View {
         }
         .font(.subheadline)
         .padding(.horizontal, 12).padding(.vertical, 6)
-        .foregroundStyle(selected ? Color.black : Color.primary)
-        .background(selected ? AnyShapeStyle(Color.white) : AnyShapeStyle(Color.white.opacity(0.1)), in: Capsule())
+        .foregroundStyle(selected ? Color.wrenInk : Color.wrenText)
+        .background(selected ? AnyShapeStyle(Color.wrenText) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
     }
 
     private func row(_ ch: LiveChannel) -> some View {
@@ -508,7 +502,7 @@ private struct Spotlight: View {
                         Text([channel.number, channel.name].compactMap { $0 }.joined(separator: " · "))
                             .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
                     }
-                    Text(program?.title ?? channel.name).font(.title3.bold()).foregroundStyle(.white).lineLimit(1)
+                    Text(program?.title ?? channel.name).font(.heading(.title3)).foregroundStyle(.white).lineLimit(1)
                     if let program {
                         ProgressView(value: program.progress(at: now)).tint(.wrenEmber)
                         if let next {
@@ -619,7 +613,7 @@ private struct ScheduleSheet: View {
                     ChannelLogo(url: state.api?.liveLogoURL(channel.logo), name: channel.name).frame(width: 48, height: 30)
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "star.fill" : "star", action: toggleFavorite)
+                    Button(favorite ? "Remove from favorites" : "Add to favorites", systemImage: favorite ? "star.fill" : "star", action: toggleFavorite)
                         .tint(.yellow)
                     Button("Watch", systemImage: "play.fill", action: watch)
                 }
@@ -685,7 +679,7 @@ private struct OverviewHero: View {
                         Text([channel.number, channel.name].compactMap { $0 }.joined(separator: " · "))
                             .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
                     }
-                    Text(tile.matchup?.title() ?? tile.program?.title ?? channel.name).font(.title3.bold()).foregroundStyle(.white).lineLimit(1)
+                    Text(tile.matchup?.title() ?? tile.program?.title ?? channel.name).font(.heading(.title3)).foregroundStyle(.white).lineLimit(1)
                     if let p = tile.program {
                         ProgressView(value: p.progress(at: now)).tint(.wrenEmber)
                         Text(liveTiming(p, now: now)).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
@@ -861,7 +855,7 @@ private struct TileOptionsSheet: View {
                 .listRowSeparator(.hidden)
                 VStack(alignment: .leading, spacing: 6) {
                     TileBadges(tile: tile, now: now)
-                    Text(tile.matchup?.title() ?? p?.title ?? channel.name).font(.title3.bold())
+                    Text(tile.matchup?.title() ?? p?.title ?? channel.name).font(.heading(.title3))
                     if let p { Text(liveTiming(p, now: now)).font(.subheadline).foregroundStyle(.secondary) }
                     if let d = p?.description, !d.isEmpty { Text(d).font(.subheadline).foregroundStyle(.secondary).lineLimit(4) }
                 }
@@ -953,5 +947,18 @@ struct ChannelLogo: View {
 
     private var initials: String {
         String(name.split(separator: " ").prefix(2).compactMap(\.first)).uppercased()
+    }
+}
+
+private struct GuideSearch: ViewModifier {
+    @Binding var query: String
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        if on {
+            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search channels and shows")
+        } else {
+            content.onAppear { query = "" }
+        }
     }
 }

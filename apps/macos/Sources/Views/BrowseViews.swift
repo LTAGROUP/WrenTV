@@ -62,7 +62,7 @@ struct LibraryHomeView: View {
                     }
                     if home.continueWatching.isEmpty && home.recentlyAdded.isEmpty && (home.watchlist ?? []).isEmpty {
                         ContentUnavailableView("Nothing here yet", systemImage: "film.stack",
-                                               description: Text(state.isAdmin ? "Add a library under Server → Libraries." : "Ask the server owner to share a library."))
+                                               description: Text(state.isAdmin ? "Add a library in the server's web console." : "Ask the server owner to share a library."))
                             .padding(.top, 120)
                     }
                 } else if let error {
@@ -77,7 +77,6 @@ struct LibraryHomeView: View {
         .ignoresSafeArea(edges: .top)
         .ambientBackdrop()
         .navigationTitle("Home")
-        .toolbarBackground(.hidden, for: .windowToolbar)
         .task(id: state.refreshTick) { await load() }
         .task { trending = (try? await state.api?.trending()) ?? TrendingResponse(enabled: false, items: []) }
     }
@@ -123,15 +122,15 @@ struct ItemContextMenu: View {
     var body: some View {
         if item.isPlayable || item.kind == "show" || item.kind == "season" {
             if !item.isWatched {
-                Button("Mark as Watched") { set(true) }
+                Button("Mark as watched") { set(true) }
             }
             // Part way through counts too: unwatching clears where it left off.
             if item.isWatched || item.inProgress {
-                Button("Mark as Unwatched") { set(false) }
+                Button("Mark as unwatched") { set(false) }
             }
         }
         if item.kind == "movie" || item.kind == "show" {
-            Button(onWatchlist ? "Remove from Watchlist" : "Add to Watchlist") { watchlist(!onWatchlist) }
+            Button(onWatchlist ? "Remove from watchlist" : "Add to watchlist") { watchlist(!onWatchlist) }
         }
     }
 
@@ -168,7 +167,21 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(library.name, subtitle: tab == "titles" && loaded ? "\(items.count) \(library.type == "shows" ? "shows" : "movies")" : nil) {
+                Chip(library.type == "shows" ? "TV Shows" : "Movies", selected: tab == "titles") { tab = "titles" }
+                Chip("Collections", selected: tab == "collections") { tab = "collections" }
+                Chip("Genres", selected: tab == "genres") { tab = "genres" }
+                if tab == "titles" {
+                    Divider().frame(height: 18).padding(.horizontal, 4)
+                    ChipMenu(symbol: "tag", options: [(String?.none, "All genres")] + genres.map { (Optional($0.genre), "\($0.genre)  (\($0.count))") }, selection: $genre)
+                    Chip("Hide watched", selected: unwatched) { unwatched.toggle() }
+                    SortMenu(sort: $sort)
+                    TextField("Filter", text: $filter).wrenField().frame(width: 160)
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.bottom, 8)
             switch tab {
             case "collections": CollectionsView(libraryId: library.id, embedded: true)
             case "genres": GenresView(libraryId: library.id, embedded: true)
@@ -177,36 +190,6 @@ struct LibraryView: View {
         }
         .ambientBackdrop()
         .navigationTitle(library.name)
-        .navigationSubtitle(tab == "titles" && loaded ? "\(items.count) \(library.type == "shows" ? "shows" : "movies")" : "")
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("View", selection: $tab) {
-                    Text(library.type == "shows" ? "Shows" : "Movies").tag("titles")
-                    Text("Collections").tag("collections")
-                    Text("Genres").tag("genres")
-                }
-                .pickerStyle(.segmented)
-                .fixedSize()
-            }
-            if tab == "titles" {
-                ToolbarItemGroup {
-                    Menu {
-                        Picker("Genre", selection: $genre) {
-                            Text("All genres").tag(String?.none)
-                            Divider()
-                            ForEach(genres) { g in Text("\(g.genre)  (\(g.count))").tag(Optional(g.genre)) }
-                        }
-                        .pickerStyle(.inline)
-                    } label: {
-                        Label(genre ?? "All genres", systemImage: "tag").labelStyle(.titleAndIcon)
-                    }
-                    .help("Genre")
-                    Toggle(isOn: $unwatched) { Label("Unwatched", systemImage: "eye.slash") }
-                        .help("Only unwatched")
-                    SortMenu(sort: $sort)
-                }
-            }
-        }
         .task(id: library.id) {
             genres = (try? await state.api?.genres(library: library.id)) ?? []
         }
@@ -219,7 +202,7 @@ struct LibraryView: View {
             if showRows {
                 VStack(alignment: .leading, spacing: 30) {
                     ForEach(rows, id: \.collection.id) { CollectionShelfView(row: $0) }
-                    Text("All \(library.type == "shows" ? "Shows" : "Movies")").font(.title3.bold()).padding(.horizontal, 28)
+                    Text("All \(library.type == "shows" ? "Shows" : "Movies")").font(.heading(.title3)).padding(.horizontal, 28)
                 }
                 .padding(.top, 24)
             }
@@ -252,7 +235,6 @@ struct LibraryView: View {
             }
         }
         }
-        .searchable(text: $filter, placement: .toolbar, prompt: "Filter")
         .task(id: "\(library.id)|\(sort)|\(genre ?? "")|\(unwatched)|\(state.refreshTick)") {
             if let page = try? await state.api?.items(library: library.id, sort: sort, genre: genre, unwatched: unwatched) {
                 items = page.items
@@ -359,7 +341,7 @@ struct SearchView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if !collections.isEmpty {
-                    Text("Collections").font(.title3.bold())
+                    Text("Collections").font(.heading(.title3))
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 16) {
                             ForEach(collections) { c in
@@ -371,10 +353,10 @@ struct SearchView: View {
                     }
                     .padding(.horizontal, -28)
                     .padding(.vertical, -8)
-                    if !results.isEmpty || !more.isEmpty { Text("Titles").font(.title3.bold()).padding(.top, 10) }
+                    if !results.isEmpty || !more.isEmpty { Text("Titles").font(.heading(.title3)).padding(.top, 10) }
                 }
                 if !results.isEmpty {
-                    if !more.isEmpty && !state.canStream { Text("On This Server").font(.title3.bold()) }
+                    if !more.isEmpty && !state.canStream { Text("On this server").font(.heading(.title3)) }
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 26) {
                         ForEach(results) { item in
                             NavigationLink(value: item) {
@@ -387,7 +369,7 @@ struct SearchView: View {
                 if !more.isEmpty {
                     // When streaming everything plays, so it's one list.
                     if !state.canStream {
-                        Text("Not on This Server").font(.title3.bold())
+                        Text("Not on this server").font(.heading(.title3))
                             .padding(.top, results.isEmpty ? 0 : 10)
                     }
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 26) {
@@ -445,7 +427,7 @@ private struct FeatureHero: View {
             .frame(maxWidth: .infinity)
             .clipped()
             .overlay(LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.55), location: 0.75),
-                                            .init(color: Color(nsColor: .windowBackgroundColor), location: 1)],
+                                            .init(color: .wrenBackground, location: 1)],
                                     startPoint: .top, endPoint: .bottom))
             .overlay(LinearGradient(stops: [.init(color: .black.opacity(0.58), location: 0), .init(color: .black.opacity(0.24), location: 0.28),
                                             .init(color: .clear, location: 0.48)], startPoint: .leading, endPoint: .trailing))
@@ -456,7 +438,7 @@ private struct FeatureHero: View {
                         .frame(maxWidth: 330, maxHeight: 106, alignment: .bottomLeading)
                         .id(item.id)
                 } else {
-                    Text(item.title).font(.system(size: 44, weight: .bold)).id(item.id)
+                    Text(item.title).font(.heading(size: 44)).id(item.id)
                 }
                 HStack(spacing: 8) {
                     if let c = item.contentRating, !c.isEmpty { Badge(text: c) }

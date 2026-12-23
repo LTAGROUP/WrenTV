@@ -7,7 +7,7 @@
     <AssemblyName>WrenTV</AssemblyName>
     <Product>Wren TV</Product>
     <Company>LTA Group</Company>
-    <Version>1.6.14</Version>
+    <Version>1.7.0</Version>
     <ApplicationIcon>Assets\WrenTV.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Platforms>x64;ARM64</Platforms>
@@ -37,6 +37,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets\**\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Fonts\*.ttf" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\WrenTV.ico" CopyToOutputDirectory="PreserveNewest" />
     <!-- libmpv, fetched by the build (see .github/workflows/windows.yml). -->
     <None Include="lib\$(Platform)\*.dll" Condition="Exists('lib\$(Platform)')" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

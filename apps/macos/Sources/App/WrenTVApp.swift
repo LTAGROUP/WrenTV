@@ -20,6 +20,7 @@ struct WrenTVApp: App {
     private let updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
     init() {
+        WrenFonts.register()
         URLCache.shared = URLCache(memoryCapacity: 96 << 20, diskCapacity: 1 << 30)
         ScrollActivity.start()
     }

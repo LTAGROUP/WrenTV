@@ -26,12 +26,7 @@ sealed interface Route {
     data object Settings : Route { override val key = "settings" }
     data class Library(val id: String) : Route { override val key = "library:$id" }
 
-    // Server management (admins), opened from Settings.
-    data object Stats : Route { override val key = "stats" }
-    data object ServerDownloads : Route { override val key = "server-downloads" }
-    data object Users : Route { override val key = "users" }
-    data object ManageLibraries : Route { override val key = "manage-libraries" }
-    data object ServerSettings : Route { override val key = "server-settings" }
+    // Opened from Settings.
     data object Layouts : Route { override val key = "layouts" }
     data class LayoutEditor(val scope: String, val title: String) : Route { override val key = "layout-editor:$scope" }
 

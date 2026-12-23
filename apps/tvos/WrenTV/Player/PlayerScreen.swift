@@ -415,7 +415,7 @@ private struct StatusView: View {
     var body: some View {
         VStack(spacing: 24) {
             ProgressView()
-            if !title.isEmpty { Text(title).font(.title2.bold()) }
+            if !title.isEmpty { Text(title).font(.heading(.title2)) }
             if let subtitle { Text(subtitle).foregroundStyle(.secondary) }
             if let message { Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 1000) }
         }
@@ -430,7 +430,7 @@ private struct ErrorView: View {
     var body: some View {
         VStack(spacing: 30) {
             Image(systemName: "exclamationmark.triangle").font(.system(size: 64)).foregroundStyle(Color.wrenEmber)
-            Text("Couldn't play this").font(.title2.bold())
+            Text("Couldn't play this").font(.heading(.title2))
             Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 1100)
             HStack(spacing: 30) {
                 Button("Try Again", action: retry)
@@ -456,7 +456,7 @@ private struct UpNextView: View {
             VStack(alignment: .leading, spacing: 18) {
                 Text("Up Next").font(.callout.weight(.semibold)).foregroundStyle(Color.wrenEmber)
                 Text(next.showTitle ?? "").font(.headline).foregroundStyle(.secondary)
-                Text("\(next.episodeLabel) — \(next.title)").font(.title.bold())
+                Text("\(next.episodeLabel) — \(next.title)").font(.heading(.title))
                 if let o = next.overview { Text(o).lineLimit(3).frame(maxWidth: 1100, alignment: .leading) }
                 HStack(spacing: 30) {
                     Button { model.playNext() } label: { Label("Play in \(left)", systemImage: "play.fill") }

@@ -1,5 +1,8 @@
 package com.wrentv.phone.ui
 
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -80,8 +83,6 @@ import com.wrentv.tv.data.WrenCollection
 import kotlinx.coroutines.CancellationException
 import java.time.format.DateTimeFormatter
 import java.time.LocalDate
-import com.wrentv.tv.data.CalendarResponse
-import com.wrentv.tv.data.CalendarEpisode
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.width
@@ -166,7 +167,7 @@ fun CatalogScreen(type: String) {
                 loading -> fullWidth { Loading(Modifier.fillMaxWidth().padding(vertical = if (titles.isEmpty()) 200.dp else 24.dp)) }
                 !enabled -> fullWidth {
                     EmptyState(Icons.Rounded.AutoAwesome, "$label need TMDB",
-                        if (state.isAdmin) "Add a TMDB API key in the server's web dashboard under Settings." else "The server owner hasn't set up TMDB yet.")
+                        if (state.isAdmin) "Add a TMDB API key in the server's web console." else "The server owner hasn't set up TMDB yet.")
                 }
                 error != null && titles.isEmpty() -> fullWidth { EmptyState(Icons.Rounded.Warning, "Couldn't load", error) }
                 titles.isEmpty() -> fullWidth { EmptyState(Icons.Rounded.Movie, "Nothing matches") }
@@ -175,17 +176,13 @@ fun CatalogScreen(type: String) {
     }
 }
 
-/** The Library tab on servers without streaming: Watchlist, Collections, then the libraries. */
+/** The Library tab on servers without streaming. */
 @Composable
 fun LibrariesScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
     Page("Library") {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
-            item { NavRow(Icons.Rounded.Bookmark, "Watchlist") { nav.push(Route.Watchlist) } }
-            item { NavRow(Icons.Rounded.CollectionsBookmark, "Collections") { nav.push(Route.Collections) } }
-            if (state.libraries.any { it.type == "shows" }) item { NavRow(Icons.Rounded.CalendarMonth, "Calendar") { nav.push(Route.Calendar) } }
-            item { SectionHeader("Libraries") }
             items(state.libraries, { it.id }) { lib ->
                 NavRow(if (lib.type == "shows") Icons.Rounded.Tv else Icons.Rounded.Movie, lib.name, lib.itemCount?.toString()) { nav.push(Route.LibraryPage(lib)) }
             }
@@ -212,7 +209,7 @@ fun NavRow(icon: ImageVector?, title: String, value: String? = null, tint: Color
     }
 }
 
-private val SortOptions = listOf("title" to "Title", "added" to "Recently Added", "year" to "Year (newest)", "year_asc" to "Year (oldest)", "rating" to "Rating")
+private val SortOptions = listOf("title" to "Title", "added" to "Recently added", "year" to "Year (newest)", "year_asc" to "Year (oldest)", "rating" to "Rating")
 
 /** One library's titles, with sort, genre and unwatched filters. */
 @Composable
@@ -241,38 +238,51 @@ fun LibraryScreen(library: Library) {
     }
 }
 
-/** The movies and shows saved for later, newest added first: a banner of them, then a row of each. */
+/** The movies and shows saved for later, newest added first: a banner of them, the page's choices, then a row of each. */
 @Composable
 fun WatchlistScreen() {
     val state = LocalAppState.current
+    val nav = LocalNavigator.current
+    val scope = rememberCoroutineScope()
     val m = metrics()
     var items by remember { mutableStateOf<List<Item>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var kind by rememberSaveable { mutableStateOf("") }
+    // Saved to the account; what this device last knew shows until the server answers.
     var hideWatched by remember { mutableStateOf(state.store.bool("watchlistHideWatched", true)) }
+    LaunchedEffect(state.user?.id) {
+        runCatching { state.api?.prefs() }.getOrNull()?.let { hideWatched = it.hideWatched; state.store.setBool("watchlistHideWatched", it.hideWatched) }
+    }
     LaunchedEffect(state.refreshTick, state.api) {
         try { items = state.api?.watchlist().orEmpty(); error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { if (items == null) error = e.message }
     }
-    val shown = items?.filter { !hideWatched || !it.isWatched }
+    val shown = items?.filter { (!hideWatched || !it.isWatched) && (kind.isEmpty() || (it.kind == "movie") == (kind == "movie")) }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(24.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
             item("hero") {
                 val withArt = shown.orEmpty().filter { it.backdropPath != null }.take(10)
-                val count = shown?.let { "${it.size} title${if (it.size == 1) "" else "s"}" } ?: ""
-                val slides = withArt.map { Slide(it.id, it.backdropPath, null, it.displayTitle, listOfNotNull(it.year?.toString(), if (it.kind == "movie") "Movie" else "TV Show").joinToString(" · "), it.overview) }
-                    .ifEmpty { listOf(Slide("watchlist", null, null, "Watchlist", count, "Movies and shows you saved for later.")) }
-                Hero("ON YOUR WATCHLIST", slides) {
-                    GlassButton(if (hideWatched) "Show watched" else "Hide watched", if (hideWatched) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff, {
-                        hideWatched = !hideWatched; state.store.setBool("watchlistHideWatched", hideWatched)
-                    })
+                val slides = withArt.map { Slide(it.id, it.backdropPath, it.logoPath, it.displayTitle, listOfNotNull(it.year?.toString(), if (it.kind == "movie") "Movie" else "TV Show").joinToString(" · "), it.overview) }
+                    .ifEmpty { listOf(Slide("watchlist", null, null, "Watchlist", "", "Movies and shows you saved for later.")) }
+                Hero("WATCHLIST", slides) { i -> withArt.getOrNull(i)?.let { t -> GlassButton("Details", Icons.Rounded.Info, { nav.push(Route.Detail(t.id, t)) }) } }
+            }
+            item("chips") {
+                ChipRow {
+                    listOf("" to "All", "movie" to "Movies", "show" to "TV Shows").forEach { (k, name) -> Chip(name, kind == k) { kind = k } }
+                    Chip("Hide watched", hideWatched) {
+                        val v = !hideWatched
+                        hideWatched = v
+                        state.store.setBool("watchlistHideWatched", v)
+                        scope.launch { runCatching { state.api?.setHideWatched(v) } }
+                    }
                 }
             }
+            val pad = Modifier.fillMaxWidth().padding(top = 40.dp)
             when {
-                shown == null && error != null -> item { EmptyState(Icons.Rounded.Warning, "Couldn't load", error) }
-                shown == null -> item { Loading(Modifier.fillMaxWidth().padding(top = 60.dp)) }
-                shown.isEmpty() -> item {
-                    if (items.isNullOrEmpty()) EmptyState(Icons.Rounded.BookmarkBorder, "Your watchlist is empty", "Add movies and shows from their pages to find them here.", Modifier.fillMaxWidth().padding(top = 60.dp))
-                    else EmptyState(Icons.Rounded.BookmarkBorder, "All watched", "Show watched to see them.", Modifier.fillMaxWidth().padding(top = 60.dp))
-                }
+                shown == null && error != null -> item { EmptyState(Icons.Rounded.Warning, "Couldn't load", error, pad) }
+                shown == null -> item { Loading(pad) }
+                items.isNullOrEmpty() -> item { EmptyState(Icons.Rounded.BookmarkBorder, "Your watchlist is empty", "Add movies and shows from their pages to find them here.", pad) }
+                shown.isEmpty() && hideWatched -> item { EmptyState(Icons.Rounded.BookmarkBorder, "You've watched everything", "Turn off Hide watched to see it all.", pad) }
+                shown.isEmpty() -> item { EmptyState(Icons.Rounded.BookmarkBorder, "Nothing here yet", "Show All to see the rest of your watchlist.", pad) }
                 else -> listOf("Movies" to shown.filter { it.kind == "movie" }, "TV Shows" to shown.filter { it.kind != "movie" }).forEach { (title, list) ->
                     if (list.isNotEmpty()) item(title) {
                         Shelf(title, "${list.size}") { items(list, { it.id }) { PosterCard(it, width = m.poster, onWatchlist = true) } }
@@ -329,144 +339,6 @@ fun CollectionTile(c: WrenCollection) {
 private fun Badge(text: String, color: Color, modifier: Modifier = Modifier) {
     Text(text, modifier.padding(8.dp).clip(RoundedCornerShape(6.dp)).background(color).padding(horizontal = 8.dp, vertical = 3.dp),
         fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall, color = Color.White)
-}
-
-/**
- * When episodes air, a week at a time: a strip of the week's days (tap one
- * to see just that day, again for the whole week; swipe or use the arrows
- * for other weeks), then a shelf a day. The library's shows still running
- * and the ones being watched.
- */
-@Composable
-fun CalendarScreen() {
-    val state = LocalAppState.current
-    val today = remember { LocalDate.now() }
-    val thisWeek = remember { weekStart(today) }
-    var weekText by rememberSaveable { mutableStateOf(thisWeek.toString()) }
-    val week = LocalDate.parse(weekText)
-    var picked by rememberSaveable { mutableStateOf<String?>(null) }
-    var cal by remember { mutableStateOf<CalendarResponse?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var watchingOnly by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(week, state.refreshTick, state.api) {
-        runCatching { state.api?.calendar(week.toString(), week.plusDays(6).toString()) }
-            .onSuccess { if (it?.from == week.toString()) cal = it; error = null }
-            .onFailure { if (it !is CancellationException && cal == null) error = it.message }
-    }
-    fun step(n: Long) { picked = null; weekText = week.plusWeeks(n).toString() }
-    Page("Calendar", actions = {
-        if (week != thisWeek) TextButton({ picked = null; weekText = thisWeek.toString() }) { Text("This week", color = Wren.ember) }
-        IconButton({ watchingOnly = !watchingOnly }) {
-            Icon(if (watchingOnly) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                if (watchingOnly) "Showing shows you're watching" else "Showing all shows", tint = if (watchingOnly) Wren.ember else Color.White)
-        }
-    }) {
-        val c = cal
-        val eps = c?.episodes.orEmpty().filter { !watchingOnly || it.watching }
-        val days = eps.groupBy { it.date }
-        val shown = days.filterKeys { picked == null || it == picked }.toList()
-        val list = rememberLazyListState()
-        // Open this week on today, with what aired earlier in the week above it.
-        LaunchedEffect(c?.from) {
-            val i = shown.indexOfFirst { it.first >= today.toString() }
-            if (picked == null && i > 0) list.scrollToItem(i + 1)
-        }
-        LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
-            item("week") {
-                WeekStrip(week, today, picked, days.mapValues { it.value.size }, { d -> picked = if (picked == d) null else d }, ::step)
-            }
-            when {
-                c == null -> item { if (error != null) EmptyState(Icons.Rounded.Warning, "Couldn't load", error) else Loading(Modifier.fillMaxWidth().padding(top = 60.dp)) }
-                shown.isEmpty() -> item {
-                    EmptyState(Icons.Rounded.Tv,
-                        when {
-                            picked != null -> "Nothing airing ${dayName(picked!!).let { if (it == "Today") "today" else "on $it" }}"
-                            watchingOnly -> "Nothing this week for your shows"
-                            else -> "Nothing airing this week"
-                        },
-                        "Episodes show here for shows in the library that are still running. Use the arrows to see other weeks.",
-                        Modifier.fillMaxWidth().padding(top = 40.dp))
-                }
-                else -> items(shown, { it.first }) { (date, dayEps) ->
-                    Shelf(dayName(date), "${dayEps.size} episode${if (dayEps.size == 1) "" else "s"}") {
-                        items(dayEps, { it.id }) { CalendarCard(it) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** The first day of date's week, by the locale's first weekday. */
-private fun weekStart(date: LocalDate): LocalDate =
-    date.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.temporal.WeekFields.of(java.util.Locale.getDefault()).firstDayOfWeek))
-
-/** The seven days of a week with how many episodes air each, between previous and next week buttons. */
-@Composable
-private fun WeekStrip(week: LocalDate, today: LocalDate, picked: String?, counts: Map<String, Int>, pick: (String) -> Unit, step: (Long) -> Unit) {
-    val m = metrics()
-    var drag by remember { mutableStateOf(0f) }
-    Column(
-        Modifier.padding(horizontal = m.gutter).pointerInput(week) {
-            detectHorizontalDragGestures(onDragEnd = { if (kotlin.math.abs(drag) > 80) step(if (drag < 0) 1 else -1); drag = 0f }) { _, d -> drag += d }
-        },
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text("${week.format(DateTimeFormatter.ofPattern("MMM d"))} – ${week.plusDays(6).format(DateTimeFormatter.ofPattern("MMM d, yyyy"))}",
-            color = Wren.secondary, style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ step(-1) }, Modifier.width(32.dp)) { Icon(Icons.Rounded.ChevronLeft, "Previous week") }
-            for (i in 0L until 7L) {
-                val d = week.plusDays(i)
-                val key = d.toString()
-                val on = picked == key
-                val isToday = d == today
-                val n = counts[key] ?: 0
-                Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                        .background(if (on) Wren.ember else Color.White.copy(alpha = 0.05f))
-                        .border(1.dp, if (isToday && !on) Wren.ember else Color.White.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
-                        .clickable { pick(key) }.padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(d.format(DateTimeFormatter.ofPattern("EEE")).uppercase(), fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                        color = if (on) Color.White else if (isToday) Wren.ember else Wren.secondary)
-                    Text("${d.dayOfMonth}", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = if (n == 0 && !on) 0.55f else 1f))
-                    Text(if (n > 0) "$n" else " ", fontSize = 11.sp, color = if (on) Color.White else Wren.secondary)
-                }
-            }
-            IconButton({ step(1) }, Modifier.width(32.dp)) { Icon(Icons.Rounded.ChevronRight, "Next week") }
-        }
-    }
-}
-
-/** "Today", "Tomorrow", "Yesterday", or the weekday and date. */
-private fun dayName(date: String): String {
-    val d = runCatching { LocalDate.parse(date) }.getOrNull() ?: return date
-    val today = LocalDate.now()
-    return when (d) {
-        today -> "Today"
-        today.plusDays(1) -> "Tomorrow"
-        today.minusDays(1) -> "Yesterday"
-        else -> d.format(DateTimeFormatter.ofPattern("EEEE, MMM d"))
-    }
-}
-
-@Composable
-private fun CalendarCard(e: CalendarEpisode) {
-    val state = LocalAppState.current
-    val nav = LocalNavigator.current
-    val m = metrics()
-    Column(Modifier.width(m.landscape).clickable { nav.push(Route.Detail(e.itemId ?: e.show.id, if (e.itemId == null) e.show else null)) },
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
-            RemoteImage(state.api?.imageUrl(e.stillPath ?: e.show.backdropPath, "w500"), Modifier.fillMaxSize())
-            if (e.upNext) Badge("UP NEXT", Wren.ember, Modifier.align(Alignment.TopStart))
-            else if (e.watched) Badge("WATCHED", Color.Black.copy(alpha = 0.7f), Modifier.align(Alignment.TopStart))
-        }
-        Text(e.show.title, maxLines = 1, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
-        Text("${e.code} · ${e.title.ifEmpty { "Episode ${e.episodeNumber}" }}", maxLines = 1, color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
-    }
 }
 
 /**

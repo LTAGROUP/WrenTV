@@ -1,6 +1,10 @@
 import Foundation
 import Observation
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 struct WrenTVError: LocalizedError {
     var message: String
@@ -43,6 +47,8 @@ struct WrenTVAPI: Sendable {
     /// Shown next to sessions on the server ("Wren TV for iPhone").
     #if os(tvOS)
     static let clientName = "Wren TV for Apple TV"
+    #elseif os(macOS)
+    static let clientName = "Wren TV for Mac"
     #else
     static let clientName = "Wren TV for \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")"
     #endif
@@ -113,7 +119,13 @@ struct WrenTVAPI: Sendable {
     }
 
     func login(username: String, password: String) async throws -> AuthResponse {
-        try await post("/api/auth/login", ["username": username, "password": password, "device": await MainActor.run { UIDevice.current.name }])
+        try await post("/api/auth/login", ["username": username, "password": password, "device": await AppState.deviceName])
+    }
+
+    /// Collections the owner shows as rows on a library's page, in order.
+    /// Older servers don't have them.
+    func libraryRows(_ library: String) async throws -> [CollectionShelf] {
+        do { return try await get("/api/libraries/\(library)/rows") } catch let e as WrenTVError where e.status == 404 { return [] }
     }
 
     /// A server-local sign-in code for a TV: a signed-in phone approves it.
@@ -157,12 +169,12 @@ struct WrenTVAPI: Sendable {
         try await get("/api/collections", query: library.map { [.init(name: "libraryId", value: $0)] } ?? [])
     }
 
-    /// Episodes airing from..to (YYYY-MM-DD); a week back to a month ahead by default.
-    func calendar(from: String? = nil, to: String? = nil) async throws -> CalendarResponse {
-        var q: [URLQueryItem] = []
-        if let from { q.append(.init(name: "from", value: from)) }
-        if let to { q.append(.init(name: "to", value: to)) }
-        return try await get("/api/calendar", query: q)
+    /// What comes out from..to (YYYY-MM-DD, the device's own days); types is "all", "tv" or "movies".
+    func calendar(from: String, to: String, types: String = "all") async throws -> CalendarResponse {
+        try await get("/api/calendar", query: [
+            .init(name: "from", value: from), .init(name: "to", value: to), .init(name: "types", value: types),
+            .init(name: "movies", value: "library"), .init(name: "tz", value: String(TimeZone.current.secondsFromGMT())),
+        ])
     }
 
     func collection(_ id: String, sort: String? = nil) async throws -> CollectionDetail {
@@ -189,6 +201,8 @@ struct WrenTVAPI: Sendable {
     func person(_ id: Int) async throws -> Person { try await get("/api/people/\(id)") }
     func company(_ id: Int) async throws -> Company { try await get("/api/companies/\(id)") }
     func prefs() async throws -> UserPrefs { try await get("/api/me/prefs") }
+    /// Changes only whether the watchlist leaves out what's been watched.
+    func setHideWatched(_ on: Bool) async throws { try await send("PATCH", "/api/me/prefs", body: ["hideWatched": on]) }
     func setPrefs(_ p: UserPrefs) async throws -> UserPrefs {
         let (data, _) = try await send("PATCH", "/api/me/prefs", body: p)
         return try Self.decoder.decode(UserPrefs.self, from: data)

@@ -135,7 +135,7 @@ private fun DiscoverHomeScreen(unsupported: () -> Unit) {
                 if (h.rows.size < 2) recentlyWatched(h)
                 if (!h.enabled) item {
                     EmptyState(Icons.Rounded.AutoAwesome, "Discovery needs TMDB",
-                        if (state.isAdmin) "Add a TMDB API key in the server's web dashboard under Settings." else "The server owner hasn't set up TMDB yet.")
+                        if (state.isAdmin) "Add a TMDB API key in the server's web console." else "The server owner hasn't set up TMDB yet.")
                 } else if (h.rows.isEmpty()) item { EmptyState(Icons.Rounded.WifiOff, "Nothing to show", "TMDB didn't answer. Try again in a moment.") }
                 item { Spacer(Modifier.height(8.dp)) }
             }
@@ -296,7 +296,7 @@ private fun LibraryHomeScreen() {
                 h.genres.orEmpty().forEach { row -> item("g" + row.genre) { Shelf(row.genre) { items(row.items, { it.id }) { PosterCard(it, width = 112.dp) } } } }
                 if (h.continueWatching.isEmpty() && h.recentlyAdded.isEmpty() && h.watchlist.isNullOrEmpty()) item {
                     EmptyState(Icons.Rounded.Movie, "Nothing here yet",
-                        if (state.isAdmin) "Add a library in the server's web dashboard." else "Ask the server owner to share a library.")
+                        if (state.isAdmin) "Add a library in the server's web console." else "Ask the server owner to share a library.")
                 }
                 item { Spacer(Modifier.height(8.dp)) }
             }
@@ -381,9 +381,9 @@ fun HomeSearchBar() {
                         }
                         if (results.isNotEmpty() || more.isNotEmpty()) item(span = full) { Text("Titles", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
                     }
-                    if (results.isNotEmpty() && more.isNotEmpty() && !state.canStream) item(span = full) { Text("On This Server", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+                    if (results.isNotEmpty() && more.isNotEmpty() && !state.canStream) item(span = full) { Text("On this server", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
                     results.forEach { item -> item(item.id) { PosterCard(item) } }
-                    if (more.isNotEmpty() && !state.canStream) item(span = full) { Text("Not on This Server", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+                    if (more.isNotEmpty() && !state.canStream) item(span = full) { Text("Not on this server", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
                     more.forEach { t -> item(t.id) { TitleCard(t) } }
                     if (searched == q && results.isEmpty() && more.isEmpty() && collections.isEmpty()) item(span = full) { EmptyState(Icons.Rounded.Search, "No results for “$q”", "Check the spelling or try a new search.") }
                 }

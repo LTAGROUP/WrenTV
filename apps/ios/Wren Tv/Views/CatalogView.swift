@@ -31,7 +31,7 @@ struct CatalogView: View {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, titles.isEmpty ? 200 : 24)
             } else if !enabled {
                 ContentUnavailableView("\(label) need TMDB", systemImage: "sparkles.tv",
-                                       description: Text(state.isAdmin ? "Add a TMDB API key under Server → Settings." : "The server owner hasn't set up TMDB yet."))
+                                       description: Text(state.isAdmin ? "Add a TMDB API key in the server's web console." : "The server owner hasn't set up TMDB yet."))
                     .padding(.top, 120)
             } else if let error, titles.isEmpty {
                 ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))

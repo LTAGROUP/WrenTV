@@ -158,10 +158,10 @@ fun DetailScreen(itemId: String, seed: Item?) {
                                 val resume = item.inProgress
                                 val left = item.progress?.let(::timeLeft)
                                 PrimaryButton(if (resume) left?.let { "Resume · $it" } ?: "Resume" else "Play", Icons.Rounded.PlayArrow, { play(item, false) })
-                                if (resume) GlassButton("Start Over", Icons.Rounded.Replay, { play(item, true) })
+                                if (resume) GlassButton("Start over", Icons.Rounded.Replay, { play(item, true) })
                             } else if (item.kind == "show") d?.nextEpisode?.let { next ->
                                 PrimaryButton("${if (next.inProgress) "Resume" else "Play"} ${next.episodeLabel}", Icons.Rounded.PlayArrow, { play(next, false) })
-                                if (next.inProgress) GlassButton("Start Over", Icons.Rounded.Replay, { play(next, true) })
+                                if (next.inProgress) GlassButton("Start over", Icons.Rounded.Replay, { play(next, true) })
                             }
                             extras?.trailer?.let { t ->
                                 var watching by remember { mutableStateOf(false) }
@@ -170,7 +170,7 @@ fun DetailScreen(itemId: String, seed: Item?) {
                             }
                             d?.onWatchlist?.let { listed -> WatchlistButton(item, listed) }
                             val scope = rememberCoroutineScope()
-                            GlassButton(if (item.isWatched) "Watched" else "Mark Watched", if (item.isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.CheckCircleOutline, {
+                            GlassButton(if (item.isWatched) "Watched" else "Mark as watched", if (item.isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.CheckCircleOutline, {
                                 scope.launch { runCatching { state.api?.setWatched(item.id, !item.isWatched) }; reload++ }
                             })
                             if (item.isPlayable && d?.canDownload == true && (!d.files.isNullOrEmpty() || d.streaming == true)) {
@@ -198,10 +198,10 @@ fun DetailScreen(itemId: String, seed: Item?) {
                         }
                     }
                     if (ex.moreLikeThis.isNotEmpty()) item("more") {
-                        Box(Modifier.padding(top = 28.dp)) { Shelf("More Like This") { items(ex.moreLikeThis, { it.id }) { TitleCard(it, width = m.poster) } } }
+                        Box(Modifier.padding(top = 28.dp)) { Shelf("More like this") { items(ex.moreLikeThis, { it.id }) { TitleCard(it, width = m.poster) } } }
                     }
                     if (ex.studios.isNotEmpty()) item("studios") { Box(Modifier.padding(top = 28.dp)) { StudioTiles(ex.studios) } }
-                } else if (!extrasLoaded) item("skeleton") { Box(Modifier.padding(top = 20.dp)) { SkeletonShelf("More Like This") } }
+                } else if (!extrasLoaded) item("skeleton") { Box(Modifier.padding(top = 20.dp)) { SkeletonShelf("More like this") } }
             }
             d?.files?.takeIf { it.isNotEmpty() }?.let { files -> item("files") { FileSection(files, state.isAdmin) } }
             item("end") { Spacer(Modifier.height(32.dp)) }

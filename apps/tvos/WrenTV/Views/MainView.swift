@@ -1,55 +1,79 @@
 import SwiftUI
 
-/// The tabs across the top, as on every Wren TV: Home, Live TV, then Movies,
-/// TV Shows and Collections when the server streams (each library and
-/// Collections when it doesn't), Search and Settings.
+/// The tabs across the top, in every Wren TV's order: Home, Movies and TV Shows
+/// (or each library when the server doesn't stream), Live TV, Collections,
+/// Calendar and Watchlist, with Search first and Settings last.
 struct MainView: View {
     @Environment(AppState.self) private var state
     @State private var tab = "home"
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
 
     var body: some View {
+        // Words without icons: with both, the last few don't fit the bar.
         TabView(selection: $tab) {
-            Tab("Home", systemImage: "house", value: "home") {
-                TabStack { LayoutPageView(scope: "home") { HomeView() } }
+            Tab(value: "search") {
+                TabStack { SearchView() }
+            } label: {
+                Image(systemName: "magnifyingglass").accessibilityLabel("Search")
             }
-            if state.server?.liveTv == true {
-                Tab("Live TV", systemImage: "dot.radiowaves.left.and.right", value: "live") {
-                    TabStack { LiveTVView() }
-                }
+            Tab(value: "home") {
+                TabStack { LayoutPageView(scope: "home") { HomeView() } }
+            } label: {
+                Text("Home")
             }
             if state.canStream {
-                Tab("Movies", systemImage: "film", value: "movies") {
+                Tab(value: "movies") {
                     TabStack { LayoutPageView(scope: "movies", label: "Movies") { DiscoverView() } }
+                } label: {
+                    Text("Movies")
                 }
-                Tab("TV Shows", systemImage: "tv", value: "shows") {
+                Tab(value: "shows") {
                     TabStack { LayoutPageView(scope: "shows", label: "TV Shows") { DiscoverView() } }
+                } label: {
+                    Text("TV Shows")
                 }
             } else {
                 ForEach(libraryTabs) { lib in
-                    Tab(lib.name, systemImage: lib.symbol, value: "lib:" + lib.id) {
+                    Tab(value: "lib:" + lib.id) {
                         TabStack { LibraryPage(library: lib) }
+                    } label: {
+                        Text(lib.name)
                     }
                 }
                 if libraryTabs.isEmpty && state.libraries.count > 0 {
-                    Tab("Libraries", systemImage: "square.stack", value: "libraries") {
+                    Tab(value: "libraries") {
                         TabStack { LibrariesView() }
+                    } label: {
+                        Text("Libraries")
                     }
                 }
             }
-            Tab("Collections", systemImage: "rectangle.stack", value: "collections") {
-                TabStack { CollectionsView() }
-            }
-            if state.canStream || state.libraries.contains(where: { $0.type == "shows" }) {
-                Tab("Calendar", systemImage: "calendar", value: "calendar") {
-                    TabStack { CalendarView() }
+            if state.server?.liveTv == true {
+                Tab(value: "live") {
+                    TabStack { LiveTVView() }
+                } label: {
+                    Text("Live TV")
                 }
             }
-            Tab(value: "search", role: .search) {
-                TabStack { SearchView() }
+            Tab(value: "collections") {
+                TabStack { CollectionsView() }
+            } label: {
+                Text("Collections")
             }
-            Tab("Settings", systemImage: "gearshape", value: "settings") {
+            Tab(value: "calendar") {
+                TabStack { CalendarView() }
+            } label: {
+                Text("Calendar")
+            }
+            Tab(value: "watchlist") {
+                TabStack { WatchlistView() }
+            } label: {
+                Text("Watchlist")
+            }
+            Tab(value: "settings") {
                 TabStack { SettingsView() }
+            } label: {
+                Image(systemName: "gearshape").accessibilityLabel("Settings")
             }
         }
         // Card sizes are read as pages draw, so a new size redraws them.

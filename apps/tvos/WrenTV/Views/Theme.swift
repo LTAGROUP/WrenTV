@@ -3,12 +3,8 @@ import SwiftUI
 import UIKit
 
 extension Color {
-    /// The Wren palette.
-    static let wrenEmber = Color(red: 0xE0 / 255, green: 0x4A / 255, blue: 0x2A / 255)
-    static let wrenInk = Color(red: 0x1C / 255, green: 0x1A / 255, blue: 0x21 / 255)
-    static let wrenCream = Color(red: 0xF7 / 255, green: 0xF1 / 255, blue: 0xE8 / 255)
-    static let wrenSurface = Color.white.opacity(0.07)
-    static let wrenBad = Color(red: 1, green: 0.45, blue: 0.4)
+    /// Cards and fields on a page.
+    static let wrenSurface = wrenRaised
 }
 
 /// Sizes for the 1920×1080 point TV screen.
@@ -19,15 +15,9 @@ enum TV {
     static let shelfSpacing: CGFloat = 40
 }
 
-/// The app's dark background with a faint ember glow in the corner.
+/// The app's page color, edge to edge.
 struct WrenBackground: View {
-    var body: some View {
-        ZStack {
-            Color.wrenInk
-            RadialGradient(colors: [Color.wrenEmber.opacity(0.16), .clear], center: .topLeading, startRadius: 0, endRadius: 1400)
-        }
-        .ignoresSafeArea()
-    }
+    var body: some View { Color.wrenBackground.ignoresSafeArea() }
 }
 
 struct RemoteImage: View {
@@ -82,6 +72,42 @@ struct Badge: View {
     }
 }
 
+/// A choice on a page: ember when it's on, white while focused, the same in
+/// every TV app.
+struct ChipStyle: ButtonStyle {
+    var on = false
+
+    func makeBody(configuration: Configuration) -> some View { Chip(configuration: configuration, on: on) }
+
+    private struct Chip: View {
+        let configuration: Configuration
+        let on: Bool
+        @Environment(\.isFocused) private var focused
+
+        var body: some View {
+            configuration.label
+                .font(.callout.weight(.medium)).lineLimit(1)
+                .padding(.horizontal, 28).frame(height: 62)
+                .foregroundStyle(focused ? Color.wrenInk : on ? .white : Color.wrenText)
+                .background(focused ? Color.white : on ? Color.wrenEmber : .white.opacity(0.09), in: .capsule)
+                .scaleEffect(focused ? 1.06 : configuration.isPressed ? 0.97 : 1)
+                .animation(.easeOut(duration: 0.15), value: focused)
+        }
+    }
+}
+
+/// A page's choices in one row, over its first shelf.
+struct ChipRow<Chips: View>: View {
+    @ViewBuilder var chips: Chips
+
+    var body: some View {
+        HStack(spacing: 18) { chips }
+            .padding(.horizontal, TV.gutter)
+            .padding(.vertical, 20)
+            .focusSection()
+    }
+}
+
 /// A centered message for empty or failed pages.
 struct EmptyState: View {
     let title: String
@@ -91,7 +117,7 @@ struct EmptyState: View {
     var body: some View {
         VStack(spacing: 18) {
             Image(systemName: symbol).font(.system(size: 64)).foregroundStyle(.secondary)
-            Text(title).font(.title3.bold())
+            Text(title).font(.heading(.title3))
             if let message { Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 900) }
         }
         .frame(maxWidth: .infinity)

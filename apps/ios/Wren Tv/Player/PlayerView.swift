@@ -100,7 +100,7 @@ private struct PlayerContent: View {
         case .error(let msg):
             VStack(spacing: 14) {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 40)).foregroundStyle(Color.wrenEmber)
-                Text("Can't play this right now").font(.title2.bold())
+                Text("Can't play this right now").font(.heading(.title2))
                 Text(msg).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 480)
                 HStack {
                     Button("Try Again") { model.retry() }
@@ -162,7 +162,7 @@ private struct WaitingView: View {
     var body: some View {
         VStack(spacing: 16) {
             ProgressView().controlSize(.large)
-            Text(title).font(.title2.bold()).multilineTextAlignment(.center)
+            Text(title).font(.heading(.title2)).multilineTextAlignment(.center)
             Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button("Cancel", action: close).buttonStyle(.bordered).padding(.top, 8)
         }

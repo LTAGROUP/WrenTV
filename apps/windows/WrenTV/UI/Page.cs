@@ -20,6 +20,9 @@ abstract class Page : Grid
 
     public Ambient? Backdrop { get; }
 
+    /// The words over the artwork, which follow the pointer.
+    public HeroText? Banner { get; private set; }
+
     bool loaded;
     int generation;
 
@@ -67,7 +70,7 @@ abstract class Page : Grid
             Ui.Icon("", 36, Theme.TertiaryText),
             Ui.Text("Something went wrong", 20, Microsoft.UI.Text.FontWeights.SemiBold),
             Ui.Secondary(message, 14, 4),
-            Ui.Button("Try Again", retry, accent: true));
+            Ui.Button("Try again", retry, accent: true));
         p.HorizontalAlignment = HorizontalAlignment.Center;
         p.VerticalAlignment = VerticalAlignment.Center;
         p.MaxWidth = 480;
@@ -92,6 +95,27 @@ abstract class Page : Grid
             HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
+    }
+
+    /// The template most pages share: a banner about the title pointed at, a
+    /// row of controls, then rows that scroll under them.
+    protected UIElement Cinematic(string? label, HeroEntry? first, string? backdrop, IEnumerable<UIElement> controls, ScrollViewer rows)
+    {
+        Banner = new HeroText(label, first);
+        if (backdrop != null) Backdrop?.Show(backdrop);
+        var g = new Grid();
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        g.Children.Add(Banner);
+        var row = Ui.Row(8, controls.ToArray());
+        row.Margin = new Thickness(Gutter, 0, Gutter, 6);
+        Grid.SetRow(row, 1);
+        g.Children.Add(row);
+        ((StackPanel)rows.Content).Padding = new Thickness(0, 14, 0, 48);
+        Grid.SetRow(rows, 2);
+        g.Children.Add(rows);
+        return g;
     }
 
     public static FrameworkElement PageTitle(string title, string? subtitle = null)

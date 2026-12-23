@@ -18,10 +18,13 @@ struct SidebarGroup: Identifiable {
 /// The app's own menu, drawn like the web app's: the logo over rows on a dark
 /// panel, the page you're on in ember. (A List here gets macOS's sidebar
 /// look: blue icons and see-through glass.)
-struct Sidebar<Footer: View>: View {
+struct Sidebar: View {
     let groups: [SidebarGroup]
+    /// Rows kept at the foot of the menu.
+    let bottom: [SidebarGroup.Row]
     @Binding var selection: SidebarItem?
-    @ViewBuilder let footer: Footer
+    /// Set in full screen, where the window's own buttons aren't shown.
+    var fullScreenWindow: NSWindow?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,7 +41,7 @@ struct Sidebar<Footer: View>: View {
                     ForEach(groups) { group in
                         if let title = group.title {
                             Text(title.uppercased())
-                                .font(.system(size: 10.5, weight: .bold))
+                                .font(.heading(size: 10.5))
                                 .tracking(1)
                                 .foregroundStyle(Color.wrenCream.opacity(0.42))
                                 .padding(.leading, 10)
@@ -55,10 +58,60 @@ struct Sidebar<Footer: View>: View {
                 .padding(.bottom, 12)
             }
             .scrollIndicators(.never)
-            Rectangle().fill(Color.wrenCream.opacity(0.08)).frame(height: 1)
-            footer
+            VStack(spacing: 2) {
+                ForEach(bottom) { row in
+                    SidebarRow(row: row, selected: selection == row.item) { selection = row.item }
+                }
+            }
+            .padding(10)
         }
-        .background(Color.wrenPanel.ignoresSafeArea())
+        .topBar(alignment: .leading) {
+            if let fullScreenWindow { WindowButtons(window: fullScreenWindow).padding(.leading, 19) }
+        }
+        .background(Color.wrenBackground.ignoresSafeArea())
+        .overlay(alignment: .trailing) { Rectangle().fill(Color.wrenLine).frame(width: 1).ignoresSafeArea() }
+    }
+}
+
+/// Close, minimize and leave full screen, where a window has them.
+private struct WindowButtons: View {
+    let window: NSWindow
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            button("Close", symbol: "xmark", color: Color(red: 1, green: 0.37, blue: 0.34)) { window.performClose(nil) }
+            button("Minimize", symbol: "minus", color: Color(red: 1, green: 0.74, blue: 0.18), action: minimize)
+            button("Exit full screen", symbol: "arrow.down.right.and.arrow.up.left", color: Color(red: 0.16, green: 0.78, blue: 0.25)) {
+                window.toggleFullScreen(nil)
+            }
+        }
+        .onHover { hovering = $0 }
+    }
+
+    /// macOS can't minimize a window that fills the screen, so it leaves first.
+    private func minimize() {
+        Task {
+            window.toggleFullScreen(nil)
+            for await _ in NotificationCenter.default.notifications(named: NSWindow.didExitFullScreenNotification, object: window).map({ _ in () }) { break }
+            window.miniaturize(nil)
+        }
+    }
+
+    private func button(_ title: String, symbol: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Circle().fill(color)
+                .overlay {
+                    if hovering {
+                        Image(systemName: symbol).font(.system(size: 7, weight: .black)).foregroundStyle(.black.opacity(0.6))
+                    }
+                }
+                .frame(width: 14, height: 14)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 

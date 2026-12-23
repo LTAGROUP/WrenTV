@@ -47,7 +47,7 @@ struct HomeView: View {
                     }
                     if h.continueWatching.isEmpty && h.recentlyAdded.isEmpty {
                         EmptyState(title: "Nothing here yet",
-                                   message: state.isAdmin ? "Add a library from the Wren TV app on a computer or in a web browser." : "Ask the server owner to share a library.")
+                                   message: state.isAdmin ? "Add a library in the server's web console." : "Ask the server owner to share a library.")
                     }
                 } else if let error {
                     EmptyState(title: "Couldn't load", message: error, symbol: "wifi.exclamationmark")
@@ -102,10 +102,10 @@ struct Hero: View {
             RemoteImage(url: state.api?.imageURL(item.backdropPath, size: "w1280"))
                 .frame(height: 760)
                 .overlay {
-                    LinearGradient(colors: [.clear, Color.wrenInk.opacity(0.6), Color.wrenInk], startPoint: .center, endPoint: .bottom)
+                    LinearGradient(colors: [.clear, Color.wrenBackground.opacity(0.6), Color.wrenBackground], startPoint: .center, endPoint: .bottom)
                 }
                 .overlay {
-                    LinearGradient(colors: [Color.wrenInk.opacity(0.85), .clear], startPoint: .leading, endPoint: .trailing)
+                    LinearGradient(colors: [Color.wrenBackground.opacity(0.85), .clear], startPoint: .leading, endPoint: .trailing)
                 }
                 .id(item.id)
                 .transition(.opacity)
@@ -114,7 +114,7 @@ struct Hero: View {
                     RemoteImage(url: state.api?.imageURL(logo, size: "w500"), contentMode: .fit)
                         .frame(maxWidth: 560, maxHeight: 180, alignment: .bottomLeading)
                 } else {
-                    Text(item.title).font(.system(size: 64, weight: .bold)).lineLimit(2)
+                    Text(item.title).font(.heading(size: 64)).lineLimit(2)
                 }
                 Text(item.metaLine).font(.callout).foregroundStyle(.secondary)
                 if let o = item.overview {

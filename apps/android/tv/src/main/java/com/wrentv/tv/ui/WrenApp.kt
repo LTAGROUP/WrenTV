@@ -8,6 +8,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -36,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -80,15 +83,10 @@ import com.wrentv.tv.ui.screens.LayoutEditorScreen
 import com.wrentv.tv.ui.screens.LayoutsScreen
 import com.wrentv.tv.ui.screens.LibraryScreen
 import com.wrentv.tv.ui.screens.LiveTvScreen
-import com.wrentv.tv.ui.screens.ManageLibrariesScreen
 import com.wrentv.tv.ui.screens.SearchScreen
-import com.wrentv.tv.ui.screens.ServerDownloadsScreen
-import com.wrentv.tv.ui.screens.ServerSettingsScreen
 import com.wrentv.tv.ui.screens.SettingsScreen
-import com.wrentv.tv.ui.screens.StatsScreen
 import com.wrentv.tv.ui.screens.StreamTitleScreen
 import com.wrentv.tv.ui.screens.TrailerScreen
-import com.wrentv.tv.ui.screens.UsersScreen
 
 /** Whether the top bar shows: pages hide it once scrolled down. */
 class TopBarState {
@@ -275,11 +273,6 @@ private fun Page(route: Route) {
         Route.Downloads -> DownloadsScreen()
         Route.Settings -> SettingsScreen()
         is Route.Library -> LibraryScreen(route.id)
-        Route.Stats -> StatsScreen()
-        Route.ServerDownloads -> ServerDownloadsScreen()
-        Route.Users -> UsersScreen()
-        Route.ManageLibraries -> ManageLibrariesScreen()
-        Route.ServerSettings -> ServerSettingsScreen()
         Route.Layouts -> LayoutsScreen()
         is Route.LayoutEditor -> LayoutEditorScreen(route.scope, route.title)
         is Route.Detail -> DetailScreen(route.itemId, route.seed)
@@ -301,19 +294,16 @@ private fun Page(route: Route) {
 private fun TopBar(state: AppState, nav: Navigator, page: FocusRequester) {
     val tabs = buildList {
         add(Route.Home to "Home")
-        if (state.liveTv) add(Route.LiveTv to "Live TV")
         if (state.canStream) {
             // Everything plays, so there are no libraries to pick from: just movies and shows.
             add(Route.Movies to "Movies")
             add(Route.Shows to "TV Shows")
-            add(Route.Collections to "Collections")
-            add(Route.Calendar to "Calendar")
-        } else {
-            state.libraries.forEach { add(Route.Library(it.id) to it.name) }
-            add(Route.Collections to "Collections")
-            if (state.libraries.any { it.type == "shows" }) add(Route.Calendar to "Calendar")
-        }
-        if (state.downloads.items.isNotEmpty() || state.limits?.canDownload == true) add(Route.Downloads to "Downloads")
+        } else state.libraries.forEach { add(Route.Library(it.id) to it.name) }
+        if (state.liveTv) add(Route.LiveTv to "Live TV")
+        add(Route.Collections to "Collections")
+        add(Route.Calendar to "Calendar")
+        add(Route.Watchlist to "Watchlist")
+        // Downloads and Settings are behind the avatar.
     }
     // Coming up from a page lands on the current tab, not whichever is nearest.
     val current = remember { FocusRequester() }
@@ -335,9 +325,10 @@ private fun TopBar(state: AppState, nav: Navigator, page: FocusRequester) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Image(painterResource(R.drawable.lockup), contentDescription = "Wren TV", modifier = Modifier.height(30.dp))
-            Box(Modifier.weight(1f).padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.weight(1f).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
                 Row(
-                    Modifier.background(Color.White.copy(alpha = 0.08f), CircleShape).padding(5.dp),
+                    // Many libraries don't all fit: the bar scrolls to the focused one.
+                    Modifier.background(Color.White.copy(alpha = 0.08f), CircleShape).clip(CircleShape).horizontalScroll(rememberScrollState()).padding(5.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -385,6 +376,6 @@ private fun TabItem(
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
     ) {
-        Box(Modifier.fillMaxHeight().then(if (circle) Modifier.fillMaxWidth() else Modifier.padding(horizontal = 16.dp)), contentAlignment = Alignment.Center) { content() }
+        Box(Modifier.fillMaxHeight().then(if (circle) Modifier.fillMaxWidth() else Modifier.padding(horizontal = 11.dp)), contentAlignment = Alignment.Center) { content() }
     }
 }

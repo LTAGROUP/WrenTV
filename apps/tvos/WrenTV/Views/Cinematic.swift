@@ -137,10 +137,10 @@ struct CinematicPage<Rows: View>: View {
                     .transition(.opacity)
             }
             // Only as wide as the text needs, so the art stays the focus.
-            LinearGradient(stops: [.init(color: Color.wrenInk.opacity(0.8), location: 0), .init(color: Color.wrenInk.opacity(0.3), location: 0.32),
+            LinearGradient(stops: [.init(color: Color.wrenBackground.opacity(0.8), location: 0), .init(color: Color.wrenBackground.opacity(0.3), location: 0.32),
                                    .init(color: .clear, location: 0.58)], startPoint: .leading, endPoint: .trailing)
-            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: Color.wrenInk.opacity(0.7), location: 0.45),
-                                   .init(color: Color.wrenInk, location: 0.75)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: Color.wrenBackground.opacity(0.7), location: 0.45),
+                                   .init(color: Color.wrenBackground, location: 0.75)], startPoint: .top, endPoint: .bottom)
         }
         .frame(width: 1920, height: 1080)
         .animation(.easeOut(duration: 0.4), value: entry?.backdrop)
@@ -161,7 +161,7 @@ private struct HeroText: View {
                     RemoteImage(url: state.api?.imageURL(logo, size: "w500"), contentMode: .fit)
                         .frame(maxWidth: 420, maxHeight: 104, alignment: .bottomLeading)
                 } else {
-                    Text(e.title).font(.system(size: 58, weight: .bold)).lineLimit(1)
+                    Text(e.title).font(.heading(size: 58)).lineLimit(1)
                 }
                 if !e.meta.isEmpty { Text(e.meta).font(.callout).foregroundStyle(.secondary) }
                 if let o = e.overview, !o.isEmpty {
@@ -245,7 +245,7 @@ struct LayoutPageView<Fallback: View>: View {
                         }
                         if p.rows.isEmpty {
                             EmptyState(title: "Nothing here yet",
-                                       message: state.isAdmin ? "Add a library from the Wren TV app on a computer or in a web browser." : "Ask the server owner to share a library.")
+                                       message: state.isAdmin ? "Add a library in the server's web console." : "Ask the server owner to share a library.")
                         }
                     } else if let error {
                         EmptyState(title: "Couldn't load", message: error, symbol: "wifi.exclamationmark")
@@ -411,7 +411,7 @@ struct CollectionsView: View {
             if let list = collections {
                 if list.isEmpty {
                     EmptyState(title: "No collections yet",
-                               message: state.isAdmin ? "Create collections in the web app: hand-picked, smart rules, or synced from TMDB."
+                               message: state.isAdmin ? "Create collections in the server's web console: hand-picked, smart rules, or synced from TMDB."
                                                       : "Collections the server owner makes show up here.",
                                symbol: "rectangle.stack")
                 }
@@ -481,58 +481,70 @@ struct CollectionTile: View {
 
 // MARK: Calendar
 
-/// When episodes air, a week at a time: a strip of the week's days on top
-/// (select one to see just that day), then a shelf a day. The library's
-/// shows still running and the ones being watched.
+/// What's coming out: a week with a strip of its days (select one to see just
+/// that day), or an agenda of the next five weeks, a shelf a day. Episodes of
+/// the library's shows and the ones being watched, and movies the server has
+/// or people saved.
 struct CalendarView: View {
     @Environment(AppState.self) private var state
     @State private var calendar: CalendarResponse?
     @State private var error: String?
-    @State private var watchingOnly = false
-    @State private var week = CalendarEpisode.week(of: CalendarEpisode.today)
+    @AppStorage("calendarView") private var view = "week"
+    @State private var types = "all"
+    @State private var mine = false
+    @State private var week = CalendarEntry.week(of: CalendarEntry.today)
     @State private var picked: String?
 
+    private var agenda: Bool { view == "agenda" }
+    private var from: String { agenda ? CalendarEntry.today : week[0] }
+    private var to: String { agenda ? CalendarEntry.adding(34, to: CalendarEntry.today) : week[week.count - 1] }
+
     var body: some View {
-        let eps = (calendar?.episodes ?? []).filter { !watchingOnly || $0.watching }
-        let days = CalendarEpisode.days(eps)
-        let shown = days.filter { picked == nil || $0.date == picked }
-        let next = eps.first { $0.date >= CalendarEpisode.today } ?? eps.last
+        // While the next stretch loads, the last one isn't shown as if it were it.
+        let ready = calendar?.from == from && calendar?.to == to
+        let entries = ready ? (calendar?.all ?? []).filter { !mine || $0.isMine } : []
+        let days = CalendarEntry.days(entries)
+        let shown = days.filter { agenda || picked == nil || $0.date == picked }
+        let next = entries.first { $0.date >= CalendarEntry.today } ?? entries.last
         CinematicPage(fallback: next?.heroEntry, label: "Calendar") {
             CinematicRow(id: "filter") {
-                HStack(spacing: 30) {
-                    Picker("Shows", selection: $watchingOnly) {
-                        Text("All Shows").tag(false)
-                        Text("Shows I'm Watching").tag(true)
+                ChipRow {
+                    Button("Week") { view = "week" }.buttonStyle(ChipStyle(on: !agenda))
+                    Button("Agenda") { view = "agenda" }.buttonStyle(ChipStyle(on: agenda))
+                    Divider().frame(height: 40)
+                    Button("Everything") { mine = false }.buttonStyle(ChipStyle(on: !mine))
+                    Button("My shows") { mine = true }.buttonStyle(ChipStyle(on: mine))
+                    Menu {
+                        Picker("Show", selection: $types) { ForEach(CalendarEntry.kinds, id: \.0) { Text($0.1).tag($0.0) } }
+                    } label: {
+                        Label(CalendarEntry.kinds.first { $0.0 == types }?.1 ?? "", systemImage: "line.3.horizontal.decrease")
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 720)
-                    if !week.contains(CalendarEpisode.today) {
-                        Button("This Week") {
+                    .buttonStyle(ChipStyle(on: types != "all"))
+                    if !agenda && !week.contains(CalendarEntry.today) {
+                        Button("Today") {
                             picked = nil
-                            week = CalendarEpisode.week(of: CalendarEpisode.today)
+                            week = CalendarEntry.week(of: CalendarEntry.today)
                         }
+                        .buttonStyle(ChipStyle())
                     }
                 }
-                .padding(.horizontal, TV.gutter)
-                .padding(.vertical, 20)
-                .focusSection()
             }
-            CinematicRow(id: "week") {
-                TVWeekStrip(week: week, picked: $picked, counts: Dictionary(days.map { ($0.date, $0.episodes.count) }, uniquingKeysWith: +)) { step in
-                    picked = nil
-                    week = CalendarEpisode.week(of: CalendarEpisode.adding(7 * step, to: week[0]))
+            if !agenda {
+                CinematicRow(id: "week") {
+                    TVWeekStrip(week: week, picked: $picked, counts: Dictionary(days.map { ($0.date, $0.entries.count) }, uniquingKeysWith: +)) { step in
+                        picked = nil
+                        week = CalendarEntry.week(of: CalendarEntry.adding(7 * step, to: week[0]))
+                    }
                 }
             }
-            if calendar != nil {
+            if ready {
                 if shown.isEmpty {
-                    EmptyState(title: emptyTitle,
-                               message: "Episodes show here for shows in the library that are still running. Use the arrows to see other weeks.",
-                               symbol: "calendar")
+                    EmptyState(title: "Nothing coming up here", message: "Try a later date, or show more kinds of release.", symbol: "calendar")
                 }
                 ForEach(shown, id: \.date) { day in
                     CinematicRow(id: "day:\(day.date)") {
-                        Shelf(title: CalendarEpisode.dayName(day.date), subtitle: "\(day.episodes.count) episode\(day.episodes.count == 1 ? "" : "s")") {
-                            ForEach(day.episodes) { CalendarCard(episode: $0) }
+                        Shelf(title: CalendarEntry.dayName(day.date), subtitle: "\(day.entries.count) release\(day.entries.count == 1 ? "" : "s")") {
+                            ForEach(day.entries) { CalendarCard(entry: $0) }
                         }
                     }
                 }
@@ -542,21 +554,17 @@ struct CalendarView: View {
                 ProgressView().frame(maxWidth: .infinity).padding(.top, 120)
             }
         }
-        .task(id: "\(week[0])|\(state.refreshTick)") {
+        .task(id: "\(from)|\(to)|\(types)|\(state.refreshTick)") {
             do {
-                let c = try await state.api?.calendar(from: week.first, to: week.last)
-                if c?.from == week.first { calendar = c }
+                let c = try await state.api?.calendar(from: from, to: to, types: types)
+                guard !Task.isCancelled else { return }
+                calendar = c
                 error = nil
             } catch is CancellationError {
             } catch {
-                if calendar == nil { self.error = error.localizedDescription }
+                if calendar?.from != from { self.error = error.localizedDescription }
             }
         }
-    }
-
-    private var emptyTitle: String {
-        if let picked { return "Nothing airing \(CalendarEpisode.dayName(picked) == "Today" ? "today" : "on " + CalendarEpisode.dayName(picked))" }
-        return watchingOnly ? "Nothing this week for your shows" : "Nothing airing this week"
     }
 }
 
@@ -573,39 +581,40 @@ private struct TVWeekStrip: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(range).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
             HStack(spacing: 18) {
-                Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 60, height: 120) }
+                Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 60, height: 148) }
                     .buttonStyle(WeekCellStyle(on: false, today: false))
                     .accessibilityLabel("Previous week")
                 ForEach(week, id: \.self) { d in
                     Button { picked = picked == d ? nil : d } label: { cell(d) }
-                        .buttonStyle(WeekCellStyle(on: picked == d, today: d == CalendarEpisode.today))
-                        .accessibilityLabel("\(CalendarEpisode.dayName(d)), \(counts[d] ?? 0) episodes")
+                        .buttonStyle(WeekCellStyle(on: picked == d, today: d == CalendarEntry.today))
+                        .accessibilityLabel("\(CalendarEntry.dayName(d)), \(counts[d] ?? 0) releases")
                 }
-                Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 60, height: 120) }
+                Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 60, height: 148) }
                     .buttonStyle(WeekCellStyle(on: false, today: false))
                     .accessibilityLabel("Next week")
             }
         }
         .padding(.horizontal, TV.gutter)
-        .padding(.vertical, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 36)
         .focusSection()
     }
 
     private var range: String {
-        let p = CalendarEpisode.parser
+        let p = CalendarEntry.parser
         guard let a = week.first.flatMap(p.date), let b = week.last.flatMap(p.date) else { return "" }
         return "\(a.formatted(.dateTime.month(.abbreviated).day())) – \(b.formatted(.dateTime.month(.abbreviated).day().year()))"
     }
 
     private func cell(_ d: String) -> some View {
-        let date = CalendarEpisode.parser.date(from: d) ?? Date()
+        let date = CalendarEntry.parser.date(from: d) ?? Date()
         let n = counts[d] ?? 0
-        return VStack(spacing: 4) {
+        return VStack(spacing: 0) {
             Text(date.formatted(.dateTime.weekday(.abbreviated)).uppercased()).font(.caption2.bold())
-            Text(date.formatted(.dateTime.day())).font(.title2.bold()).opacity(n == 0 && picked != d ? 0.55 : 1)
+            Text(date.formatted(.dateTime.day())).font(.heading(.title2)).opacity(n == 0 && picked != d ? 0.55 : 1)
             Text(n > 0 ? "\(n)" : " ").font(.caption2)
         }
-        .frame(width: 150, height: 120)
+        .frame(width: 150, height: 148)
     }
 }
 
@@ -639,28 +648,51 @@ private struct WeekCellStyle: ButtonStyle {
 
 private struct CalendarCard: View {
     @Environment(AppState.self) private var state
-    let episode: CalendarEpisode
+    let entry: CalendarEntry
 
     var body: some View {
-        let e = episode, w = Cinematic.landscape
+        let e = entry, w = Cinematic.landscape
         VStack(alignment: .leading, spacing: 10) {
-            NavigationLink(value: ItemRoute(id: e.itemId ?? e.show.id, title: e.itemId == nil ? e.show.title : e.name)) {
-                RemoteImage(url: state.api?.imageURL(e.stillPath ?? e.show.backdropPath, size: "w780"))
+            link(e) {
+                RemoteImage(url: state.api?.imageURL(e.art, size: "w780"))
                     .frame(width: w, height: w * 9 / 16)
                     .overlay(alignment: .topLeading) {
-                        if e.upNext || e.watched {
-                            Text(e.upNext ? "UP NEXT" : "WATCHED").font(.caption2.bold()).padding(.horizontal, 10).padding(.vertical, 4)
+                        if let tag = e.badgeLabels.first ?? (e.upNext ? "Up next" : nil) {
+                            Text(tag).font(.caption2.bold()).padding(.horizontal, 10).padding(.vertical, 4)
                                 .background(e.upNext ? Color.wrenEmber : .black.opacity(0.7), in: .capsule)
                                 .padding(14)
                         }
                     }
+                    .overlay(alignment: .bottomTrailing) {
+                        Circle().fill(color(e)).stroke(.black.opacity(0.6), lineWidth: 4).frame(width: 18, height: 18).padding(16)
+                    }
             }
             .buttonStyle(.card)
             .ambient { e.heroEntry }
-            Text(e.show.title).font(.caption).lineLimit(1)
-            Text("\(e.code) · \(e.name)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            Text(e.name).font(.caption).lineLimit(1)
+            Text(e.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(width: w)
+        .opacity(e.watched ? 0.55 : 1)
+    }
+
+    /// The title itself, its show, or TMDB's page for it when the server streams.
+    @ViewBuilder private func link<L: View>(_ e: CalendarEntry, @ViewBuilder label: () -> L) -> some View {
+        if let id = e.itemId ?? e.show?.id {
+            NavigationLink(value: ItemRoute(id: id, title: e.name)) { label() }
+        } else {
+            NavigationLink(value: StreamTitleRoute(tmdbId: e.tmdbId ?? 0, mediaType: e.isMovie ? "movie" : "show", title: e.name)) { label() }
+                .disabled(!state.canStream || e.tmdbId == nil)
+        }
+    }
+
+    private func color(_ e: CalendarEntry) -> Color {
+        switch e.standing {
+        case .available: .wrenGood
+        case .today: .wrenEmber
+        case .upcoming: .wrenInfo
+        case .unavailable: .wrenWarn
+        }
     }
 }
 
@@ -694,7 +726,7 @@ struct PersonView: View {
                     RemoteImage(url: state.api?.imageURL(person?.profilePath, size: "w500"))
                         .overlay {
                             if person != nil && person?.profilePath == nil {
-                                Text(String(route.name.prefix(1))).font(.largeTitle.bold()).foregroundStyle(.secondary)
+                                Text(String(route.name.prefix(1))).font(.heading(.largeTitle)).foregroundStyle(.secondary)
                             }
                         }
                         .frame(width: 200, height: 300)
@@ -763,7 +795,7 @@ struct CollectionView: View {
         let c = pager.collection ?? collection
         CinematicPage(fallback: c.heroEntry(count: pager.countLabel.isEmpty ? nil : pager.countLabel), label: "Collection") {
             CinematicRow(id: "sort") {
-                HStack {
+                ChipRow {
                     Menu {
                         Picker("Order", selection: $sort) {
                             ForEach(collectionSorts, id: \.0) { Text($0.1).tag($0.0) }
@@ -771,10 +803,8 @@ struct CollectionView: View {
                     } label: {
                         Label(collectionSorts.first { $0.0 == sort }?.1 ?? "Collection order", systemImage: "arrow.up.arrow.down")
                     }
+                    .buttonStyle(ChipStyle())
                 }
-                .padding(.horizontal, TV.gutter)
-                .padding(.vertical, 20)
-                .focusSection()
             }
             if !pager.entries.isEmpty {
                 CinematicRow(id: "shelf:\(sort)") {
@@ -817,22 +847,27 @@ struct WatchlistRoute: Hashable {}
 struct WatchlistView: View {
     @Environment(AppState.self) private var state
     @State private var items: [Item]?
+    @State private var kind = ""
+    /// Saved to the account; what this TV last knew shows until the server answers.
     @AppStorage("watchlistHideWatched") private var hideWatched = true
 
     var body: some View {
-        let shown = (items ?? []).filter { !hideWatched || !$0.isWatched }
-        let hero = HeroEntry(id: "watchlist", title: "Watchlist", backdrop: shown.first { $0.backdropPath != nil }?.backdropPath,
-                             meta: items == nil ? "" : "\(shown.count) title\(shown.count == 1 ? "" : "s")",
-                             overview: "Movies and shows you saved for later, newest first.")
-        CinematicPage(fallback: hero, label: "Watchlist") {
-            CinematicRow(id: "watched") {
-                HStack {
-                    Toggle(isOn: $hideWatched) { Label("Hide Watched", systemImage: "eye.slash") }
-                        .fixedSize()
+        let shown = (items ?? []).filter { (!hideWatched || !$0.isWatched) && (kind.isEmpty || ($0.kind == "movie") == (kind == "movie")) }
+        let first = shown.first { $0.kind == "movie" } ?? shown.first
+        CinematicPage(fallback: first?.heroEntry ?? HeroEntry(id: "watchlist", title: "Watchlist", meta: "", overview: "Movies and shows you saved for later."),
+                      label: "Watchlist") {
+            CinematicRow(id: "choices") {
+                ChipRow {
+                    ForEach([("", "All"), ("movie", "Movies"), ("show", "TV Shows")], id: \.0) { k, name in
+                        Button(name) { kind = k }.buttonStyle(ChipStyle(on: kind == k))
+                    }
+                    Button("Hide watched") {
+                        hideWatched.toggle()
+                        let on = hideWatched
+                        Task { try? await state.api?.setHideWatched(on) }
+                    }
+                    .buttonStyle(ChipStyle(on: hideWatched))
                 }
-                .padding(.horizontal, TV.gutter)
-                .padding(.vertical, 20)
-                .focusSection()
             }
             if let items {
                 ForEach([("Movies", shown.filter { $0.kind == "movie" }), ("TV Shows", shown.filter { $0.kind != "movie" })], id: \.0) { title, list in
@@ -842,10 +877,12 @@ struct WatchlistView: View {
                         }
                     }
                 }
-                if shown.isEmpty {
-                    EmptyState(title: items.isEmpty ? "Your watchlist is empty" : "All watched",
-                               message: items.isEmpty ? "Add movies and shows from their pages to find them here." : "Turn off Hide Watched to see them.",
-                               symbol: "bookmark")
+                if items.isEmpty {
+                    EmptyState(title: "Your watchlist is empty", message: "Add movies and shows from their pages to find them here.", symbol: "bookmark")
+                } else if shown.isEmpty && hideWatched {
+                    EmptyState(title: "You've watched everything", message: "Turn off Hide watched to see it all.", symbol: "bookmark")
+                } else if shown.isEmpty {
+                    EmptyState(title: "Nothing here yet", message: "Show All to see the rest of your watchlist.", symbol: "bookmark")
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity).padding(.top, 120)
@@ -853,6 +890,9 @@ struct WatchlistView: View {
         }
         .task(id: state.refreshTick) {
             if let list = try? await state.api?.watchlist() { items = list }
+        }
+        .task(id: state.user?.id) {
+            if let hide = try? await state.api?.prefs().hideWatched { hideWatched = hide }
         }
     }
 }
@@ -908,13 +948,12 @@ extension WrenCollection {
     }
 }
 
-extension CalendarEpisode {
+extension CalendarEntry {
     var heroEntry: HeroEntry {
-        var meta = ["\(code) · \(name)", airs]
+        var meta = [detail, CalendarEntry.dayName(date), stateLabel]
         if upNext { meta.append("Up next") } else if watched { meta.append("Watched") }
-        if itemId == nil && date <= CalendarEpisode.today { meta.append("Not in the library yet") }
-        return HeroEntry(id: "cal:\(id)", title: show.title, backdrop: show.backdropPath, logo: show.logoPath,
-                         meta: meta.joined(separator: "  ·  "), overview: overview?.isEmpty == false ? overview : show.overview)
+        return HeroEntry(id: "cal:\(id)", title: name, backdrop: wide, logo: show?.logoPath,
+                         meta: meta.joined(separator: "  ·  "), overview: overview?.isEmpty == false ? overview : show?.overview)
     }
 }
 
@@ -938,7 +977,7 @@ private struct BioReader: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text(name).font(.title2.bold())
+                Text(name).font(.heading(.title2))
                 ForEach(Array(bioChunks(text).enumerated()), id: \.offset) { i, chunk in
                     Text(chunk).font(.body)
                         .frame(maxWidth: .infinity, alignment: .leading)

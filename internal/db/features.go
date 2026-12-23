@@ -32,6 +32,8 @@ type Prefs struct {
 	ContinueAfter int `json:"continueAfter"`
 	// PosterSize scales posters in every app: "small", "medium" or "large".
 	PosterSize string `json:"posterSize"`
+	// HideWatched leaves what's been watched off the watchlist page.
+	HideWatched bool `json:"hideWatched"`
 }
 
 // DefaultWatchedPercent is the watched threshold for users who haven't set one.
@@ -42,7 +44,7 @@ const DefaultWatchedPercent = 90
 const DefaultContinueAfter = 30
 
 func DefaultPrefs() Prefs {
-	return Prefs{AudioLanguage: "en", ForcedSubtitles: true, ForeignAudioSubtitles: true, WatchedPercent: DefaultWatchedPercent, ContinueAfter: DefaultContinueAfter, PosterSize: "medium"}
+	return Prefs{AudioLanguage: "en", ForcedSubtitles: true, ForeignAudioSubtitles: true, WatchedPercent: DefaultWatchedPercent, ContinueAfter: DefaultContinueAfter, HideWatched: true, PosterSize: "medium"}
 }
 
 // ContinueAfterSeconds is how far in a title must be to be on Continue Watching.

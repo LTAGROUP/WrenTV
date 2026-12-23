@@ -301,7 +301,7 @@ struct Shelf<Content: View>: View {
 
     @ViewBuilder
     private var heading: some View {
-        Text(title).font(.title3.bold())
+        Text(title).font(.heading(.title3))
         if let subtitle { Text(subtitle).font(.callout).foregroundStyle(.secondary) }
     }
 }
@@ -319,12 +319,6 @@ func formatClock(_ seconds: Double) -> String {
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
 }
 
-extension Color {
-    /// The Wren palette.
-    static let wrenEmber = Color(red: 0xE0 / 255, green: 0x4A / 255, blue: 0x2A / 255)
-    static let wrenInk = Color(red: 0x1C / 255, green: 0x1A / 255, blue: 0x21 / 255)
-    static let wrenCream = Color(red: 0xF7 / 255, green: 0xF1 / 255, blue: 0xE8 / 255)
-}
 
 /// Modifiers that only exist on newer iOS versions. Older versions skip them.
 extension View {

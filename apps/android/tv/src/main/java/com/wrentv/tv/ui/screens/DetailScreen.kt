@@ -140,9 +140,6 @@ fun DetailScreen(itemId: String, seed: Item?) {
 /** Which panel is open over the page. */
 private sealed interface DetailPanel {
     data object Version : DetailPanel
-    data object Collections : DetailPanel
-    data object StreamAdmin : DetailPanel
-    data object ForgetStreams : DetailPanel
     data class Download(val item: Item) : DetailPanel
     data class Episode(val item: Item) : DetailPanel
 }
@@ -281,33 +278,6 @@ private fun DetailPage(item: Item, detail: ItemDetail?, extras: Extras?, prefs: 
                 detail?.files.orEmpty().map { Choice<String?>(it.id, versionName(it), fileSummary(it)) },
             versionId, { panel = null },
         ) { versionId = it }
-        DetailPanel.Collections -> CollectionsPanel(item) { panel = null }
-        DetailPanel.StreamAdmin -> Panel({ panel = null }, "Streaming") {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                ListRow("Download to Server", {
-                    panel = null
-                    state.scope.launch {
-                        try {
-                            val n = state.api?.serverDownload(item.id) ?: 0
-                            notices.show(if (n > 1) "$n episodes queued for download to the server." else "Queued for download to the server.")
-                        } catch (e: Exception) {
-                            notices.show(e.message)
-                        }
-                    }
-                }, Modifier.rememberFocus("sa:dl", default = true), detail = "Save the file so it no longer streams")
-                ListRow("Find New Streams", { panel = DetailPanel.ForgetStreams }, detail = "Forget the saved streams and search the addons again")
-            }
-        }
-        DetailPanel.ForgetStreams -> ConfirmPanel(
-            "Find new streams?",
-            "The streams saved for ${when (item.kind) { "show" -> "every episode of this show"; "season" -> "this season"; else -> "this title" }} are forgotten. The next play searches the addons again.",
-            "Find New Streams", { panel = null },
-        ) {
-            state.scope.launch {
-                runCatching { state.api?.forgetStreams(item.id) }
-                state.refreshTick++
-            }
-        }
         is DetailPanel.Download -> DownloadPanel(p.item, show, if (p.item.id == item.id) versionId else null) { panel = null }
         is DetailPanel.Episode -> {
             val ep = p.item
@@ -571,7 +541,7 @@ private fun Actions(
         }
         RoundButton(
             if (item.isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.Visibility,
-            if (item.isWatched) "Watched · Mark Unwatched" else "Mark as Watched", { toggleWatched(item) }, Modifier.rememberFocus("act:watched"),
+            if (item.isWatched) "Mark as unwatched" else "Mark as watched", { toggleWatched(item) }, Modifier.rememberFocus("act:watched"),
             tint = if (item.isWatched) Wren.ember else null,
         )
         if (item.isPlayable && detail?.canDownload == true && (!detail.files.isNullOrEmpty() || detail.streaming == true)) {
@@ -583,12 +553,6 @@ private fun Actions(
                         { open(DetailPanel.Download(item)) }, Modifier.rememberFocus("act:dl"), icon = Icons.Rounded.Download)
                 else -> RoundButton(Icons.Rounded.Download, "Download", { open(DetailPanel.Download(item)) }, Modifier.rememberFocus("act:dl"))
             }
-        }
-        if (state.isAdmin && (item.kind == "movie" || item.kind == "show")) {
-            RoundButton(Icons.Rounded.Add, "Add to Collection", { open(DetailPanel.Collections) }, Modifier.rememberFocus("act:collections"))
-        }
-        if (state.isAdmin && detail?.streaming == true) {
-            RoundButton(Icons.Rounded.CellTower, "Streaming Options", { open(DetailPanel.StreamAdmin) }, Modifier.rememberFocus("act:stream"))
         }
     }
 }
@@ -628,41 +592,6 @@ private fun DownloadPanel(item: Item, show: Item?, fileId: String?, close: () ->
                         detail = x?.message ?: "Watch without a connection to the server",
                     )
                     if (x != null) ListRow("Remove", { close(); state.downloads.remove(x.id) })
-                }
-            }
-        }
-    }
-}
-
-/** Adds the title to hand-picked collections, or takes it out (admins). */
-@Composable
-private fun CollectionsPanel(item: Item, close: () -> Unit) {
-    val state = LocalAppState.current
-    val scope = rememberCoroutineScope()
-    var collections by remember { mutableStateOf<List<WrenCollection>?>(null) }
-    var member by remember { mutableStateOf<Set<String>>(emptySet()) }
-    LaunchedEffect(item.id) {
-        val api = state.api ?: return@LaunchedEffect
-        collections = runCatching { api.collections() }.getOrDefault(emptyList()).filter { it.kind == "manual" }
-        member = runCatching { api.itemCollections(item.id) }.getOrDefault(emptyList()).toSet()
-    }
-    Panel(close, "Collections") {
-        val list = collections
-        when {
-            list == null -> Loading(Modifier.padding(vertical = 20.dp))
-            list.isEmpty() -> Text("No hand-picked collections yet. Create them in the web app under Collections.",
-                style = MaterialTheme.typography.bodyLarge, color = Wren.secondary)
-            else -> LazyColumn {
-                items(list, key = { it.id }) { c ->
-                    ToggleRow(c.name, c.id in member, { on ->
-                        member = if (on) member + c.id else member - c.id
-                        scope.launch {
-                            runCatching {
-                                if (on) state.api?.addToCollection(c.id, listOf(item.id)) else state.api?.removeFromCollection(c.id, item.id)
-                            }
-                            state.refreshTick++
-                        }
-                    }, Modifier.rememberFocus("col:${c.id}", default = c == list.first()))
                 }
             }
         }

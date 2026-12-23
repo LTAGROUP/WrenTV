@@ -97,7 +97,7 @@ private fun DiscoverHomeScreen(onUnsupported: () -> Unit) {
                 if (!h.enabled) {
                     item("empty") {
                         EmptyState("Discovery needs TMDB",
-                            if (state.isAdmin) "Add a TMDB API key in Settings → Server Settings." else "The server owner hasn't set up TMDB yet.",
+                            if (state.isAdmin) "Add a TMDB API key in the server's web console." else "The server owner hasn't set up TMDB yet.",
                             icon = Icons.Rounded.AutoAwesome)
                     }
                 } else if (h.rows.isEmpty()) {
@@ -152,7 +152,7 @@ private fun LibraryHomeScreen() {
                 if (h.continueWatching.isEmpty() && h.recentlyAdded.isEmpty()) {
                     item("empty") {
                         EmptyState("Nothing here yet",
-                            if (state.isAdmin) "Add a library from Settings → Libraries." else "Ask the server owner to share a library.",
+                            if (state.isAdmin) "Add a library in the server's web console." else "Ask the server owner to share a library.",
                             icon = Icons.Rounded.Movie)
                     }
                 }

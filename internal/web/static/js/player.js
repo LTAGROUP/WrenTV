@@ -1,6 +1,6 @@
 // Full-screen web player: <video> + hls.js (native HLS on Safari), with its
 // own controls for chapters, skip recap/intro/credits and up next.
-import { api, browserCaps, img, ApiError } from './api.js';
+import { api, abs, browserCaps, img, ApiError } from './api.js';
 import { esc, $, $$, el, toast, fmtDuration, pictureInPicture } from './ui.js';
 
 const qualities = [
@@ -259,7 +259,7 @@ class Player {
     $('[data-chapters]', this.root).hidden = !this.chapters.length;
     if (startAt === undefined) startAt = this.opts.resume ? res.resumePosition || 0 : 0;
     this.fillTracks();
-    this.attach(res.url, startAt);
+    this.attach(abs(res.url), startAt);
     this.drawMarks();
     this.watchVersions();
   }
@@ -545,7 +545,7 @@ class Player {
     const load = async () => {
       let complete = true;
       try {
-        const r = await fetch(sub.url + (sub.url.includes('?') ? '&' : '?') + 'partial=1', { cache: 'no-store' });
+        const r = await fetch(abs(sub.url) + (sub.url.includes('?') ? '&' : '?') + 'partial=1', { cache: 'no-store' });
         if (!r.ok) throw new Error(r.status);
         complete = r.headers.get('X-Subtitle-Complete') !== 'false';
         // A subtitle-site download comes whole each time, its timing closer to
@@ -593,10 +593,10 @@ class Player {
       this.place = at;
       const reported = await this.report(true);
       if (reported === 'stopped') return;
-      const state = reported === 'away' ? 'away' : await this.streamState(res.url);
+      const state = reported === 'away' ? 'away' : await this.streamState(abs(res.url));
       if (this.closed || this.sid !== sid) return;
       const why = err.message || 'the stream broke';
-      if (state === 'away') await this.waitOut(() => this.attach(res.url, at));
+      if (state === 'away') await this.waitOut(() => this.attach(abs(res.url), at));
       // A network error partway through is the stream breaking, not the browser.
       else if (at > 0 && (state === 'gone' || err.code === MediaError.MEDIA_ERR_NETWORK)) {
         if (!this.recover()) this.setWait('Playback failed: ' + why, true);
@@ -627,10 +627,10 @@ class Player {
     this.waitingOut = sid;
     const stale = () => this.closed || this.sid !== sid;
     try {
-      const back = await this.serverBack(res.url);
+      const back = await this.serverBack(abs(res.url));
       if (stale()) return;
       if (!back) return this.setWait("Can't reach the server.", true);
-      const state = await this.streamState(res.url);
+      const state = await this.streamState(abs(res.url));
       if (stale()) return;
       if (state !== 'gone') return resume();
       // It may be gone because the server owner stopped it.
@@ -662,7 +662,7 @@ class Player {
         for (const until = Date.now() + 300000; Date.now() < until && !this.closed;) {
           if (this.video.readyState < 3 || this.video.error) this.setWait('Waiting for the server…');
           await new Promise((ok) => setTimeout(ok, 2000));
-          const res = await fetch('/api/server', { signal: AbortSignal.timeout(8000) }).catch(() => null);
+          const res = await fetch(abs('/api/server'), { signal: AbortSignal.timeout(8000) }).catch(() => null);
           if (res?.ok && (!url || await this.streamState(url) !== 'away')) return !this.closed;
         }
         return false;

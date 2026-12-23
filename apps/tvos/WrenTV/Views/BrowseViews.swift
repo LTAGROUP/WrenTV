@@ -21,7 +21,7 @@ struct LibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 HStack(spacing: 24) {
-                    Text(library.name).font(.title2.bold())
+                    Text(library.name).font(.heading(.title2))
                     if let items { Text("\(items.count)").foregroundStyle(.secondary) }
                     Spacer()
                     Menu {
@@ -86,7 +86,7 @@ struct GenreView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
-                Text(route.genre).font(.title2.bold())
+                Text(route.genre).font(.heading(.title2))
                 if let items {
                     LazyVGrid(columns: posterColumns, alignment: .leading, spacing: 56) {
                         ForEach(items) { PosterCard(item: $0) }
@@ -167,7 +167,7 @@ struct DiscoverView: View {
                     }
                     if !h.enabled {
                         EmptyState(title: "Discovery needs TMDB",
-                                   message: state.isAdmin ? "Add a TMDB API key in the server's settings." : "The server owner hasn't set up TMDB yet.",
+                                   message: state.isAdmin ? "Add a TMDB API key in the server's web console." : "The server owner hasn't set up TMDB yet.",
                                    symbol: "sparkles")
                     }
                 } else if let error {
@@ -197,11 +197,11 @@ private struct DiscoverHero: View {
         ZStack(alignment: .bottomLeading) {
             RemoteImage(url: state.api?.imageURL(title.backdropPath, size: "w1280"))
                 .frame(height: 700)
-                .overlay { LinearGradient(colors: [.clear, Color.wrenInk], startPoint: .center, endPoint: .bottom) }
-                .overlay { LinearGradient(colors: [Color.wrenInk.opacity(0.85), .clear], startPoint: .leading, endPoint: .trailing) }
+                .overlay { LinearGradient(colors: [.clear, Color.wrenBackground], startPoint: .center, endPoint: .bottom) }
+                .overlay { LinearGradient(colors: [Color.wrenBackground.opacity(0.85), .clear], startPoint: .leading, endPoint: .trailing) }
             VStack(alignment: .leading, spacing: 18) {
                 Text("Trending this week").font(.callout.weight(.semibold)).foregroundStyle(Color.wrenEmber)
-                Text(title.title).font(.system(size: 64, weight: .bold)).lineLimit(2)
+                Text(title.title).font(.heading(size: 64)).lineLimit(2)
                 if let o = title.overview { Text(o).font(.callout).lineLimit(3).frame(maxWidth: 900, alignment: .leading) }
                 Group {
                     if let item = title.item {
@@ -239,11 +239,11 @@ struct SearchView: View {
                     Shelf(title: "Collections") { ForEach(collections) { CollectionTile(collection: $0) } }
                 }
                 if !items.isEmpty {
-                    Shelf(title: "In Your Library") { ForEach(items) { PosterCard(item: $0) } }
+                    Shelf(title: state.canStream ? "Titles" : "On this server") { ForEach(items) { PosterCard(item: $0) } }
                 }
                 let more = titles.filter { $0.item == nil }
                 if !more.isEmpty {
-                    Shelf(title: "Stream") { ForEach(more) { TitleCard(title: $0) } }
+                    Shelf(title: "More titles") { ForEach(more) { TitleCard(title: $0) } }
                 }
                 if !query.isEmpty && !searching && items.isEmpty && more.isEmpty && collections.isEmpty {
                     EmptyState(title: "No results for “\(query)”", symbol: "magnifyingglass")

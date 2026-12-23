@@ -148,7 +148,7 @@ static class Cards
         stack.Width = width;
         var b = Plain(stack);
         b.Click += (_, _) => Nav.Item(item);
-        b.PointerEntered += (_, _) => Ambient.Hover(item.BackdropPath);
+        b.PointerEntered += (_, _) => Ambient.Hover(item.BackdropPath, () => HeroEntry.Of(item));
         AttachMenu(b, item);
         return b;
     }
@@ -179,7 +179,7 @@ static class Cards
         var stack = Ui.Column(6, g, Ui.Text(title, 13, FontWeights.SemiBold), Ui.Secondary(sub));
         stack.Width = width;
         var b = Plain(stack);
-        b.PointerEntered += (_, _) => { play.Opacity = 1; Ambient.Hover(item.BackdropPath ?? item.StillPath); };
+        b.PointerEntered += (_, _) => { play.Opacity = 1; Ambient.Hover(item.BackdropPath ?? item.StillPath, () => HeroEntry.Of(item)); };
         b.PointerExited += (_, _) => play.Opacity = 0;
         b.Click += (_, _) => Nav.Play(item);
         AttachMenu(b, item);
@@ -191,7 +191,7 @@ static class Cards
     {
         var b = Plain(TitleCell(t, size ?? PosterWidth, rank));
         b.Click += (_, _) => Nav.Title(t);
-        b.PointerEntered += (_, _) => { Ambient.Hover(t.BackdropPath); Warmup.Hover(t); };
+        b.PointerEntered += (_, _) => { Ambient.Hover(t.BackdropPath, () => HeroEntry.Of(t)); Warmup.Hover(t); };
         b.PointerExited += (_, _) => Warmup.Leave();
         if (t.Item is { } item) AttachMenu(b, item);
         return b;
@@ -208,10 +208,12 @@ static class Cards
         {
             var g = new Grid();
             g.Children.Add(frame);
-            g.Children.Add(new TextBlock
+            g.Children.Add(new Border
             {
-                Text = r.ToString(), FontSize = 64, FontWeight = FontWeights.Black, Foreground = new SolidColorBrush(Theme.Cream),
-                Margin = new Thickness(8, 0, 0, -10), VerticalAlignment = VerticalAlignment.Bottom, Opacity = 0.9,
+                Background = new SolidColorBrush(Color.FromArgb(0xD0, 0x12, 0x10, 0x16)), CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(8, 2, 8, 3), Margin = new Thickness(6),
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+                Child = Ui.Text(r.ToString(), 12, FontWeights.Bold),
             });
             top = g;
         }
@@ -238,7 +240,7 @@ static class Cards
             if (item.IsPlayable)
             {
                 Add(item.InProgress ? "Resume" : "Play", "", () => Nav.Play(item));
-                if (item.InProgress) Add("Play from Beginning", "", () => Nav.Play(item, fromStart: true));
+                if (item.InProgress) Add("Start over", "", () => Nav.Play(item, fromStart: true));
             }
             Add("Details", "", () => Nav.Item(item));
             if (item.Kind == "episode" && item.ShowId is { } sid) Add("Go to Show", "", () => Nav.Item(sid));
@@ -250,9 +252,9 @@ static class Cards
                     try { await api.SetWatched(item.Id, watched); App.State.Bump(); }
                     catch (Exception ex) { App.Shell?.ShowError(ex.Message); }
                 }
-                if (!item.IsWatched) Add("Mark as Watched", "", () => Mark(true));
+                if (!item.IsWatched) Add("Mark as watched", "", () => Mark(true));
                 // Part way through counts too: unwatching clears where it left off.
-                if (item.IsWatched || item.InProgress) Add("Mark as Unwatched", "", () => Mark(false));
+                if (item.IsWatched || item.InProgress) Add("Mark as unwatched", "", () => Mark(false));
             }
             menu.ShowAt(e, args.TryGetPosition(e, out var pt) ? new FlyoutShowOptions { Position = pt } : new FlyoutShowOptions());
             args.Handled = true;
@@ -319,7 +321,7 @@ static class Cards
         };
 
         var header = new Grid { Margin = new Thickness(Page.Gutter, 0, Page.Gutter, 0) };
-        var titles = Ui.Column(2, Ui.Text(title, 20, FontWeights.Bold));
+        var titles = Ui.Column(2, Ui.Title(title, 20));
         if (subtitle != null) titles.Children.Add(Ui.Secondary(subtitle));
         header.Children.Add(titles);
         if (seeAll != null)
@@ -412,7 +414,7 @@ static class Cards
         return new ScrollViewer { Content = wrap };
     }
 
-    public static Button Tile(string title, string sub, string? image, Action open, double margin = 8, string? flag = null, bool accent = false)
+    public static Button Tile(string title, string sub, string? image, Action open, double margin = 8, string? flag = null, bool accent = false, Func<HeroEntry>? hero = null)
     {
         var g = new Grid();
         g.Children.Add(Ui.Image(App.State.Api?.ImageUrl(image, "w780"), 560));
@@ -444,7 +446,7 @@ static class Cards
             CornerRadius = new CornerRadius(10),
         };
         b.Click += (_, _) => open();
-        b.PointerEntered += (_, _) => Ambient.Hover(image);
+        b.PointerEntered += (_, _) => Ambient.Hover(image, hero);
         return b;
     }
 

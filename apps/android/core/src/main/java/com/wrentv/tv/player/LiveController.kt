@@ -16,6 +16,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import com.wrentv.tv.data.LiveChannel
 import com.wrentv.tv.data.WrenTVApi
@@ -24,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Plays live channels. The server hands back a stream for each channel (its
@@ -52,6 +54,9 @@ class LiveController(
     var buffering by mutableStateOf(false); private set
     var paused by mutableStateOf(false); private set
 
+    /** Channels whose streams don't mark where each frame begins. Read while loading, on another thread. */
+    private val unmarked: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     val player: ExoPlayer = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
         .setMediaSourceFactory(DefaultMediaSourceFactory(context, extractors()))
         .setLoadControl(loadControl())
@@ -59,11 +64,12 @@ class LiveController(
         .build()
 
     private val scope = CoroutineScope(appScope.coroutineContext + Job())
-    private var tuned: String? = null
+    @Volatile private var tuned: String? = null
     private var sessionId: String? = null
     private var tuneJob: Job? = null
     private var retries = 0
     private var stopped = false
+    private var pictureJob: Job? = null
 
     init {
         player.addListener(object : Player.Listener {
@@ -107,10 +113,29 @@ class LiveController(
         else -> "Something went wrong playing the channel."
     }
 
-    /** Broadcast streams start on any frame and come in odd shapes: start fast, tolerate them. */
-    private fun extractors() = DefaultExtractorsFactory().setTsExtractorFlags(
-        DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
-    )
+    /**
+     * Broadcast streams start on any frame: start fast. Finding frames by their
+     * contents is only for channels that don't mark where each one begins. On a
+     * normal channel it cuts frames in two, which strict decoders refuse.
+     */
+    private fun extractors() = ExtractorsFactory {
+        var flags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+        if (tuned?.let { it in unmarked } == true) flags = flags or DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+        DefaultExtractorsFactory().setTsExtractorFlags(flags).createExtractors()
+    }
+
+    /** A channel without frame markers loads but never shows a picture, and raises no error either. */
+    private fun watchForPicture(ch: LiveChannel) {
+        pictureJob?.cancel()
+        if (ch.id in unmarked) return
+        pictureJob = scope.launch {
+            delay(6_000)
+            if (stopped || tuned != ch.id || phase != Phase.Tuning || player.currentTracks.isEmpty) return@launch
+            unmarked += ch.id
+            tuneJob?.cancel()
+            tuneJob = scope.launch { open(ch) }
+        }
+    }
 
     /** Starts after a second of video rather than ExoPlayer's two and a half, so flipping feels quick. */
     private fun loadControl(): DefaultLoadControl {
@@ -184,6 +209,7 @@ class LiveController(
         player.setMediaItem(item.build())
         player.prepare()
         player.playWhenReady = true
+        watchForPicture(ch)
     }
 
     /** Tries the channel again a few times, waiting longer each time, before giving up. */

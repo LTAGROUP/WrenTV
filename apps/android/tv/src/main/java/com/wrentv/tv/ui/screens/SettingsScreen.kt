@@ -138,9 +138,9 @@ fun SettingsScreen() {
                         detail = "How long you watch before it's on Continue Watching", value = if (p == null) "…" else continueAfterLabel(p.continueAfter), enabled = p != null)
                 }
                 FormSection("Browsing") {
-                    ListRow("Layouts", { nav.push(Route.Layouts) }, Modifier.rememberFocus("set:layouts"),
-                        detail = if (state.isAdmin) "Rows on Home and each library, yours and everyone's" else "The rows on Home and each library")
-                    ListRow("Poster Size", { panel = SettingsPanel.PosterSize }, Modifier.rememberFocus("set:posters"),
+                    ListRow("Page layouts", { nav.push(Route.Layouts) }, Modifier.rememberFocus("set:layouts"),
+                        detail = "Which rows each page shows, and in what order")
+                    ListRow("Poster size", { panel = SettingsPanel.PosterSize }, Modifier.rememberFocus("set:posters"),
                         detail = "How big titles are on Home and as you browse, saved to your account",
                         value = posterSizes.firstOrNull { it.value == state.posterSize }?.label ?: "Medium")
                 }
@@ -166,20 +166,9 @@ fun SettingsScreen() {
                 if (saved.isNotEmpty() || state.limits?.canDownload == true) {
                     FormSection("Downloads on this TV") {
                         val done = saved.count { it.status == OfflineItem.Status.DONE }
-                        ListRow("Downloads", { nav.select(Route.Downloads) }, Modifier.rememberFocus("set:downloads"),
+                        ListRow("Downloads", { nav.push(Route.Downloads) }, Modifier.rememberFocus("set:downloads"),
                             detail = "$done saved" + (saved.size - done).takeIf { it > 0 }?.let { " · $it in progress" }.orEmpty(),
                             value = formatBytes(saved.sumOf { if (it.status == OfflineItem.Status.DONE) it.size else it.received }))
-                    }
-                }
-                if (state.isAdmin) {
-                    FormSection("Server") {
-                        ListRow("Activity", { nav.push(Route.Stats) }, Modifier.rememberFocus("set:stats"), detail = "Who's watching, plays and the library")
-                        ListRow("Libraries", { nav.push(Route.ManageLibraries) }, Modifier.rememberFocus("set:libraries"), detail = "Scan, add or remove libraries")
-                        ListRow("Users", { nav.push(Route.Users) }, Modifier.rememberFocus("set:users"), detail = "Streaming and download limits")
-                        if (server?.streaming == true) {
-                            ListRow("Server Downloads", { nav.push(Route.ServerDownloads) }, Modifier.rememberFocus("set:serverdl"), detail = "Streamed titles being saved to the server")
-                        }
-                        ListRow("Server Settings", { nav.push(Route.ServerSettings) }, Modifier.rememberFocus("set:server"), detail = "Name, metadata, streaming and defaults")
                     }
                 }
                 FormSection("This TV", "Wren TV for Android TV $appVersion") {

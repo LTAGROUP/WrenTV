@@ -52,9 +52,8 @@ fun LayoutsScreen() {
         }
         state.libraries.forEach { add("library:${it.id}" to it.name) }
     }
-    EditorColumn("Layouts") {
-        FormSection("Pages", "Choose which rows each page shows, and in what order." +
-            if (state.isAdmin) " You can also set the layout everyone starts with." else "") {
+    EditorColumn("Page layouts") {
+        FormSection("Pages", "Choose which rows each page shows, and in what order.") {
             pages.forEachIndexed { i, (scope, title) ->
                 ListRow(title, { nav.push(Route.LayoutEditor(scope, title)) }, Modifier.rememberFocus("layouts:$scope", default = i == 0))
             }
@@ -65,14 +64,12 @@ fun LayoutsScreen() {
 private enum class EditorPanel { Add, Reset }
 
 /**
- * One page's rows. Changes save as they're made, to the user's own
- * layout or, for admins who switch to it, everyone's default.
+ * One page's rows. Changes save as they're made, to the user's own layout.
  */
 @Composable
 fun LayoutEditorScreen(scope: String, title: String) {
     val state = LocalAppState.current
     val notices = LocalNotices.current
-    var everyone by rememberSaveable { mutableStateOf(false) }
     var config by remember { mutableStateOf<LayoutConfig?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf<LayoutEntry?>(null) }
@@ -80,20 +77,20 @@ fun LayoutEditorScreen(scope: String, title: String) {
 
     suspend fun load() {
         try {
-            config = state.api?.layoutConfig(scope, everyone)
+            config = state.api?.layoutConfig(scope, false)
             error = null
         } catch (e: Exception) {
             error = e.message
         }
     }
-    LaunchedEffect(scope, everyone) { config = null; load() }
+    LaunchedEffect(scope) { config = null; load() }
 
     fun save(entries: List<LayoutEntry>) {
         val before = config ?: return
         config = before.copy(entries = entries, custom = true)
         state.scope.launch {
             try {
-                state.api?.setLayout(scope, everyone, entries)
+                state.api?.setLayout(scope, false, entries)
                 // The page reloads with the new rows next time it opens.
                 PageCache.values.remove("layout:$scope")
                 state.refreshTick++
@@ -115,28 +112,20 @@ fun LayoutEditorScreen(scope: String, title: String) {
 
     EditorColumn(title) {
         val c = config
-        if (state.isAdmin) {
-            FormSection("Editing") {
-                ListRow("My layout", { everyone = false }, Modifier.rememberFocus("editor:me", default = true), checked = !everyone,
-                    detail = "Only you see these changes")
-                ListRow("Default for everyone", { everyone = true }, Modifier.rememberFocus("editor:default"), checked = everyone,
-                    detail = "What users see until they arrange their own")
-            }
-        }
         when {
             c == null && error != null -> Text(error ?: "", color = Wren.ember)
             c == null -> Loading()
             else -> {
                 val inherited = when {
                     c.custom -> null
-                    !everyone && c.hasDefault -> "Showing the server's default. Changing anything makes it your own."
+                    c.hasDefault -> "Showing the server's default. Changing anything makes it your own."
                     else -> "Showing Wren TV's built-in layout."
                 }
                 FormSection("Rows", inherited ?: "Select a row to move, hide or remove it.") {
                     c.entries.forEachIndexed { i, e ->
                         // Keyed, so focus moves with a row as it's moved.
                         key(e.key) {
-                            ListRow(e.title, { picked = e }, Modifier.rememberFocus("editor:${e.key}", default = !state.isAdmin && i == 0),
+                            ListRow(e.title, { picked = e }, Modifier.rememberFocus("editor:${e.key}", default = i == 0),
                                 detail = e.detail, checked = !e.hidden, value = if (e.hidden) "Hidden" else null)
                         }
                     }
@@ -144,7 +133,7 @@ fun LayoutEditorScreen(scope: String, title: String) {
                 }
                 if (c.custom) {
                     FormSection("Reset") {
-                        ListRow(if (everyone || !c.hasDefault) "Back to the Built-in Layout" else "Use the Default Layout", { panel = EditorPanel.Reset }, Modifier.rememberFocus("editor:reset"))
+                        ListRow(if (!c.hasDefault) "Back to the Built-in Layout" else "Use the Default Layout", { panel = EditorPanel.Reset }, Modifier.rememberFocus("editor:reset"))
                     }
                 }
             }
@@ -183,12 +172,12 @@ fun LayoutEditorScreen(scope: String, title: String) {
         }
         EditorPanel.Reset -> ConfirmPanel(
             "Reset $title?",
-            if (everyone) "Everyone without their own layout goes back to Wren TV's built-in rows." else "Your changes to $title are dropped.",
+            "Your changes to $title are dropped.",
             "Reset", { panel = null }, destructive = true,
         ) {
             state.scope.launch {
                 try {
-                    state.api?.resetLayout(scope, everyone)
+                    state.api?.resetLayout(scope, false)
                     PageCache.values.remove("layout:$scope")
                     state.refreshTick++
                     load()

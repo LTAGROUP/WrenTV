@@ -6,6 +6,7 @@ struct WrenTVApp: App {
     @State private var state = AppState()
 
     init() {
+        WrenFonts.register()
         URLCache.shared = URLCache(memoryCapacity: 128 << 20, diskCapacity: 512 << 20)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
     }

@@ -12,20 +12,20 @@ namespace WrenTV.UI;
 
 static class Theme
 {
-    public static readonly Color Ember = Color.FromArgb(255, 0xE0, 0x4A, 0x2A);
+    public static readonly Color Ember = Tokens.Ember;
     public static readonly Color EmberLight = Color.FromArgb(255, 0xEA, 0x63, 0x45);
     public static readonly Color EmberDark = Color.FromArgb(255, 0xC2, 0x3D, 0x21);
-    public static readonly Color Ink = Color.FromArgb(255, 0x1C, 0x1A, 0x21);
-    public static readonly Color Base = Color.FromArgb(255, 0x12, 0x10, 0x16);
-    public static readonly Color Surface = Color.FromArgb(255, 0x26, 0x23, 0x2C);
-    public static readonly Color Cream = Color.FromArgb(255, 0xF7, 0xF1, 0xE8);
-    public static readonly Color Bad = Color.FromArgb(255, 0xFF, 0x73, 0x66);
+    public static readonly Color Ink = Tokens.Ink;
+    public static readonly Color Base = Tokens.Background;
+    public static readonly Color Surface = Tokens.Raised;
+    public static readonly Color Cream = Tokens.Text;
+    public static readonly Color Bad = Tokens.Bad;
 
     public static SolidColorBrush Brush(Color c) => new(c);
     public static SolidColorBrush Brush(Color c, double opacity) => new(c) { Opacity = opacity };
     public static readonly SolidColorBrush EmberBrush = new(Ember);
-    public static readonly SolidColorBrush SecondaryText = new(Color.FromArgb(0xA8, 0xFF, 0xFF, 0xFF));
-    public static readonly SolidColorBrush TertiaryText = new(Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF));
+    public static readonly SolidColorBrush SecondaryText = new(Tokens.Muted);
+    public static readonly SolidColorBrush TertiaryText = new(Tokens.Faint);
     public static readonly SolidColorBrush CardBrush = new(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
     public static readonly SolidColorBrush CardBorder = new(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
 
@@ -52,6 +52,11 @@ static class Theme
         B("NavigationViewSelectionIndicatorForeground", Ember);
         B("HyperlinkButtonForeground", EmberLight);
         B("WindowBackground", Base);
+        // The menu and pages share one background, up to the window's top edge.
+        B("NavigationViewDefaultPaneBackground", Base);
+        B("NavigationViewExpandedPaneBackground", Base);
+        B("NavigationViewContentBackground", Base);
+        B("NavigationViewContentGridBorderBrush", Tokens.Line);
         r.ThemeDictionaries["Dark"] = dark;
     }
 
@@ -75,7 +80,15 @@ static class Ui
         MaxLines = maxLines,
     };
 
-    public static TextBlock Title(string text, double size = 28) => Text(text, size, FontWeights.Bold);
+    /// Figtree, for titles; everything else keeps the system's font.
+    public static readonly FontFamily Heading = new("ms-appx:///Assets/Fonts/Figtree-Bold.ttf#Figtree, Segoe UI Variable Display, Segoe UI");
+
+    public static TextBlock Title(string text, double size = 28)
+    {
+        var t = Text(text, size, FontWeights.Bold);
+        t.FontFamily = Heading;
+        return t;
+    }
     public static TextBlock Secondary(string text, double size = 13, int maxLines = 1) => Text(text, size, color: Theme.SecondaryText, maxLines: maxLines);
 
     public static FontIcon Icon(string glyph, double size = 16, Brush? color = null)
@@ -123,6 +136,79 @@ static class Ui
         ToolTipService.SetToolTip(b, tip);
         b.Click += (_, _) => onClick();
         return b;
+    }
+
+    /// A filter or tab pill: light when chosen, faint otherwise.
+    public static Button Chip(string text, bool selected, Action onClick, string? glyph = null)
+    {
+        var b = new Button
+        {
+            Content = glyph == null ? text : Label(glyph, text),
+            Padding = new Thickness(14, 5, 14, 6),
+            CornerRadius = new CornerRadius(16),
+            BorderThickness = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Paint(b, selected ? Tokens.Text : Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF), selected ? Tokens.Ink : Tokens.Text);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(b, selected ? "Selected" : "");
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    /// The same colours whether the button is resting, hovered or pressed.
+    static void Paint(Button b, Color back, Color fore)
+    {
+        foreach (var state in new[] { "", "PointerOver", "Pressed" })
+        {
+            b.Resources["ButtonBackground" + state] = new SolidColorBrush(back) { Opacity = state == "" ? 1 : 0.88 };
+            b.Resources["ButtonForeground" + state] = new SolidColorBrush(fore);
+        }
+    }
+
+    /// A chip that opens a list to choose from.
+    public static DropDownButton ChipMenu(string glyph, IEnumerable<(string Key, string Name)> options, string selected, Action<string> pick)
+    {
+        var menu = new MenuFlyout();
+        var list = options.ToList();
+        foreach (var (key, name) in list)
+        {
+            var m = new ToggleMenuFlyoutItem { Text = name, IsChecked = key == selected };
+            m.Click += (_, _) => pick(key);
+            menu.Items.Add(m);
+        }
+        return new DropDownButton
+        {
+            Content = Label(glyph, list.FirstOrDefault(o => o.Key == selected).Name ?? list.FirstOrDefault().Name ?? ""),
+            Flyout = menu,
+            CornerRadius = new CornerRadius(16),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(14, 5, 14, 6),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    /// Two views of one page, as a single switch: the same in every Wren TV app.
+    public static Border Switch(string selected, Action<string> pick, params (string Key, string Name, string Glyph)[] parts)
+    {
+        var row = Row(4);
+        foreach (var (key, name, glyph) in parts)
+        {
+            var on = key == selected;
+            var b = new Button
+            {
+                Content = Label(glyph, name), Width = 132, Height = 36, CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(0),
+                FontWeight = FontWeights.SemiBold,
+            };
+            Paint(b, on ? Tokens.Ember : Color.FromArgb(0, 0, 0, 0), on ? Color.FromArgb(255, 255, 255, 255) : Tokens.Muted);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(b, on ? "Selected" : "");
+            b.Click += (_, _) => { if (!on) pick(key); };
+            row.Children.Add(b);
+        }
+        return new Border
+        {
+            Child = row, Padding = new Thickness(4), CornerRadius = new CornerRadius(22), HorizontalAlignment = HorizontalAlignment.Left,
+            Background = new SolidColorBrush(Tokens.Raised), BorderBrush = new SolidColorBrush(Tokens.LineStrong), BorderThickness = new Thickness(1),
+        };
     }
 
     /// A remote image that fills its box, decoded at about the size shown.

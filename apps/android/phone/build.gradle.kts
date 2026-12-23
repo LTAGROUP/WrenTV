@@ -16,8 +16,8 @@ android {
         applicationId = "com.wrentv.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 21
-        versionName = "1.6.14"
+        versionCode = 22
+        versionName = "1.7.0"
     }
 
     // The same release key as the TV app (see keystore.properties).

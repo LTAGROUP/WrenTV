@@ -7,20 +7,29 @@ struct WatchlistView: View {
     @State private var items: [Item]?
     @State private var error: String?
     @State private var hideWatched = true
+    @State private var kind = ""
 
     private var shown: [Item] {
-        (items ?? []).filter { !hideWatched || !$0.isWatched }
+        (items ?? []).filter { (!hideWatched || !$0.isWatched) && (kind.isEmpty || ($0.kind == "movie") == (kind == "movie")) }
     }
 
     var body: some View {
         let shown = shown
         CinematicPage(fallback: hero, fallbackBackdrop: shown.first { $0.backdropPath != nil }?.backdropPath, label: "Watchlist") {
+            Chip("All", selected: kind == "") { kind = "" }
+            Chip("Movies", selected: kind == "movie") { kind = "movie" }
+            Chip("TV Shows", selected: kind == "show") { kind = "show" }
+            Chip("Hide watched", selected: hideWatched) {
+                hideWatched.toggle()
+                Task { [hideWatched] in try? await state.api?.setHideWatched(hideWatched) }
+            }
+        } rows: {
             if items != nil {
                 shelf("Movies", shown.filter { $0.kind == "movie" })
                 shelf("TV Shows", shown.filter { $0.kind != "movie" })
                 if shown.isEmpty {
-                    ContentUnavailableView(items?.isEmpty ?? true ? "Your watchlist is empty" : "All watched", systemImage: "bookmark",
-                                           description: Text(items?.isEmpty ?? true ? "Add movies and shows from their pages to find them here." : "Turn off Hide Watched to see them."))
+                    ContentUnavailableView(items?.isEmpty ?? true ? "Your watchlist is empty" : "You've watched everything", systemImage: "bookmark",
+                                           description: Text(items?.isEmpty ?? true ? "Add movies and shows from their pages to find them here." : "Turn off Hide watched to see it all."))
                         .padding(.top, 40)
                 }
             } else if let error {
@@ -30,10 +39,7 @@ struct WatchlistView: View {
             }
         }
         .navigationTitle("Watchlist")
-        .toolbar {
-            Toggle(isOn: $hideWatched) { Label("Hide Watched", systemImage: "eye.slash") }
-                .help("Hide what you've watched")
-        }
+        .task { if let on = try? await state.api?.prefs().hideWatched { hideWatched = on } }
         .task(id: state.refreshTick) {
             do {
                 items = try await state.api?.watchlist() ?? []
