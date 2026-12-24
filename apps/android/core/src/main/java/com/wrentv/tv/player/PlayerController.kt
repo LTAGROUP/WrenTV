@@ -47,10 +47,12 @@ import com.wrentv.tv.data.languageName
 import kotlin.math.roundToInt
 import com.wrentv.tv.ui.PlayTarget
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -99,7 +101,7 @@ class PlayerController(
     var audioKey by mutableStateOf<String?>(null); private set
     var subtitleOptions by mutableStateOf<List<TrackOption>>(emptyList()); private set
     var subtitleKey by mutableStateOf<String?>(null); private set
-    /** A subtitle-site download is on, drawn by the app: [sideCue] is its line showing now. */
+    /** A text subtitle from the server is on, drawn by the app: [sideCue] is its line showing now. */
     var sideShowing by mutableStateOf(false); private set
     var sideCue by mutableStateOf<String?>(null); private set
     /** The server can search subtitle sites for this title. */
@@ -363,9 +365,8 @@ class PlayerController(
 
         val item = MediaItem.Builder().setUri(api.absolute(path))
         if (resp.method != "direct") item.setMimeType(MimeTypes.APPLICATION_M3U8)
-        item.setSubtitleConfigurations(resp.subtitles.orEmpty().mapNotNull { subtitleConfig(api, it) })
         subtitlePending = true
-        if (onlineIndex(subtitleKey) != null) applySubtitle()
+        if (sideTrack(subtitleKey) != null) applySubtitle()
         play(item.build(), startAt ?: if (fromStart) 0.0 else resp.resumePosition ?: 0.0)
         if (nextEpisode == null) nextEpisode = findNextEpisode()
     }
@@ -377,17 +378,6 @@ class PlayerController(
     private fun subtitleOption(s: SubtitleTrack) = TrackOption("s${s.index}",
         listOfNotNull(languageName(s.language), s.title?.takeIf { it.isNotEmpty() }, if (s.forced) "Forced" else null)
             .joinToString(" · ").ifEmpty { "Track ${s.index + 1}" })
-
-    private fun subtitleConfig(api: WrenTVApi, s: SubtitleTrack): MediaItem.SubtitleConfiguration? {
-        val url = s.url ?: return null
-        // Subtitle-site downloads are drawn by the app (see showSide).
-        if (s.index >= ONLINE_SUBTITLE_INDEX) return null
-        return MediaItem.SubtitleConfiguration.Builder(Uri.parse(api.absolute(url)))
-            .setMimeType(MimeTypes.TEXT_VTT)
-            .setLanguage(s.language)
-            .setId("wren-sub-${s.index}")
-            .build()
-    }
 
     /** Searches the subtitle sites for this title; throws when the search fails. */
     suspend fun searchOnlineSubtitles(): List<OnlineSubtitle> =
@@ -406,14 +396,17 @@ class PlayerController(
         applySubtitle()
     }
 
-    private fun onlineIndex(key: String?): Int? =
-        key?.takeIf { !isOffline }?.removePrefix("s")?.toIntOrNull()?.takeIf { it >= ONLINE_SUBTITLE_INDEX }
+    /** The text subtitle the server sends for a key, or null for none and for picture ones, which are in the stream. */
+    private fun sideTrack(key: String?): SubtitleTrack? {
+        val index = key?.takeIf { !isOffline }?.removePrefix("s")?.toIntOrNull() ?: return null
+        return response?.subtitles?.firstOrNull { it.index == index && it.url != null }
+    }
 
     /**
-     * Draws a subtitle-site download, or stops. The server answers at once with
-     * the subtitle moved onto the file's timing as far as it can tell yet (it
-     * reads the file's own subtitle track as the file plays), so it's asked
-     * again until it says it's done.
+     * Draws a text subtitle from the server, or stops. The server answers with
+     * what it has so far, so it's asked again until it says it's done: one of
+     * the file's own tracks is converted by reading the whole file, and a
+     * subtitle-site download is moved onto the file's timing as that goes on.
      */
     private fun showSide(track: SubtitleTrack?) {
         val url = track?.url
@@ -423,9 +416,12 @@ class PlayerController(
         sideUrl = url
         sideCue = null
         val api = api ?: return
-        if (url == null) return
+        if (track == null || url == null) return
+        // Without partial=1 a file's own track is sent only as fast as it's converted.
+        val ask = if (track.index >= ONLINE_SUBTITLE_INDEX) url else url + (if ('?' in url) "&" else "?") + "partial=1"
         sideJob = scope.launch {
             var sub = SideSubtitle(emptyList())
+            var refused = 0
             launch {
                 while (isActive) {
                     sideCue = sub.at(player.currentPosition / 1000.0)
@@ -433,9 +429,18 @@ class PlayerController(
                 }
             }
             while (isActive) {
-                val got = runCatching { api.subtitleText(url) }.getOrNull()
+                val got = try {
+                    api.subtitleText(ask)
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    // A track that can't be converted: each ask reads the file again.
+                    val status = (e as? WrenTVException)?.status
+                    if ((status == 404 || status == 500) && ++refused >= 3) break
+                    null
+                }
                 if (got != null) {
-                    sub = SideSubtitle.parse(got.first)
+                    refused = 0
+                    sub = withContext(Dispatchers.Default) { SideSubtitle.parse(got.first, got.second) }
                     if (got.second) break
                 }
                 delay(if (got == null) 10_000 else 4_000)
@@ -799,9 +804,9 @@ class PlayerController(
     private fun applySubtitle() {
         val params = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
         val key = subtitleKey
-        val online = onlineIndex(key)
-        showSide(online?.let { i -> response?.subtitles?.firstOrNull { it.index == i } })
-        if (key == null || online != null) {
+        val side = sideTrack(key)
+        showSide(side)
+        if (key == null || side != null) {
             player.trackSelectionParameters = params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
             return
         }
@@ -811,15 +816,13 @@ class PlayerController(
         } else {
             val index = key.removePrefix("s").toIntOrNull() ?: -1
             val resp = response
-            // Text subtitles come from the server as WebVTT; picture ones (PGS) are in the stream.
-            text.firstOrNull { g -> g.getTrackFormat(0).id?.endsWith("wren-sub-$index") == true }
-                ?: if (resp?.method == "direct") {
-                    val embedded = text.filter { g -> g.getTrackFormat(0).id?.contains("wren-sub-") != true }
-                    embedded.getOrNull(resp.subtitles.orEmpty().indexOfFirst { it.index == index })
-                } else {
-                    // The server names stream track 2 "English (3)".
-                    text.firstOrNull { g -> g.getTrackFormat(0).label?.endsWith("(${index + 1})") == true }
-                }
+            // Only picture subtitles (PGS) get here; the app draws the text ones.
+            if (resp?.method == "direct") {
+                text.getOrNull(resp.subtitles.orEmpty().indexOfFirst { it.index == index })
+            } else {
+                // The server names stream track 2 "English (3)".
+                text.firstOrNull { g -> g.getTrackFormat(0).label?.endsWith("(${index + 1})") == true }
+            }
         }
         if (group == null) {
             // Tracks aren't known until the stream loads.
