@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,9 @@ import (
 // the whole track, with the cues sent as they're converted. Players that
 // fetch again (the web player) ask with ?partial=1 and get whatever has been
 // converted so far; the X-Subtitle-Complete header says whether that's all.
+// Those that also say where they are (&at=seconds) get the lines around there
+// first, read by seeking, so the conversion itself can stay out of
+// playback's way: at full speed it takes the whole connection.
 
 type subExtraction struct {
 	done chan struct{}
@@ -50,7 +54,8 @@ func (s *Session) serveSubtitle(w http.ResponseWriter, r *http.Request, typeIdx 
 	complete := true
 	if _, err := os.Stat(cache); err != nil {
 		complete = false
-		x := s.m.extractSubtitle(s, cache, typeIdx, false)
+		at, placed := viewerAt(r)
+		x := s.m.extractSubtitle(s, cache, typeIdx, placed)
 		// Short tracks and cached-on-disk files finish quickly; wait a moment
 		// so most requests get the whole track in one go.
 		select {
@@ -71,6 +76,10 @@ func (s *Session) serveSubtitle(w http.ResponseWriter, r *http.Request, typeIdx 
 				streamSubtitle(w, r, cache+".part", x)
 				return
 			}
+			if placed {
+				s.servePlacedSubtitle(w, r, typeIdx, cache+".part", at)
+				return
+			}
 		}
 	}
 	name := cache
@@ -85,6 +94,102 @@ func (s *Session) serveSubtitle(w http.ResponseWriter, r *http.Request, typeIdx 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Subtitle-Complete", fmt.Sprint(complete))
 	w.Write(b)
+}
+
+// viewerAt is where a player asking for part of a track says it is.
+func viewerAt(r *http.Request) (float64, bool) {
+	q := r.URL.Query()
+	if q.Get("partial") != "1" {
+		return 0, false
+	}
+	at, err := strconv.ParseFloat(q.Get("at"), 64)
+	return at, err == nil && at >= 0 && !math.IsInf(at, 0)
+}
+
+// servePlacedSubtitle sends what's converted so far and, when that hasn't
+// reached the viewer (they resumed or skipped ahead), the lines around them.
+func (s *Session) servePlacedSubtitle(w http.ResponseWriter, r *http.Request, typeIdx int, part string, at float64) {
+	b, _ := os.ReadFile(part)
+	cues := parseVTT(string(b), false)
+	reached := 0.0
+	if len(cues) > 0 {
+		reached = cues[len(cues)-1].start
+	}
+	if at < s.orig.Duration && reached < at+subSegLen {
+		select {
+		case <-s.readWindows(typeIdx, int(at/subSegLen)):
+		case <-time.After(5 * time.Second): // the next ask gets it
+		case <-r.Context().Done():
+			return
+		}
+	}
+	type line struct {
+		start int64
+		text  string
+	}
+	seen := map[line]bool{}
+	s.subMu.Lock()
+	for key, win := range s.subWin {
+		if !strings.HasPrefix(key, strconv.Itoa(typeIdx)+"/") {
+			continue
+		}
+		for _, c := range win {
+			// Windows overlap each other, and the conversion catches up with them.
+			k := line{int64(math.Round(c.start * 1000)), c.text}
+			if c.start > reached && !seen[k] {
+				seen[k] = true
+				cues = append(cues, c)
+			}
+		}
+	}
+	s.subMu.Unlock()
+	sort.SliceStable(cues, func(i, j int) bool { return cues[i].start < cues[j].start })
+	var out strings.Builder
+	out.WriteString("WEBVTT\n\n")
+	for _, c := range cues {
+		fmt.Fprintf(&out, "%s --> %s\n%s\n\n", vttTime(c.start), vttTime(c.end), c.text)
+	}
+	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Subtitle-Complete", "false")
+	io.WriteString(w, out.String())
+}
+
+// readWindows reads window n of a track and then the one after it. The
+// channel closes once n is done.
+func (s *Session) readWindows(typeIdx, n int) <-chan struct{} {
+	first := s.readWindow(typeIdx, n)
+	if float64(n+1)*subSegLen < s.orig.Duration {
+		safe.Go("subtitle window", func() {
+			<-first
+			s.readWindow(typeIdx, n+1)
+		})
+	}
+	return first
+}
+
+// readWindow reads one window in the background, once: a window that
+// couldn't be read is left for the conversion, since asking again every few
+// seconds would load a source that's already struggling.
+func (s *Session) readWindow(typeIdx, n int) <-chan struct{} {
+	key := fmt.Sprintf("%d/%d", typeIdx, n)
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	if read, ok := s.subReads[key]; ok {
+		return read
+	}
+	if s.subReads == nil {
+		s.subReads = map[string]chan struct{}{}
+	}
+	done := make(chan struct{})
+	s.subReads[key] = done
+	safe.Go("subtitle window", func() {
+		defer close(done)
+		if _, err := s.windowCues(s.ctx, typeIdx, n, true); err != nil && s.ctx.Err() == nil {
+			slog.Debug("subtitle window", "session", ShortID(s.ID), "track", typeIdx, "segment", n, "err", err)
+		}
+	})
+	return done
 }
 
 // streamSubtitle sends a track as its conversion writes it, whole cues at a
@@ -194,10 +299,11 @@ func (s *Session) SubtitleText(typeIdx int) (text string, complete bool, done <-
 
 // extractSubtitle starts (or joins) converting one subtitle track to WebVTT.
 // It runs for as long as the session that started it, reading the whole
-// file. A run nobody is watching (bg: one for lining up a downloaded
-// subtitle) reads at low priority, since at full speed it starved the player
-// beside it; one a viewer turned on reads at full speed, so its lines keep up
-// with a play resumed partway. A later caller joins the run as it is.
+// file. It reads at low priority (bg) unless the lines can't reach the viewer
+// any other way: at full speed it starves the player beside it. Only players
+// that load the track once need that, to keep up with a play resumed partway;
+// the rest get the lines around the viewer from windowCues. A later caller
+// joins the run as it is.
 func (m *Manager) extractSubtitle(s *Session, cache string, typeIdx int, bg bool) *subExtraction {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -340,7 +446,7 @@ func (s *Session) serveSubtitleSegment(w http.ResponseWriter, r *http.Request, t
 	// answer would leave these 30 seconds without subtitles for good.
 	cues, covered := s.convertedCues(r.Context(), typeIdx, end, time.Now().Add(2*time.Second))
 	if !covered {
-		if win, err := s.windowCues(r.Context(), typeIdx, n); err == nil {
+		if win, err := s.windowCues(r.Context(), typeIdx, n, false); err == nil {
 			cues = win
 		} else if r.Context().Err() != nil {
 			return
@@ -369,7 +475,7 @@ func (s *Session) convertedCues(ctx context.Context, typeIdx int, end float64, d
 		complete := true
 		if _, err := os.Stat(cache); err != nil {
 			complete = false
-			if x := s.m.extractSubtitle(s, cache, typeIdx, false); isDone(x) && x.err == "" {
+			if x := s.m.extractSubtitle(s, cache, typeIdx, true); isDone(x) && x.err == "" {
 				complete = true
 			}
 		}
@@ -395,8 +501,9 @@ func (s *Session) convertedCues(ctx context.Context, typeIdx int, end float64, d
 
 // windowCues converts one segment's window of a subtitle track by seeking
 // to it, which reads about that much of the file instead of all of it up
-// to there. It starts a little early to catch cues already on screen.
-func (s *Session) windowCues(ctx context.Context, typeIdx, n int) ([]vttCue, error) {
+// to there. It starts a little early to catch cues already on screen. bg
+// reads at low priority.
+func (s *Session) windowCues(ctx context.Context, typeIdx, n int, bg bool) ([]vttCue, error) {
 	key := fmt.Sprintf("%d/%d", typeIdx, n)
 	s.subMu.Lock()
 	cues, ok := s.subWin[key]
@@ -405,9 +512,17 @@ func (s *Session) windowCues(ctx context.Context, typeIdx, n int) ([]vttCue, err
 		return cues, nil
 	}
 	start := float64(n) * subSegLen
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	limit := 30 * time.Second
+	if bg {
+		limit = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	cmd := proc.Command(ctx, s.m.cfg.FFmpeg, "-nostdin", "-v", "error", "-ss", fmtTS(math.Max(0, start-10)), "-i", s.source().Input(),
+	input := s.source().Input()
+	if bg {
+		input = BackgroundInput(s.source())
+	}
+	cmd := proc.Command(ctx, s.m.cfg.FFmpeg, "-nostdin", "-v", "error", "-ss", fmtTS(math.Max(0, start-10)), "-i", input,
 		"-copyts", "-map", fmt.Sprintf("0:s:%d", s.subTrack(typeIdx)), "-to", fmtTS(start+subSegLen), "-f", "webvtt", "-")
 	var stdout bytes.Buffer
 	var stderr strings.Builder

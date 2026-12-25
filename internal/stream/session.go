@@ -191,8 +191,9 @@ type Session struct {
 
 	// Subtitle segments read straight from the file, for windows the
 	// whole-track conversion hasn't reached yet.
-	subMu  sync.Mutex
-	subWin map[string][]vttCue
+	subMu    sync.Mutex
+	subWin   map[string][]vttCue
+	subReads map[string]chan struct{} // background window reads, by the same key; each closes when done
 
 	// Delivery stats: bytes sent, per-second buckets for the current rate,
 	// the last segment asked for, and the encode's progress for its speed.

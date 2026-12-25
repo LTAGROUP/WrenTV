@@ -129,13 +129,14 @@ class PlayerController(
     /**
      * The read-ahead buffer lives in the app's memory. ExoPlayer's default allows
      * ~140 MB for video, which a 4K remux fills within minutes and runs a TV out
-     * of memory, so cap it at a third of what the app may use. Up to two minutes
+     * of memory, so cap it at a quarter of what the app may use (a converted
+     * stream goes over by up to one segment, 90 MB at worst). Up to two minutes
      * are kept within that, and after running dry playback waits for 8 seconds
      * of video (or a full buffer) rather than 2, so a slow stretch is one pause
      * and not a string of them.
      */
     private fun loadControl(): DefaultLoadControl {
-        val cap = (Runtime.getRuntime().maxMemory() / 3).coerceIn(16L shl 20, 160L shl 20).toInt()
+        val cap = (Runtime.getRuntime().maxMemory() / 4).coerceIn(16L shl 20, 160L shl 20).toInt()
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(120_000, 120_000, 2_500, 8_000)
             .setTargetBufferBytes(cap)
@@ -427,8 +428,11 @@ class PlayerController(
         sideCue = null
         val api = api ?: return
         if (track == null || url == null) return
-        // Without partial=1 a file's own track is sent only as fast as it's converted.
-        val ask = if (track.index >= ONLINE_SUBTITLE_INDEX) url else url + (if ('?' in url) "&" else "?") + "partial=1"
+        // Without partial=1 a file's own track is sent only as fast as it's converted. With
+        // the position, the server sends the lines around it first and converts the rest at
+        // low priority; at full speed that leaves the video too little of the connection.
+        fun ask() = if (track.index >= ONLINE_SUBTITLE_INDEX) url
+            else url + (if ('?' in url) "&" else "?") + "partial=1&at=" + player.currentPosition / 1000
         sideJob = scope.launch {
             var sub = SideSubtitle(emptyList())
             var refused = 0
@@ -440,7 +444,7 @@ class PlayerController(
             }
             while (isActive) {
                 val got = try {
-                    api.subtitleText(ask)
+                    api.subtitleText(ask())
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     // A track that can't be converted: each ask reads the file again.

@@ -541,11 +541,11 @@ class Player {
     const sub = (this.res?.subtitles || []).find((s) => String(s.index) === String(index) && s.url);
     track.mode = sub ? 'showing' : 'disabled';
     if (!sub) return;
-    let added = 0;
+    const shown = new Set();
     const load = async () => {
       let complete = true;
       try {
-        const r = await fetch(abs(sub.url) + (sub.url.includes('?') ? '&' : '?') + 'partial=1', { cache: 'no-store' });
+        const r = await fetch(abs(sub.url) + (sub.url.includes('?') ? '&' : '?') + 'partial=1&at=' + Math.floor(v.currentTime || this.place || 0), { cache: 'no-store' });
         if (!r.ok) throw new Error(r.status);
         complete = r.headers.get('X-Subtitle-Complete') !== 'false';
         // A subtitle-site download comes whole each time, its timing closer to
@@ -555,10 +555,13 @@ class Player {
         if (gen !== this.subsGen) return;
         if (online) {
           for (const c of [...(track.cues || [])]) track.removeCue(c);
-          added = 0;
+          shown.clear();
         }
-        for (; added < cues.length; added++) {
-          const c = cues[added];
+        // The lines around the viewer come before the ones leading up to them.
+        for (const c of cues) {
+          const key = c.start.toFixed(1) + c.text;
+          if (shown.has(key)) continue;
+          shown.add(key);
           try { track.addCue(new VTTCue(c.start, c.end, c.text)); } catch {}
         }
       } catch {
