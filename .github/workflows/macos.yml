@@ -1,10 +1,14 @@
 # Builds the Mac app whenever its source changes, including the iPhone app's
 # folders it shares, and uploads it as a workflow artifact for testing.
 #
-# The build isn't signed with the Developer ID or notarized, so macOS asks
+# That build isn't signed with the Developer ID or notarized, so macOS asks
 # before opening it (System Settings > Privacy & Security > Open Anyway).
-# Releases still come from apps/macos/scripts/release.sh on a Mac that has
-# the certificate and the update key; both use build_app.sh.
+#
+# A published release (or a manual run naming a release tag) gets the signed
+# and notarized app and the update feed attached. That job waits for approval
+# in the mac-release environment, which holds the certificate and the keys:
+# apps/macos/scripts/set_release_secrets.sh puts them there. Installed apps
+# trust any update signed with that key, so look at what changed first.
 name: Mac app
 
 on:
@@ -17,17 +21,29 @@ on:
       - '.github/workflows/macos.yml'
   pull_request:
     paths: *paths
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Attach the signed app to this release (e.g. v1.7.1)'
+        required: false
+      signed:
+        description: 'Try out signing: build the signed app without attaching it to a release'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: macos-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.inputs.release_tag || github.ref }}
+  # A release that's part way through attaching its files is left to finish.
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 jobs:
   build:
+    if: github.event_name != 'release' && !inputs.release_tag && !inputs.signed
     runs-on: macos-26
     timeout-minutes: 45
     defaults:
@@ -65,3 +81,96 @@ jobs:
           name: WrenTV-macOS-test
           path: apps/macos/dist/WrenTV-macOS-test.zip
           if-no-files-found: error
+
+  release:
+    if: github.event_name == 'release' || inputs.release_tag || inputs.signed
+    runs-on: macos-26
+    timeout-minutes: 90
+    environment: mac-release
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+    defaults:
+      run:
+        working-directory: apps/macos
+    steps:
+      # The release's own code, also when a manual run is started from main.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          persist-credentials: false
+
+      # The app looks for updates by version, so a tag that doesn't match
+      # means the bump was forgotten.
+      - name: Check version
+        if: env.RELEASE_TAG != ''
+        run: |
+          version=$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"/\1/p' project.yml)
+          if [ "$version" != "${RELEASE_TAG#v}" ]; then
+            echo "::error::The Mac app is version $version but the release is $RELEASE_TAG. Bump both versions in project.yml."
+            exit 1
+          fi
+
+      - name: Tools
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install --quiet xcodegen
+
+      - name: Certificate and keys
+        env:
+          CERTIFICATE: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          NOTARY: ${{ secrets.MAC_NOTARY_KEY }}
+          SPARKLE: ${{ secrets.MAC_SPARKLE_KEY }}
+        run: |
+          for name in CERTIFICATE CERTIFICATE_PASSWORD NOTARY SPARKLE; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The mac-release environment has no secrets yet: run apps/macos/scripts/set_release_secrets.sh"
+              exit 1
+            fi
+          done
+          umask 077
+          keys="$RUNNER_TEMP/keys"
+          mkdir -p "$keys"
+          printf '%s' "$CERTIFICATE" | base64 -d > "$keys/certificate.p12"
+          printf '%s' "$NOTARY" > "$keys/notary.p8"
+          printf '%s' "$SPARKLE" > "$keys/sparkle"
+          keychain="$keys/release.keychain-db"
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings "$keychain" # don't lock during the build
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$keys/certificate.p12" -k "$keychain" -f pkcs12 -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
+      - name: Build, sign and notarize
+        env:
+          NOTARY_KEY: ${{ runner.temp }}/keys/notary.p8
+          NOTARY_KEY_ID: ${{ secrets.MAC_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.MAC_NOTARY_ISSUER_ID }}
+          SPARKLE_KEY_FILE: ${{ runner.temp }}/keys/sparkle
+        run: scripts/release.sh dist
+
+      - name: Remove the keys
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/keys/release.keychain-db" || true
+          rm -rf "$RUNNER_TEMP/keys"
+
+      - uses: actions/upload-artifact@v4
+        if: env.RELEASE_TAG == ''
+        with:
+          name: WrenTV-macOS-signed
+          path: apps/macos/dist/*
+          if-no-files-found: error
+
+      # The feed goes last: it says the disk image is there.
+      - name: Attach to release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$RELEASE_TAG" dist/WrenTV-macOS.dmg dist/WrenTV-macOS.zip --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$RELEASE_TAG" dist/appcast.xml --clobber --repo "$GITHUB_REPOSITORY"

@@ -10,6 +10,10 @@
 # Application" certificate in the keychain, notarytool credentials saved
 # under the profile below (xcrun notarytool store-credentials wrentv-notary),
 # and the Sparkle update key in the keychain (generate_keys --account wrentv).
+#
+# The Mac app workflow has no such keychain. It gives an App Store Connect key
+# (NOTARY_KEY, a file, with NOTARY_KEY_ID and NOTARY_ISSUER_ID) and the update
+# key in a file (SPARKLE_KEY_FILE) instead.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -17,6 +21,16 @@ OUT="${1:-build/release}"
 IDENTITY="${IDENTITY:-Developer ID Application}"
 PROFILE="${NOTARY_PROFILE:-wrentv-notary}"
 REPO="https://github.com/LTAGROUP/WrenTV"
+if [ -n "${NOTARY_KEY:-}" ]; then
+  NOTARY=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
+else
+  NOTARY=(--keychain-profile "$PROFILE")
+fi
+if [ -n "${SPARKLE_KEY_FILE:-}" ]; then
+  SPARKLE=(--ed-key-file "$SPARKLE_KEY_FILE")
+else
+  SPARKLE=(--account wrentv)
+fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -40,7 +54,7 @@ codesign --force --timestamp --options runtime --entitlements scripts/release.en
 codesign --verify --deep --strict "$APP"
 
 ditto -c -k --keepParent "$APP" "$WORK/notarize.zip"
-xcrun notarytool submit "$WORK/notarize.zip" --keychain-profile "$PROFILE" --wait
+xcrun notarytool submit "$WORK/notarize.zip" "${NOTARY[@]}" --wait
 xcrun stapler staple "$APP"
 spctl --assess --type execute --verbose "$APP"
 
@@ -54,7 +68,7 @@ cp -R "$APP" "$WORK/dmg/"
 ln -s /Applications "$WORK/dmg/Applications"
 hdiutil create -volname "Wren TV" -srcfolder "$WORK/dmg" -fs HFS+ -format UDZO -ov "$OUT/WrenTV-macOS.dmg" >/dev/null
 codesign --force --timestamp --sign "$IDENTITY" "$OUT/WrenTV-macOS.dmg"
-xcrun notarytool submit "$OUT/WrenTV-macOS.dmg" --keychain-profile "$PROFILE" --wait
+xcrun notarytool submit "$OUT/WrenTV-macOS.dmg" "${NOTARY[@]}" --wait
 xcrun stapler staple "$OUT/WrenTV-macOS.dmg"
 spctl --assess --type open --context context:primary-signature --verbose "$OUT/WrenTV-macOS.dmg"
 
@@ -64,7 +78,7 @@ PLIST="$APP/Contents/Info.plist"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
 BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")
 MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$PLIST")
-SIGNED=$("$WORK/dd/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update" --account wrentv "$OUT/WrenTV-macOS.dmg")
+SIGNED=$("$WORK/dd/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update" "${SPARKLE[@]}" "$OUT/WrenTV-macOS.dmg")
 cat > "$OUT/appcast.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">

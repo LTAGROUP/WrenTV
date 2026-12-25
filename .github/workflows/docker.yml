@@ -11,10 +11,14 @@ on:
     paths-ignore:
       - 'apps/**'
       - '.github/workflows/windows.yml'
+      - '.github/workflows/android.yml'
+      - '.github/workflows/macos.yml'
   pull_request:
     paths-ignore:
       - 'apps/**'
       - '.github/workflows/windows.yml'
+      - '.github/workflows/android.yml'
+      - '.github/workflows/macos.yml'
   workflow_dispatch:
 
 permissions:
