@@ -130,6 +130,18 @@ struct AccountClient: Sendable {
         _ = try? await request("/auth/v1/logout", body: [:], bearer: s.accessToken)
     }
 
+    /// Deletes the account for good. The account service checks the password
+    /// itself; signing in first gives it a token that can't have expired.
+    func deleteAccount(email: String, password: String) async throws {
+        let fresh: AccountSession
+        do {
+            fresh = try await signIn(email: email, password: password)
+        } catch let e as WrenTVError where e.status == 400 {
+            throw WrenTVError(message: "That password isn't right.", status: 400)
+        }
+        _ = try await request("/functions/v1/delete-account", body: ["password": password], bearer: fresh.accessToken)
+    }
+
     struct ServerAddresses: Decodable {
         var local_urls: [String]?
         var public_url: String?

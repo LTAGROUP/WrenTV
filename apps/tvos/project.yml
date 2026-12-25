@@ -23,6 +23,11 @@ targets:
         group: Shared
       - path: "../ios/Wren Tv/Player/StreamWarmup.swift"
         group: Shared
+      - path: "../ios/Wren Tv/Views/DeleteAccountView.swift"
+        group: Shared
+      - path: "../ios/Wren Tv/PrivacyInfo.xcprivacy"
+        group: Shared
+        buildPhase: resources
     info:
       path: WrenTV/Info.plist
       properties:

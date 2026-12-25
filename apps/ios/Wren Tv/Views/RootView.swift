@@ -175,6 +175,11 @@ struct ConnectView: View {
         .buttonStyle(.borderless)
         .font(.callout)
         .padding(.top, 4)
+        DeleteAccountButton()
+            .buttonStyle(.borderless)
+            .font(.callout)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 8)
     }
 
     private func serverRow(_ s: AccountServer) -> some View {

@@ -517,6 +517,17 @@ final class AppState {
         downloads.disconnect()
     }
 
+    /// Deletes the Wren TV account, then signs out. Nothing changes here when
+    /// the account service turns it down.
+    func deleteAccount(password: String) async throws {
+        guard let session = account else { return }
+        // Listed first: afterwards the account can't say which servers it used.
+        let servers = (try? await accountClient.servers(session)) ?? accountServers ?? []
+        try await accountClient.deleteAccount(email: session.email, password: password)
+        for s in servers { Keychain.set(nil, for: Keychain.serverTokenKey(s.id)) }
+        signOut()
+    }
+
     func reloadLibraries() async {
         guard let api else { return }
         if let libs = try? await api.libraries() { libraries = libs }

@@ -91,6 +91,15 @@ struct SettingsView: View {
                 Section("This Apple TV") {
                     Button("Sign out", role: .destructive) { state.signOut() }
                 }
+                if state.account != nil {
+                    Section {
+                        DeleteAccountButton()
+                    } footer: {
+                        Text("Permanently deletes your Wren TV account.")
+                    }
+                }
+                // A row must take focus, or the remote can't scroll down to it.
+                Section("About") { TMDBCredit().focusable() }
             }
         }
         .padding(.horizontal, TV.gutter)

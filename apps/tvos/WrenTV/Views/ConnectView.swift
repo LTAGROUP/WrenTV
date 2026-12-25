@@ -267,6 +267,7 @@ private struct ServerPicker: View {
             HStack(spacing: 24) {
                 Button("Refresh") { Task { await state.loadAccountServers() } }
                 Button("Connect by Address", action: useAddress)
+                DeleteAccountButton()
             }
         }
         .task {

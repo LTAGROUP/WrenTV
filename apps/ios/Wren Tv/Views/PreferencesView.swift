@@ -95,6 +95,14 @@ struct PreferencesView: View {
             } footer: {
                 Text("Downloads stay on this device.")
             }
+            if state.account != nil {
+                Section {
+                    DeleteAccountButton()
+                } footer: {
+                    Text("Permanently deletes your Wren TV account.")
+                }
+            }
+            Section("About") { TMDBCredit() }
         }
         .navigationTitle("Settings")
         .confirmationDialog(state.account != nil ? "Sign out of your Wren TV account?" : "Sign out of \(state.server?.name ?? "this server")?",
