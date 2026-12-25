@@ -1,7 +1,9 @@
 # Builds the Android apps: WrenTV-AndroidTV.apk (TV, Fire TV) and
 # WrenTV-Android.apk (phones). Every push and pull request that touches
-# apps/android uploads both as a workflow artifact; a published release (or a
-# manual run naming a release tag) also gets them attached as release assets.
+# apps/android uploads the apps it changes as a workflow artifact: an edit in
+# tv/ or phone/ builds that app, anything else (core/, Gradle) builds both. A
+# published release (or a manual run naming a release tag) gets both attached
+# as release assets.
 #
 # Release builds need the release key, as repository secrets:
 #   ANDROID_KEYSTORE_BASE64     the keystore file, base64 on one line
@@ -35,7 +37,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}-${{ github.event.inputs.release_tag || github.event.release.tag_name || 'build' }}
+  # Only a pull request's older runs are replaced: each push to main may
+  # change a different app.
+  group: android-${{ github.event.inputs.release_tag || github.event.release.tag_name || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -49,6 +53,33 @@ jobs:
         working-directory: apps/android
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # to see what changed
+
+      - name: Apps to build
+        id: apps
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            pull_request) base=HEAD^1 ;; # HEAD is the merge into the base branch
+            push) base=$BEFORE ;;
+            *) base= ;;
+          esac
+          apps="tv phone"
+          if [ -n "$base" ] && files=$(git diff --name-only "$base" HEAD); then
+            others=$(grep -vE '^apps/android/(tv|phone)/' <<< "$files" | grep -E '^(apps/android/|\.github/workflows/android\.yml$)' || true)
+            if [ -z "$others" ]; then
+              apps=
+              for app in tv phone; do
+                if grep -q "^apps/android/$app/" <<< "$files"; then apps="$apps $app"; fi
+              done
+            fi
+          fi
+          echo "Building:$apps"
+          echo "apps=$apps" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
         with:
@@ -101,17 +132,18 @@ jobs:
       - name: Build
         env:
           SIGNED: ${{ steps.key.outputs.signed }}
+          APPS: ${{ steps.apps.outputs.apps }}
         run: |
           mkdir -p dist
-          if [ "$SIGNED" = true ]; then
-            ./gradlew --no-configuration-cache :tv:assembleRelease :phone:assembleRelease
-            cp tv/build/outputs/apk/release/tv-release.apk dist/WrenTV-AndroidTV.apk
-            cp phone/build/outputs/apk/release/phone-release.apk dist/WrenTV-Android.apk
-          else
-            ./gradlew --no-configuration-cache :tv:assembleDebug :phone:assembleDebug
-            cp tv/build/outputs/apk/debug/tv-debug.apk dist/WrenTV-AndroidTV-test.apk
-            cp phone/build/outputs/apk/debug/phone-debug.apk dist/WrenTV-Android-test.apk
-          fi
+          if [ "$SIGNED" = true ]; then type=release task=assembleRelease suffix=
+          else type=debug task=assembleDebug suffix=-test; fi
+          tasks=
+          for app in $APPS; do tasks="$tasks :$app:$task"; done
+          ./gradlew --no-configuration-cache $tasks
+          for app in $APPS; do
+            if [ "$app" = tv ]; then name=WrenTV-AndroidTV; else name=WrenTV-Android; fi
+            cp "$app/build/outputs/apk/$type/$app-$type.apk" "dist/$name$suffix.apk"
+          done
           ls -l dist
 
       - name: Remove the key

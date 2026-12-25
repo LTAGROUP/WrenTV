@@ -1,0 +1,67 @@
+# Builds the Mac app whenever its source changes, including the iPhone app's
+# folders it shares, and uploads it as a workflow artifact for testing.
+#
+# The build isn't signed with the Developer ID or notarized, so macOS asks
+# before opening it (System Settings > Privacy & Security > Open Anyway).
+# Releases still come from apps/macos/scripts/release.sh on a Mac that has
+# the certificate and the update key; both use build_app.sh.
+name: Mac app
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'apps/macos/**'
+      - 'apps/ios/Wren Tv/Model/**'
+      - 'apps/ios/Wren Tv/Shared/**'
+      - '.github/workflows/macos.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apps/macos
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install --quiet xcodegen
+
+      - uses: actions/cache@v4
+        with:
+          path: apps/macos/build/libs
+          key: mac-libs-${{ hashFiles('apps/macos/scripts/*.lock', 'apps/macos/scripts/fetch_libs.sh', 'apps/macos/scripts/universal_libs.py') }}
+
+      - name: Build
+        run: scripts/build_app.sh "$RUNNER_TEMP/out"
+
+      - name: Package
+        run: |
+          app="$RUNNER_TEMP/out/Wren TV.app"
+          # Adding the libraries broke Xcode's seal, and Apple Silicon won't
+          # run an app without one.
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          mkdir -p dist
+          ditto -c -k --keepParent "$app" dist/WrenTV-macOS-test.zip
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WrenTV-macOS-test
+          path: apps/macos/dist/WrenTV-macOS-test.zip
+          if-no-files-found: error
