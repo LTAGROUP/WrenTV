@@ -46,16 +46,16 @@ func TestServerAudioLanguageForViewersWhoHaveNotChosen(t *testing.T) {
 	}
 	s := &Server{DB: d, Cfg: &config.Config{}}
 	s.Cfg.Playback.AudioLanguage = "fr"
-	if got := s.playPrefs(ctx, u.ID).AudioLanguage; got != "fr" {
-		t.Fatalf("a viewer who never chose got %q, want the server's language", got)
+	if p, _ := s.playPrefs(ctx, u.ID); p.AudioLanguage != "fr" {
+		t.Fatalf("a viewer who never chose got %q, want the server's language", p.AudioLanguage)
 	}
 	own := db.DefaultPrefs()
 	own.AudioLanguage = "de"
 	if err := d.SetPrefs(ctx, u.ID, own); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.playPrefs(ctx, u.ID).AudioLanguage; got != "de" {
-		t.Fatalf("the viewer's own choice was replaced by %q", got)
+	if p, _ := s.playPrefs(ctx, u.ID); p.AudioLanguage != "de" {
+		t.Fatalf("the viewer's own choice was replaced by %q", p.AudioLanguage)
 	}
 }
 

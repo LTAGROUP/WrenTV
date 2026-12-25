@@ -20,7 +20,8 @@ import (
 // ---------- preferences ----------
 
 func (s *Server) handleGetPrefs(w http.ResponseWriter, r *http.Request) {
-	p, err := s.DB.GetPrefs(r.Context(), principal(r).User.ID)
+	// As they play, so settings don't say Off while the server's language is on.
+	p, err := s.playPrefs(r.Context(), principal(r).User.ID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -30,7 +31,8 @@ func (s *Server) handleGetPrefs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePatchPrefs(w http.ResponseWriter, r *http.Request) {
 	uid := principal(r).User.ID
-	p, err := s.DB.GetPrefs(r.Context(), uid)
+	// The first save keeps the server's languages the viewer has had so far.
+	p, err := s.playPrefs(r.Context(), uid)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

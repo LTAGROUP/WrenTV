@@ -374,7 +374,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		pend(errWrongTitle, "Finding another stream…")
 		return
 	}
-	prefs := s.playPrefs(ctx, p.User.ID)
+	prefs, _ := s.playPrefs(ctx, p.User.ID)
 	audioIdx := preferredAudio(info, prefs.AudioLanguage)
 	if req.AudioIndex != nil {
 		audioIdx = *req.AudioIndex
@@ -490,19 +490,21 @@ func (s *Server) attemptTitle(ctx context.Context, it *db.Item) string {
 }
 
 // playPrefs are the viewer's preferences, with the server's languages for
-// one who hasn't chosen any.
-func (s *Server) playPrefs(ctx context.Context, userID string) db.Prefs {
-	prefs, _ := s.DB.GetPrefs(ctx, userID)
+// one who has never saved any. Once they have, an empty language is their
+// choice: subtitles off, or the file's own audio track.
+func (s *Server) playPrefs(ctx context.Context, userID string) (db.Prefs, error) {
+	prefs, err := s.DB.GetPrefs(ctx, userID)
+	if err != nil || s.DB.HasPrefs(ctx, userID) {
+		return prefs, err
+	}
 	d := s.Cfg.Snapshot().Playback
-	// Until they save preferences their audio language is only the built-in
-	// one, which the server's overrides.
-	if d.AudioLanguage != "" && (prefs.AudioLanguage == "" || !s.DB.HasPrefs(ctx, userID)) {
+	if d.AudioLanguage != "" {
 		prefs.AudioLanguage = db.NormalizeLang(d.AudioLanguage)
 	}
-	if prefs.SubtitleLanguage == "" && d.SubtitleLanguage != "" {
+	if d.SubtitleLanguage != "" {
 		prefs.SubtitleLanguage = db.NormalizeLang(d.SubtitleLanguage)
 	}
-	return prefs
+	return prefs, nil
 }
 
 // preferDirect turns a remux into direct play where the player can read the
