@@ -129,11 +129,15 @@ class PlayerController(
     /**
      * The read-ahead buffer lives in the app's memory. ExoPlayer's default allows
      * ~140 MB for video, which a 4K remux fills within minutes and runs a TV out
-     * of memory, so cap it at a quarter of what the app may use.
+     * of memory, so cap it at a third of what the app may use. Up to two minutes
+     * are kept within that, and after running dry playback waits for 8 seconds
+     * of video (or a full buffer) rather than 2, so a slow stretch is one pause
+     * and not a string of them.
      */
     private fun loadControl(): DefaultLoadControl {
-        val cap = (Runtime.getRuntime().maxMemory() / 4).coerceIn(16L shl 20, 96L shl 20).toInt()
+        val cap = (Runtime.getRuntime().maxMemory() / 3).coerceIn(16L shl 20, 160L shl 20).toInt()
         return DefaultLoadControl.Builder()
+            .setBufferDurationsMs(120_000, 120_000, 2_500, 8_000)
             .setTargetBufferBytes(cap)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
@@ -171,6 +175,11 @@ class PlayerController(
     /** When the audio output last ran dry (0 when it hasn't since the last resync), and when it was resynced. */
     private var underrunAt = 0L
     private var resyncedAt = 0L
+    /** Where the clock last moved to and when, what's been tried since it froze, and when (see [unfreeze]). */
+    private var clockSpot = 0L
+    private var clockAt = 0L
+    private var unfreezes = 0
+    private var unfrozeAt = 0L
     /** The audio goes out undecoded (Dolby, DTS) for the receiver to decode. */
     private var passthrough = false
 
@@ -266,6 +275,7 @@ class PlayerController(
                     if (d != C.TIME_UNSET && d > 0) duration = d / 1000.0
                     updateSkip()
                     resyncAudio()
+                    unfreeze()
                 }
                 delay(250)
             }
@@ -613,6 +623,31 @@ class PlayerController(
         underrunAt = 0L
         resyncedAt = now
         player.seekTo(player.currentPosition)
+    }
+
+    /**
+     * The picture follows the audio output's clock. Some outputs keep sounding
+     * while their clock stands still (seen on a Fire TV), which freezes the
+     * picture and the time. After 4 seconds of that the audio track is made
+     * anew; if it freezes again, the server is asked for AAC in place of that
+     * audio, or for the stream again when it's AAC already.
+     */
+    private fun unfreeze() {
+        val now = now()
+        val spot = player.currentPosition
+        val nearEnd = duration > 0 && spot / 1000.0 > duration - 5
+        if (!player.isPlaying || nearEnd || kotlin.math.abs(spot - clockSpot) >= 500) {
+            clockSpot = spot
+            clockAt = now
+            if (player.isPlaying && now - unfrozeAt > 60_000) unfreezes = 0
+            return
+        }
+        if (now - clockAt < 4_000 || unfreezes >= 2) return
+        clockAt = now
+        unfrozeAt = now
+        unfreezes++
+        android.util.Log.w("WrenAudio", "clock frozen at $spot ms (passthrough $passthrough), try $unfreezes")
+        if (unfreezes == 1) player.seekTo(spot) else if (!fallBackFromAudio()) restart()
     }
 
     fun seekTo(seconds: Double) {
