@@ -1,0 +1,92 @@
+# The "Make a release" button: Actions > Make a release > Run workflow. It
+# raises the version of the Android, Mac and Windows apps on main, publishes
+# the release and starts the three app builds, which attach their files.
+#
+# The release isn't marked as the latest, which is where installed apps look
+# for updates, until the Mac job has been approved and has attached its files
+# (see macos.yml). iPhone and Apple TV go out through TestFlight.
+name: Make a release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'New version, e.g. 1.7.2'
+        required: true
+      notes:
+        description: 'What changed. Leave empty to list the commits; you can edit it on the release later'
+        required: false
+      dry_run:
+        description: 'Only show what would happen'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write # starts the app builds
+
+concurrency:
+  group: make-release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ inputs.version }}
+      NOTES: ${{ inputs.notes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main # as it is now, also when an earlier run is run again
+          fetch-depth: 0
+
+      - name: Raise the version
+        run: |
+          VERSION=${VERSION#v}
+          python3 apps/bump_version.py "$VERSION"
+          tag="v$VERSION"
+          if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+            echo "::error::$tag has already been released."
+            exit 1
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          git diff
+
+      - name: Notes
+        run: |
+          if [ -n "$NOTES" ]; then
+            printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
+          else
+            last=$(git describe --tags --abbrev=0 --match 'v*')
+            git log --reverse --no-merges --format='- %s' "$last..HEAD" > "$RUNNER_TEMP/notes.md"
+          fi
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Publish
+        if: ${{ !inputs.dry_run }}
+        env:
+          NAME: ${{ github.actor }}
+          EMAIL: ${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com
+        run: |
+          if ! git diff --quiet; then
+            git -c user.name="$NAME" -c user.email="$EMAIL" commit -qam "${TAG#v} for Android, Mac and Windows"
+            git push origin HEAD:main
+          fi
+          gh release create "$TAG" --target "$(git rev-parse HEAD)" --title "$TAG" --latest=false --notes-file "$RUNNER_TEMP/notes.md"
+
+      # A release made by a workflow doesn't start the others by itself.
+      - name: Start the app builds
+        if: ${{ !inputs.dry_run }}
+        run: |
+          for app in android windows macos; do
+            gh workflow run "$app.yml" --ref "$TAG" -f release_tag="$TAG"
+          done
+          {
+            echo "### $TAG is published"
+            echo "[The release]($GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG). Android and Windows attach their files by themselves."
+            echo
+            echo "**Approve the Mac job** on [its run]($GITHUB_SERVER_URL/$GH_REPO/actions/workflows/macos.yml). When it's done, $TAG becomes the latest release and installed apps find it."
+          } >> "$GITHUB_STEP_SUMMARY"
