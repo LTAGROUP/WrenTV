@@ -4,8 +4,9 @@ import android.text.Html
 import androidx.media3.common.text.Cue
 
 /**
- * A subtitle file the app draws over the video itself: the subtitle-site
- * downloads, which the server keeps lining up with the file while it plays.
+ * A subtitle file the app draws over the video itself: every text subtitle
+ * the server sends, which it may still be converting (the file's own tracks)
+ * or lining up with the file (subtitle-site downloads) while it plays.
  * A side-loaded ExoPlayer track would hold playback until the file is whole.
  */
 class SideSubtitle(private val cues: List<Line>) {
@@ -25,18 +26,19 @@ class SideSubtitle(private val cues: List<Line>) {
     }
 
     companion object {
-        /** Reads WebVTT, which is what the server hands out. */
-        fun parse(vtt: String): SideSubtitle {
+        /** Reads WebVTT, which is what the server hands out. Until it's [complete], its last cue may be cut short and is left out. */
+        fun parse(vtt: String, complete: Boolean = true): SideSubtitle {
             val out = mutableListOf<Line>()
-            for (block in vtt.replace("\r", "").split("\n\n")) {
+            val text = vtt.replace("\r", "")
+            for (block in (if (complete) text else text.substringBeforeLast("\n\n", "")).split("\n\n")) {
                 val lines = block.trim('\n').split("\n")
                 val i = lines.indexOfFirst { "-->" in it }
                 if (i < 0) continue
                 val (a, z) = lines[i].split("-->", limit = 2)
                 val start = time(a) ?: continue
                 val end = time(z.trim().substringBefore(' ')) ?: continue
-                val text = lines.drop(i + 1).joinToString("\n").trim()
-                if (text.isNotEmpty() && end > start) out += Line(start, end, text)
+                val line = lines.drop(i + 1).joinToString("\n").trim()
+                if (line.isNotEmpty() && end > start) out += Line(start, end, line)
             }
             return SideSubtitle(out.sortedBy { it.start })
         }
