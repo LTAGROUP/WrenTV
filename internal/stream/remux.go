@@ -344,6 +344,9 @@ func (r *remuxer) produce(ctx context.Context, track string, n int) error {
 		if a == nil {
 			return errors.New("no audio stream")
 		}
+		if s.copiesTrueHD(a) {
+			return r.copyTrueHD(ctx, a, n)
+		}
 		if !s.Decision.AudioCopy && s.Decision.AudioCodec == "aac" {
 			out := filepath.Join(r.trackDir(track), strconv.Itoa(n)+".tmp.mp4")
 			if err := r.encodeAAC(ctx, a, n, out); err != nil {
