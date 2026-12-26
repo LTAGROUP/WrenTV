@@ -212,6 +212,7 @@ struct HubView: View {
                 .frame(maxWidth: .infinity)
                 .clipped()
                 .overlay(LinearGradient(colors: [.clear, .black.opacity(0.4), .wrenBackground], startPoint: .top, endPoint: .bottom))
+                .ignoresSafeArea(edges: .horizontal)
             VStack(alignment: .leading, spacing: 6) {
                 if let hub = page?.hub {
                     Text(hub.kindLabel.uppercased()).font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)

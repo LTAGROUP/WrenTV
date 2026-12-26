@@ -244,6 +244,7 @@ struct PersonView: View {
                                                 .init(color: Color.black, location: 1)],
                                         startPoint: .top, endPoint: .bottom))
                 .overlay(LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .leading, endPoint: .center))
+                .ignoresSafeArea(edges: .horizontal)
             HStack(alignment: .bottom, spacing: 18) {
                 RemoteImage(url: state.api?.imageURL(person?.profilePath, size: "w500"))
                     .frame(width: m.poster, height: m.poster * 1.5)
@@ -401,6 +402,7 @@ struct StudioView: View {
                                                 .init(color: Color.black, location: 1)],
                                         startPoint: .top, endPoint: .bottom))
                 .overlay(LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .leading, endPoint: .center))
+                .ignoresSafeArea(edges: .horizontal)
             HStack(alignment: .bottom, spacing: 18) {
                 StudioLogo(studio: Studio(id: route.id, name: company?.name ?? route.name, logoPath: company?.logoPath), width: m.poster * 1.4)
                 VStack(alignment: .leading, spacing: 8) {

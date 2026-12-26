@@ -71,6 +71,7 @@ struct CalendarView: View {
             if !compact {
                 UpNext(entries: Array(kept(soon).filter { !$0.watched }.prefix(14)))
                     .frame(width: 290)
+                    .padding(.leading, 16)
             }
         }
         .navigationTitle("Calendar")

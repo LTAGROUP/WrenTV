@@ -247,6 +247,7 @@ struct PageBanner: View {
                                                 .init(color: Color.black, location: 1)],
                                         startPoint: .top, endPoint: .bottom))
                 .overlay(LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .leading, endPoint: .center))
+                .ignoresSafeArea(edges: .horizontal)
             VStack(alignment: .leading, spacing: 8) {
                 Text(label).font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
                 Text(title).font(.heading(size: m.heroTitle))

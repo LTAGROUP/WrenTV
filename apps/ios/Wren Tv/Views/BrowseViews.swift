@@ -383,6 +383,8 @@ struct SearchView: View {
                 }
             }
             .padding(m.gutter)
+            // Before results arrive there's nothing to hold the page's width.
+            .frame(maxWidth: .infinity, alignment: .leading)
             if !query.isEmpty && searched == query && results.isEmpty && more.isEmpty && collections.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
@@ -436,6 +438,7 @@ struct FeatureHero: View {
                                     startPoint: .top, endPoint: .bottom))
             .overlay(LinearGradient(stops: [.init(color: .black.opacity(0.58), location: 0), .init(color: .black.opacity(0.24), location: 0.28),
                                             .init(color: .clear, location: 0.48)], startPoint: .leading, endPoint: .trailing))
+            .ignoresSafeArea(edges: .horizontal)
 
             VStack(alignment: .leading, spacing: 12) {
                 if let logo = item.logoPath {

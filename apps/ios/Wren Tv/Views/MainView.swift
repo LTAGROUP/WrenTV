@@ -10,6 +10,8 @@ struct MainView: View {
     @Environment(AppState.self) private var state
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var tab: AppTab = .home
+    /// What each tab has open, kept here so folding a phone can move it to another tab.
+    @State private var paths: [AppTab: OpenPages] = [:]
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
 
     private var compact: Bool { sizeClass == .compact }
@@ -17,59 +19,106 @@ struct MainView: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house", value: AppTab.home) {
-                TabStack { LayoutPageView(scope: "home", title: "Home", root: true) { HomeView() } }
+                TabStack(path: path(.home)) { LayoutPageView(scope: "home", title: "Home", root: true) { HomeView() } }
             }
             if state.canStream {
                 // Everything plays, so there are no libraries to pick from:
                 // just movies and shows.
                 Tab("Movies", systemImage: "film", value: AppTab.movies) {
-                    TabStack { LayoutPageView(scope: "movies", title: "Movies", root: true, browseAll: CatalogRoute(type: "movie")) { CatalogView(type: "movie") } }
+                    TabStack(path: path(.movies)) { LayoutPageView(scope: "movies", title: "Movies", root: true, browseAll: CatalogRoute(type: "movie")) { CatalogView(type: "movie") } }
                 }
                 Tab("TV Shows", systemImage: "tv", value: AppTab.shows) {
-                    TabStack { LayoutPageView(scope: "shows", title: "TV Shows", root: true, browseAll: CatalogRoute(type: "show")) { CatalogView(type: "show") } }
+                    TabStack(path: path(.shows)) { LayoutPageView(scope: "shows", title: "TV Shows", root: true, browseAll: CatalogRoute(type: "show")) { CatalogView(type: "show") } }
                 }
             } else {
                 Tab("Library", systemImage: "square.stack", value: AppTab.library) {
-                    TabStack { LibrariesView() }
+                    TabStack(path: path(.library)) { LibrariesView() }
                 }
             }
             if state.hasLiveTV {
                 Tab("Live TV", systemImage: "antenna.radiowaves.left.and.right", value: AppTab.liveTV) {
-                    TabStack { LiveTVView() }
+                    TabStack(path: path(.liveTV)) { LiveTVView() }
                 }
             }
             if compact {
                 Tab("More", systemImage: "ellipsis.circle", value: AppTab.more) {
-                    TabStack { MoreView() }
+                    TabStack(path: path(.more)) { MoreView() }
                 }
             } else {
-                Tab("Collections", systemImage: "rectangle.stack", value: AppTab.collections) { TabStack { CollectionsView() } }
-                Tab("Calendar", systemImage: "calendar", value: AppTab.calendar) { TabStack { CalendarView() } }
-                Tab("Watchlist", systemImage: "bookmark", value: AppTab.watchlist) { TabStack { WatchlistView() } }
-                Tab("Downloads", systemImage: "arrow.down.circle", value: AppTab.downloads) { TabStack { DownloadsView() } }
+                Tab("Collections", systemImage: "rectangle.stack", value: AppTab.collections) { TabStack(path: path(.collections)) { CollectionsView() } }
+                Tab("Calendar", systemImage: "calendar", value: AppTab.calendar) { TabStack(path: path(.calendar)) { CalendarView() } }
+                Tab("Watchlist", systemImage: "bookmark", value: AppTab.watchlist) { TabStack(path: path(.watchlist)) { WatchlistView() } }
+                Tab("Downloads", systemImage: "arrow.down.circle", value: AppTab.downloads) { TabStack(path: path(.downloads)) { DownloadsView() } }
                     .badge(state.downloads.items.filter(\.active).count)
                 if state.isAdmin {
-                    Tab("Dashboard", systemImage: "chart.bar", value: AppTab.dashboard) { TabStack { DashboardView() } }
+                    Tab("Dashboard", systemImage: "chart.bar", value: AppTab.dashboard) { TabStack(path: path(.dashboard)) { DashboardView() } }
                 }
-                Tab("Settings", systemImage: "gearshape", value: AppTab.settings) { TabStack { PreferencesView() } }
+                Tab("Settings", systemImage: "gearshape", value: AppTab.settings) { TabStack(path: path(.settings)) { PreferencesView() } }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
         .minimizesTabBarOnScroll()
         // A tab this width doesn't have would leave nothing selected.
-        .onChange(of: compact) { tab = .home }
+        .onChange(of: compact) { keepPlace() }
         // Card sizes are read as pages draw, so a new size redraws them.
         .id(posterSize)
+    }
+
+    private func path(_ tab: AppTab) -> Binding<OpenPages> {
+        Binding { paths[tab] ?? OpenPages() } set: { paths[tab] = $0 }
+    }
+
+    /// Folding or opening a phone, or resizing an iPad window, swaps More for
+    /// tabs of its pages or back. The open page moves to where it is now.
+    private func keepPlace() {
+        if compact {
+            guard let page = PageRoute(tab: tab) else { return }
+            paths[.more] = OpenPages([page] + (paths[tab]?.values ?? []))
+            paths[tab] = nil
+            tab = .more
+        } else if tab == .more {
+            let open = paths[.more]?.values ?? []
+            paths[.more] = nil
+            if let page = open.first?.base as? PageRoute {
+                // Signing in a TV has no tab of its own.
+                paths[page.tab ?? .settings] = OpenPages(page.tab == nil ? open : Array(open.dropFirst()))
+                tab = page.tab ?? .settings
+            } else {
+                tab = .home
+            }
+        }
+    }
+}
+
+/// The pages open in a tab. A `NavigationPath` can't be read back, so the
+/// values are kept beside it for moving them to another tab.
+struct OpenPages {
+    var path = NavigationPath() {
+        didSet { if values.count > path.count { values.removeLast(values.count - path.count) } }
+    }
+    private(set) var values: [AnyHashable] = []
+
+    init(_ values: [AnyHashable] = []) {
+        for case let value as any Hashable in values.map(\.base) { add(value) }
+        self.values = values
+    }
+
+    private mutating func add(_ value: some Hashable) { path.append(value) }
+
+    /// Called as a page appears. Going back shows a page already counted.
+    mutating func opened(_ value: AnyHashable) {
+        if values.count < path.count { values.append(value) }
     }
 }
 
 /// A tab's navigation stack, with every page the app can push.
 struct TabStack<Root: View>: View {
+    @Binding var path: OpenPages
     @ViewBuilder var root: Root
 
     var body: some View {
-        NavigationStack {
-            root.wrenDestinations()
+        NavigationStack(path: $path.path) {
+            root.wrenDestinations { path.opened($0) }
         }
     }
 }
@@ -79,6 +128,32 @@ struct TabStack<Root: View>: View {
 /// page as soon as something is pushed from it.
 enum PageRoute: Hashable {
     case watchlist, downloads, collections, calendar, preferences, linkTV, dashboard
+
+    /// The page a wide screen's tab shows.
+    init?(tab: AppTab) {
+        switch tab {
+        case .watchlist: self = .watchlist
+        case .downloads: self = .downloads
+        case .collections: self = .collections
+        case .calendar: self = .calendar
+        case .settings: self = .preferences
+        case .dashboard: self = .dashboard
+        default: return nil
+        }
+    }
+
+    /// The page's own tab on a wide screen.
+    var tab: AppTab? {
+        switch self {
+        case .watchlist: .watchlist
+        case .downloads: .downloads
+        case .collections: .collections
+        case .calendar: .calendar
+        case .preferences: .settings
+        case .dashboard: .dashboard
+        case .linkTV: nil
+        }
+    }
 
     @ViewBuilder var page: some View {
         switch self {
@@ -94,21 +169,28 @@ enum PageRoute: Hashable {
 }
 
 extension View {
-    func wrenDestinations() -> some View {
-        navigationDestination(for: Item.self) { ItemDetailView(itemId: $0.id, seed: $0) }
-            .navigationDestination(for: ItemIDRoute.self) { ItemDetailView(itemId: $0.id) }
-            .navigationDestination(for: WrenCollection.self) { CollectionDetailView(seed: $0) }
-            .navigationDestination(for: GenreRoute.self) { GenreItemsView(route: $0) }
-            .navigationDestination(for: StreamTitleRoute.self) { StreamTitleView(route: $0) }
-            .navigationDestination(for: PersonRoute.self) { PersonView(route: $0) }
-            .navigationDestination(for: StudioRoute.self) { StudioView(route: $0) }
-            .navigationDestination(for: HubRoute.self) { HubView(route: $0) }
-            .navigationDestination(for: LayoutEditorRoute.self) { LayoutEditorView(route: $0) }
-            .navigationDestination(for: CatalogRoute.self) { CatalogView(type: $0.type) }
-            .navigationDestination(for: Library.self) { LibraryView(library: $0) }
-            .navigationDestination(for: LibraryPageRoute.self) { LibraryPage(library: $0.library) }
-            .navigationDestination(for: LayoutsRoute.self) { _ in LayoutsView() }
-            .navigationDestination(for: PageRoute.self) { $0.page }
+    func wrenDestinations(opened: @escaping (AnyHashable) -> Void) -> some View {
+        page(Item.self, opened) { ItemDetailView(itemId: $0.id, seed: $0) }
+            .page(ItemIDRoute.self, opened) { ItemDetailView(itemId: $0.id) }
+            .page(WrenCollection.self, opened) { CollectionDetailView(seed: $0) }
+            .page(GenreRoute.self, opened) { GenreItemsView(route: $0) }
+            .page(StreamTitleRoute.self, opened) { StreamTitleView(route: $0) }
+            .page(PersonRoute.self, opened) { PersonView(route: $0) }
+            .page(StudioRoute.self, opened) { StudioView(route: $0) }
+            .page(HubRoute.self, opened) { HubView(route: $0) }
+            .page(LayoutEditorRoute.self, opened) { LayoutEditorView(route: $0) }
+            .page(CatalogRoute.self, opened) { CatalogView(type: $0.type) }
+            .page(Library.self, opened) { LibraryView(library: $0) }
+            .page(LibraryPageRoute.self, opened) { LibraryPage(library: $0.library) }
+            .page(LayoutsRoute.self, opened) { _ in LayoutsView() }
+            .page(PageRoute.self, opened) { $0.page }
+    }
+
+    private func page<Value: Hashable>(_ type: Value.Type, _ opened: @escaping (AnyHashable) -> Void,
+                                       @ViewBuilder _ content: @escaping (Value) -> some View) -> some View {
+        navigationDestination(for: type) { value in
+            content(value).onAppear { opened(AnyHashable(value)) }
+        }
     }
 }
 

@@ -124,6 +124,7 @@ struct DiscoverHero: View {
                                     startPoint: .top, endPoint: .bottom))
             .overlay(LinearGradient(stops: [.init(color: .black.opacity(0.58), location: 0), .init(color: .black.opacity(0.24), location: 0.28),
                                             .init(color: .clear, location: 0.48)], startPoint: .leading, endPoint: .trailing))
+            .ignoresSafeArea(edges: .horizontal)
 
             VStack(alignment: .leading, spacing: 12) {
                 Text("TRENDING THIS WEEK").font(.caption.bold()).kerning(1).foregroundStyle(.white.opacity(0.7))
