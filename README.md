@@ -2,8 +2,8 @@
 
 **A free, self-hosted media server for your movies and shows: direct play at full quality, no ads, no paywalls.**
 
-Dolby Vision, HDR10 and Dolby Atmos play untouched. The server transcodes only when a device truly can't play the
-file, and hardware transcoding is free. Accounts are optional: run it fully offline with local usernames, or turn on
+Dolby Vision, HDR10 and Dolby Atmos play untouched on devices that support them. The server transcodes only when a
+device truly can't play the file, and hardware transcoding is free. Accounts are optional: run it fully offline with local usernames, or turn on
 Wren TV accounts for Plex-style sharing and automatic remote access. Open source under the
 [AGPL-3.0](LICENSE).
 
@@ -15,10 +15,13 @@ Wren TV accounts for Plex-style sharing and automatic remote access. Open source
 
 ## Highlights
 
-- **Direct play first.** Remuxing keeps Dolby Vision and HDR10 and passes Atmos through. TrueHD/DTS becomes lossless
-  ALAC instead of a lossy transcode. Transcoding is the last resort.
-- **Free hardware transcoding.** VideoToolbox, NVENC, Quick Sync, VAAPI and AMF are auto-detected, and HDR→SDR tone
-  mapping runs on the GPU.
+- **Direct play first.** Remuxing keeps HDR10 and Dolby Vision (profile 7 plays as HDR10 where dual-layer isn't
+  supported) and passes Dolby Digital Plus Atmos through. Android devices also pass TrueHD and DTS to a receiver that
+  takes them. On iPhone, iPad and Apple TV, TrueHD and DTS become lossless ALAC, which keeps the channels but not
+  TrueHD's Atmos height objects. Transcoding is the last resort.
+- **Free hardware transcoding.** VideoToolbox, NVENC, Quick Sync, VAAPI and AMF are auto-detected. With
+  jellyfin-ffmpeg (included in the Docker image), HDR→SDR tone mapping runs on the CPU to keep dark scenes visible,
+  and those transcodes are capped at 1080p.
 - **No account required.** Local accounts work with no internet and no outside service. Wren TV accounts are an
   optional extra (sharing by email, signing in a TV with a QR code, remote HTTPS without a domain).
 - **Apps for every screen.** Web, iPhone/iPad, Apple TV, Android, Android TV, macOS and Windows, with offline
@@ -42,7 +45,7 @@ Wren TV accounts for Plex-style sharing and automatic remote access. Open source
 | Account required | No (optional) | Yes | No | No (optional) |
 | Works with no internet | Yes | Limited | Yes | Yes |
 | Hardware transcoding | Free | Plex Pass | Free | Premiere |
-| Dolby Vision + Atmos kept when remuxing | Yes | Partly | Partly | Partly |
+| Dolby Vision + Atmos kept when remuxing | Yes (TrueHD Atmos depends on the device) | Partly | Partly | Partly |
 | Remote HTTPS without a domain or proxy | Yes (with a Wren TV account) | Yes | No (reverse proxy) | No (reverse proxy) |
 | Offline downloads on devices | Free | Plex Pass | Some apps | Premiere |
 | Built-in debrid streaming | Yes | No | Plugins | No |
@@ -52,7 +55,7 @@ Wren TV accounts for Plex-style sharing and automatic remote access. Open source
 
 **Why not Jellyfin?** Jellyfin is great, and if it works for you, keep it. Wren TV is for people who want Plex's
 polish and conveniences (one-tap sharing, QR sign-in on TVs, remote access with no setup) without Plex's
-account requirement and paywalls, plus playback that keeps Dolby Vision and Atmos intact on Apple devices.
+account requirement and paywalls, plus playback that keeps Dolby Vision and Dolby Digital Plus Atmos on Apple devices.
 
 **Not there yet:** music, photos, and apps for Roku, Samsung, LG and game consoles. The iPhone and Apple TV apps are
 in TestFlight beta. Wren TV is young, so expect rough edges and please [open an issue](https://github.com/LTAGROUP/WrenTV/issues).
