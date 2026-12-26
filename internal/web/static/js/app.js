@@ -879,7 +879,7 @@ async function viewItem(id) {
     return `<section class="files"><h2>Media</h2>${chapters ? `<div class="small muted">${chapters} chapters</div>` : ''}${files.map((f) => `<div class="file">
       <code>${esc(f.fileName)}</code><div class="small muted">${mediaLine(f).map(esc).join(' · ')}</div></div>`).join('')}</section>`;
   };
-  below += `<div data-media>${filesHtml(d.files)}</div>`;
+  below += `<div data-files>${filesHtml(d.files)}</div>`;
 
   const node = el(`<div><div class="hero"><div class="bg" ${backdrop ? `style="background-image:url('${img(backdrop, 'w1280')}')"` : ''}></div>
     <div class="content"><div>${crumbs}${logo ? `<img class="logo-img" src="${img(logo, 'w500')}" alt="${esc(heading)}">` : `<h1>${esc(heading)}</h1>`}
@@ -938,7 +938,7 @@ function liveVersions(itemId, node, tracksHtml, filesHtml) {
     try {
       const d = await api('/api/items/' + itemId);
       if (!node.isConnected) return;
-      const box = $('[data-tracks]', node), media = $('[data-media]', node);
+      const box = $('[data-tracks]', node), media = $('[data-files]', node);
       const picked = $('[data-version]', node)?.value || '';
       if (box) {
         // Mark the pick before it goes in, so the styled picker shows it.
