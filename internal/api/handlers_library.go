@@ -555,7 +555,11 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	s.act().progress(u.ID, it.ID, req.Position, req.Duration, req.State)
+	playing := u.ID + "|" + it.ID
+	if sess := s.Streams.Get(req.SessionID); sess != nil && sess.UserID == u.ID && sess.ItemID == it.ID {
+		playing = sess.ID
+	}
+	s.act().progress(playing, req.Position, req.Duration, req.State)
 	prefs, _ := s.DB.GetPrefs(r.Context(), u.ID)
 	at := prefs.WatchedAt()
 	justWatched, err := s.DB.SetProgress(r.Context(), u.ID, it.ID, req.Position, req.Duration, at)

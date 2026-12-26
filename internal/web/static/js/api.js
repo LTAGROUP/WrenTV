@@ -157,12 +157,12 @@ export async function claimServer(claimCode) {
   if (!res.ok) throw new ApiError(res.status, d?.error || res.statusText);
 }
 
-export async function api(path, { method = 'GET', body, form } = {}) {
+export async function api(path, { method = 'GET', body, form, keepalive } = {}) {
   const headers = {};
   let payload;
   if (form) payload = form;
   else if (body !== undefined) { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
-  const res = await serverFetch(path, { method, headers, body: payload });
+  const res = await serverFetch(path, { method, headers, body: payload, keepalive });
   if (res.status === 204) return null;
   const text = await res.text();
   let data = null;

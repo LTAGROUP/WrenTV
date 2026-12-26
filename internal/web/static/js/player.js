@@ -1021,4 +1021,10 @@ function trackLabel(s) {
 }
 
 window.addEventListener('beforeunload', () => current?.report(true));
+// A closed tab can't wait for close(), so the server is told as it goes.
+window.addEventListener('pagehide', () => {
+  if (current?.sid) api(`/api/sessions/${current.sid}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+});
+// Said while paused too, or the server takes a quiet player to be gone.
+setInterval(() => { if (current?.video?.paused && !current.video.ended) current.report(false); }, 10000);
 export { fmtDuration };

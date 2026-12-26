@@ -27,7 +27,7 @@ import (
 // from, and the streams an admin stopped.
 type activity struct {
 	mu       sync.Mutex
-	reports  map[string]*report  // user|item
+	reports  map[string]*report  // session id, or user|item from players that don't name theirs
 	sessions map[string]sessFrom // session id
 	kills    map[string]killNote // session id
 	stopped  map[string]killNote // user|item
@@ -56,6 +56,15 @@ const (
 	stoppedFor = 10 * time.Minute
 )
 
+// How long a player may go quiet before its playback is left off the
+// dashboard: one that was closed, or whose TV was turned off, never says it
+// stopped. Players report every ten seconds, but a paused one may be asleep.
+// Its session is kept, so it's listed again if it carries on.
+var (
+	goneAfter       = time.Minute
+	pausedGoneAfter = 10 * time.Minute
+)
+
 func (s *Server) act() *activity {
 	s.activityOnce.Do(func() {
 		s.activity = &activity{reports: map[string]*report{}, sessions: map[string]sessFrom{},
@@ -64,10 +73,10 @@ func (s *Server) act() *activity {
 	return s.activity
 }
 
-func (a *activity) progress(userID, itemID string, pos, dur float64, state string) {
+// progress notes a report under key: the session's id, or user|item.
+func (a *activity) progress(k string, pos, dur float64, state string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	k := userID + "|" + itemID
 	prev := a.reports[k]
 	r := &report{pos: pos, dur: dur, at: time.Now(), state: state}
 	if prev != nil {
@@ -104,26 +113,36 @@ func (a *activity) from(sid string) sessFrom {
 
 // live is where a playback is now: its state, the position last reported
 // and when. Players report every ten seconds while playing; one that has
-// gone quiet with its session still open is paused.
-func (a *activity) live(userID, itemID string) (state string, pos, dur float64, at time.Time, ok bool) {
+// gone quiet with its session still open is paused, and after quiet for long
+// enough it's gone.
+func (a *activity) live(sess *stream.Session) (state string, pos, dur float64, at time.Time, ok, gone bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := a.reports[userID+"|"+itemID]
+	r := a.reports[sess.ID]
 	if r == nil {
-		return "", 0, 0, time.Time{}, false
+		r = a.reports[sess.UserID+"|"+sess.ItemID]
 	}
+	// An older report is from an earlier play of the title.
+	if r == nil || r.at.Before(sess.Started.Add(-time.Minute)) {
+		return "", 0, 0, time.Time{}, false, sess.Idle() > goneAfter
+	}
+	limit := goneAfter
+	if r.state == "" || r.state == "paused" {
+		limit = pausedGoneAfter
+	}
+	gone = sess.Idle() > limit && time.Since(r.at) > limit
 	state = r.state
-	if state == "" || state == "playing" {
+	if state != "paused" {
 		switch {
 		case time.Since(r.at) > 25*time.Second:
 			state = "paused"
 		case !r.moving && r.state == "":
 			state = "paused"
-		default:
+		case state == "":
 			state = "playing"
 		}
 	}
-	return state, r.pos, r.dur, r.at, true
+	return state, r.pos, r.dur, r.at, true, gone
 }
 
 func (a *activity) kill(sid, userID, itemID, msg string) {
@@ -358,6 +377,10 @@ func (s *Server) nowPlaying(ctx context.Context) []nowPlaying {
 		}
 	}
 	for _, sess := range s.Streams.List() {
+		state, pos, dur, at, reported, gone := s.act().live(sess)
+		if gone {
+			continue
+		}
 		dec := sess.Decision
 		np := nowPlaying{SessionID: sess.ID, UserID: sess.UserID, UserName: userName(sess.UserID), ItemID: sess.ItemID,
 			Method: string(dec.Method), Engine: dec.Engine, VideoCopy: dec.VideoCopy, AudioCopy: dec.AudioCopy,
@@ -387,7 +410,7 @@ func (s *Server) nowPlaying(ctx context.Context) []nowPlaying {
 		np.Local = isLocal(np.IP)
 		np.PositionAt = float64(time.Now().Unix())
 		np.State = "playing"
-		if state, pos, dur, at, ok := s.act().live(sess.UserID, sess.ItemID); ok && !at.Before(sess.Started.Add(-time.Minute)) {
+		if reported {
 			np.State, np.Position, np.PositionAt = state, pos, float64(at.UnixMilli())/1000
 			if dur > 0 {
 				np.Duration = dur
