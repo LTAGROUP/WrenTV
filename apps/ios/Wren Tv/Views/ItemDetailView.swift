@@ -101,7 +101,7 @@ struct ItemDetailView: View {
                 titleBlock(item)
                 metaLine(item)
                 if let r = extras?.ratings, item.kind == "movie" || item.kind == "show" {
-                    scrollsOnPhone { RatingsRow(ratings: r) }
+                    scrollsToFit { RatingsRow(ratings: r) }
                 }
                 if let tagline = item.tagline, !tagline.isEmpty {
                     Text(tagline).font(.title3).italic().foregroundStyle(.secondary)
@@ -110,23 +110,20 @@ struct ItemDetailView: View {
                     Text(overview).font(m.compact ? .callout : .body).lineLimit(m.compact ? 6 : 5).frame(maxWidth: 680, alignment: .leading)
                 }
                 if item.isPlayable, let files = detail?.files, !files.isEmpty {
-                    scrollsOnPhone { trackRow(files) }
+                    scrollsToFit { trackRow(files) }
                 }
-                scrollsOnPhone { actions(item) }
+                scrollsToFit { actions(item) }
             }
     }
 
-    /// Rows that fit side by side on iPad scroll sideways on a phone.
-    @ViewBuilder
-    private func scrollsOnPhone<C: View>(@ViewBuilder _ content: () -> C) -> some View {
-        if m.compact {
-            ScrollView(.horizontal, showsIndicators: false) {
-                content().padding(.horizontal, m.gutter).padding(.vertical, 2)
-            }
-            .padding(.horizontal, -m.gutter)
-        } else {
-            content()
+    /// A row that scrolls sideways where it doesn't fit, rather than squeezing
+    /// what's in it: phones, but also an open iPhone Duo or a small iPad.
+    private func scrollsToFit<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            content().padding(.horizontal, m.gutter).padding(.vertical, 2)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .padding(.horizontal, -m.gutter)
     }
 
     @ViewBuilder
@@ -157,7 +154,7 @@ struct ItemDetailView: View {
         if let r = item.rating, r > 0 { parts.append(String(format: "★ %.1f", r)) }
         let genres = Array((item.genres ?? []).prefix(3))
         let file = detail?.files?.first(where: { $0.id == versionId }) ?? detail?.files?.first
-        return scrollsOnPhone { HStack(spacing: 10) {
+        return scrollsToFit { HStack(spacing: 10) {
             Text(parts.joined(separator: "  ·  ")).foregroundStyle(.secondary)
             if !genres.isEmpty && (item.kind == "movie" || item.kind == "show") {
                 ForEach(genres, id: \.self) { g in

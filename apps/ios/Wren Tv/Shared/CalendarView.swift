@@ -287,7 +287,11 @@ private struct MonthGrid: View {
     @ViewBuilder private func cell(_ d: String) -> some View {
         let list = days[d] ?? []
         let today = d == CalendarEntry.today, inMonth = d.prefix(7) == at.prefix(7)
-        let number = Text(d.hasSuffix("-01") && !compact ? long(d, .dateTime.month(.abbreviated).day()) : String(Int(d.suffix(2)) ?? 0))
+        // The first of a month names it, where there's room.
+        let number = ViewThatFits(in: .horizontal) {
+            if d.hasSuffix("-01") && !compact { Text(long(d, .dateTime.month(.abbreviated).day())).lineLimit(1) }
+            Text(String(Int(d.suffix(2)) ?? 0)).lineLimit(1)
+        }
             .font(.callout.weight(.semibold)).foregroundStyle(today ? Color.wrenEmber : Color.wrenText)
         let box = RoundedRectangle(cornerRadius: 10)
         Group {
