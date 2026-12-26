@@ -9,12 +9,15 @@ enum AppTab: Hashable {
 struct MainView: View {
     @Environment(AppState.self) private var state
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var heightClass
     @State private var tab: AppTab = .home
     /// What each tab has open, kept here so folding a phone can move it to another tab.
     @State private var paths: [AppTab: OpenPages] = [:]
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
 
-    private var compact: Bool { sizeClass == .compact }
+    /// A big phone held sideways is wide but short, and keeps the phone's tabs:
+    /// swapping them as it turns crashes UIKit's tab bar.
+    private var compact: Bool { sizeClass == .compact || heightClass == .compact }
 
     var body: some View {
         TabView(selection: $tab) {
