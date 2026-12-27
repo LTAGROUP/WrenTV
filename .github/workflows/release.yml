@@ -4,7 +4,8 @@
 #
 # The release isn't marked as the latest, which is where installed apps look
 # for updates, until the Mac job has been approved and has attached its files
-# (see macos.yml). iPhone and Apple TV go out through TestFlight.
+# (see macos.yml). iPhone goes out through the App Store and
+# Apple TV through TestFlight.
 name: Make a release
 
 on:

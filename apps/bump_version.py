@@ -4,7 +4,7 @@ numbers Android and the Mac update by. The Make a release workflow runs this.
 
     apps/bump_version.py 1.7.2
 
-iPhone and Apple TV go out through TestFlight and keep their own. When every
+iPhone (App Store) and Apple TV (TestFlight) keep their own. When every
 app already has the version, nothing changes.
 """
 import re

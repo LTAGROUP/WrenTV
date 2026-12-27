@@ -57,7 +57,7 @@ Wren TV accounts for Plex-style sharing and automatic remote access. Open source
 polish and conveniences (one-tap sharing, QR sign-in on TVs, remote access with no setup) without Plex's
 account requirement and paywalls, plus playback that keeps Dolby Vision and Dolby Digital Plus Atmos on Apple devices.
 
-**Not there yet:** music, photos, and apps for Roku, Samsung, LG and game consoles. The iPhone and Apple TV apps are
+**Not there yet:** music, photos, and apps for Roku, Samsung, LG and game consoles. The Apple TV app is
 in TestFlight beta. Wren TV is young, so expect rough edges and please [open an issue](https://github.com/LTAGROUP/WrenTV/issues).
 
 ## Quick start
@@ -120,7 +120,8 @@ Unit files: `deploy/systemd/wrentv.service`, `deploy/launchd/com.wrentv.server.p
 | Windows | [WrenTV-Windows-Setup.exe](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-Windows-Setup.exe) |
 | Android | [WrenTV-Android.apk](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-Android.apk) |
 | Android TV / Google TV | [WrenTV-AndroidTV.apk](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-AndroidTV.apk) |
-| iPhone, iPad, Apple TV | [TestFlight beta](https://testflight.apple.com/join/VzW2XUBM) |
+| iPhone, iPad | [App Store](https://apps.apple.com/app/wren-tv/id6823729653) |
+| Apple TV | [TestFlight beta](https://testflight.apple.com/join/VzW2XUBM) |
 
 Full docs: [wrentv.com/docs](https://wrentv.com/docs/).
 
