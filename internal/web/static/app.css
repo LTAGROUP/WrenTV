@@ -474,10 +474,11 @@ img.loading { opacity: 0; }
 .lv-next small { display: block; color: var(--muted); font-size: 12px; }
 
 .ch-logo { position: relative; display: grid; place-items: center; width: 56px; height: 38px; border-radius: 8px; background: #ffffff0d; flex: none; overflow: hidden; }
-.ch-logo img { max-width: 84%; max-height: 76%; object-fit: contain; filter: drop-shadow(0 1px 2px #0008); }
-.ch-logo b { display: none; font-size: 13px; font-weight: 800; color: #fffc; letter-spacing: .02em; }
+.ch-logo img { position: absolute; inset: 0; margin: auto; max-width: 84%; max-height: 76%; object-fit: contain; filter: drop-shadow(0 1px 2px #0008); }
+.ch-logo b { font-size: 13px; font-weight: 800; color: #fffc; letter-spacing: .02em; }
 .ch-logo.broken img { display: none; }
-.ch-logo.broken b { display: block; }
+/* Initials stand in for a missing logo only, whatever the text around does. */
+.ch-logo:not(.broken) > b { display: none; }
 .ch-logo.big { width: 64px; height: 44px; }
 .ch-logo.huge { width: 34%; height: auto; aspect-ratio: 16 / 9; background: none; position: relative; z-index: 1; }
 .ch-logo.huge b { font-size: 48px; }
@@ -591,7 +592,7 @@ img.loading { opacity: 0; }
 .lv-p-chan { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 10px; background: #ffffff10; border: 1px solid transparent; cursor: pointer; text-align: left; }
 .lv-p-chan:hover { background: #ffffff1c; }
 .lv-p-chan.on { border-color: var(--accent); background: #e04a2a2a; }
-.lv-p-chan > span { min-width: 0; flex: 1; }
+.lv-p-chan > span:not(.ch-logo) { min-width: 0; flex: 1; }
 .lv-p-chan b, .lv-p-chan small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lv-p-chan small { color: #fffa; font-size: 11px; }
 .lv-p-prog { display: block; height: 3px; margin-top: 6px; border-radius: 2px; background: #ffffff22; overflow: hidden; }
