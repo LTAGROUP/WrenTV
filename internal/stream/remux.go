@@ -153,6 +153,10 @@ const tsOffset = 10.0
 
 // seekNudge compensates ffmpeg's demuxer seek, which backs off ~0.13s for
 // streams with B-frames; the keyframe at the segment start is still chosen.
+//
+// Every -ss here comes with -seek_timestamp: without it ffmpeg counts from the
+// file's own start, which AAC in Matroska puts a moment before zero. That used
+// up the nudge, and segments opened a whole keyframe early with later times on.
 const seekNudge = 0.14
 
 type remuxer struct {
@@ -326,7 +330,7 @@ func (r *remuxer) produce(ctx context.Context, track string, n int) error {
 			fix = func(b []byte) error { return retime(b, key.pts+tsOffset) }
 		}
 		if seg.start > 0 {
-			args = append(args, "-ss", fmtTS(seg.start+seekNudge))
+			args = append(args, "-seek_timestamp", "1", "-ss", fmtTS(seg.start+seekNudge))
 		}
 		args = append(append(args, s.inputArgs()...), "-map", fmt.Sprintf("0:v:%d", v.TypeIdx), "-c:v", "copy")
 		if r.tag != "" {
@@ -361,7 +365,7 @@ func (r *remuxer) produce(ctx context.Context, track string, n int) error {
 			return splitFragment(out, filepath.Join(r.trackDir(track), "init.mp4"), filepath.Join(r.trackDir(track), strconv.Itoa(n)+".m4s"), nil)
 		}
 		if seg.start > 0 {
-			args = append(args, "-ss", fmtTS(seg.start))
+			args = append(args, "-seek_timestamp", "1", "-ss", fmtTS(seg.start))
 		}
 		args = append(append(args, s.inputArgs()...), "-map", fmt.Sprintf("0:a:%d", a.TypeIdx))
 		if s.Decision.AudioCopy {
@@ -462,7 +466,7 @@ func (r *remuxer) encodeAAC(ctx context.Context, a *media.Stream, n int, out str
 	}
 	args := []string{"-nostdin", "-hide_banner", "-v", "error", "-y"}
 	if from > 0 {
-		args = append(args, "-ss", strconv.FormatFloat(timeOf(from), 'f', 6, 64))
+		args = append(args, "-seek_timestamp", "1", "-ss", strconv.FormatFloat(timeOf(from), 'f', 6, 64))
 	}
 	args = append(append(args, s.inputArgs()...), "-map", fmt.Sprintf("0:a:%d", a.TypeIdx), "-vn", "-sn", "-dn")
 	if end >= 0 {

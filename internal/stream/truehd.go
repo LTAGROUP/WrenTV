@@ -66,7 +66,7 @@ func (r *remuxer) copyTrueHD(ctx context.Context, a *media.Stream, n int) error 
 
 	args := []string{"-nostdin", "-hide_banner", "-v", "error", "-y", "-copyts"}
 	if seg.start > 0 {
-		args = append(args, "-ss", before(seg.start))
+		args = append(args, "-seek_timestamp", "1", "-ss", before(seg.start))
 	}
 	pick := []string{"-map", fmt.Sprintf("0:a:%d", a.TypeIdx), "-c:a", "copy"}
 	args = append(append(args, s.inputArgs()...), pick...)
