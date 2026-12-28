@@ -647,6 +647,16 @@ class AppState(context: Context) {
         })
     }
 
+    /** Deletes the Wren TV account, then signs out. */
+    suspend fun deleteAccount(password: String) {
+        val session = account ?: return
+        // Listed first: afterwards the account can't say which servers it used.
+        val servers = runCatching { accounts.servers(session) }.getOrNull() ?: accountServers.orEmpty()
+        accounts.deleteAccount(session.email, password)
+        servers.forEach { store.setToken(serverTokenKey(it.id), null) }
+        signOut()
+    }
+
     fun signOut() {
         // Account servers are found again through the account, so forget the address too.
         val viaAccount = account != null || server?.usesAccounts == true

@@ -46,9 +46,16 @@ data class ViewerDetail(
     val totals: List<Totals> = emptyList(),
     val topTitles: List<TopTitle> = emptyList(),
     val recent: List<HistoryRow> = emptyList(),
+    val players: List<UsedFrom> = emptyList(),
+    val addresses: List<UsedFrom> = emptyList(),
+    val methods: MethodSplit = MethodSplit(),
 ) {
     @Serializable
     data class Totals(val label: String = "", val plays: Int = 0, val hours: Double = 0.0)
+
+    /** A player or an address they have watched from. */
+    @Serializable
+    data class UsedFrom(val name: String = "", val plays: Int = 0, val hours: Double = 0.0, val lastSeen: Long = 0, val detail: String? = null)
 }
 
 /** A device someone has signed in with. */

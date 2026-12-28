@@ -507,15 +507,6 @@ fun timeLeft(p: WatchState): String? {
     return "${formatDuration(left)} left"
 }
 
-fun formatBytes(b: Long): String {
-    if (b < 1024) return "$b B"
-    val units = listOf("KB", "MB", "GB", "TB")
-    var v = b / 1024.0
-    var i = 0
-    while (v >= 1000 && i < units.lastIndex) { v /= 1024; i++ }
-    return if (v >= 100) "%.0f %s".format(v, units[i]) else "%.1f %s".format(v, units[i])
-}
-
 /** A heading for a section inside a page. */
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) = Words(text, 19.sp, modifier, heading = true)

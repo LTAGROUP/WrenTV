@@ -855,6 +855,36 @@ data class TopUser(
     val lastPlayed: String = "",
 )
 
+/** Plays by how they were sent, for one player or viewer. */
+@Serializable
+data class MethodSplit(val name: String = "", val direct: Int = 0, val remux: Int = 0, val transcode: Int = 0) {
+    val total: Int get() = direct + remux + transcode
+}
+
+@Serializable
+data class MonthStat(val month: String = "", val plays: Int = 0, val hours: Double = 0.0, val movies: Int = 0, val episodes: Int = 0)
+
+@Serializable
+data class LibraryPlays(val name: String = "", val plays: Int = 0)
+
+@Serializable
+data class RecentlyAdded(
+    val itemId: String = "",
+    val kind: String = "",
+    val title: String = "",
+    val showId: String? = null,
+    val showTitle: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val year: Int? = null,
+    val posterPath: String? = null,
+    val addedAt: Long = 0,
+)
+
+/** What the server converts video with. */
+@Serializable
+data class HardwareInfo(val kind: String? = null, val h264Encoder: String? = null, val hwDecode: Boolean? = null, val tonemap: String? = null, val dovi: Boolean? = null)
+
 @Serializable
 data class PlayStats(
     val plays: Int = 0,
@@ -869,6 +899,18 @@ data class PlayStats(
     val topMovies: List<TopTitle>? = null,
     val topShows: List<TopTitle>? = null,
     val topUsers: List<TopUser>? = null,
+    val movieHours: Double? = null,
+    val episodeHours: Double? = null,
+    val popularMovies: List<TopTitle>? = null,
+    val popularShows: List<TopTitle>? = null,
+    val peakStreams: Int? = null,
+    val peakAt: Long? = null,
+    val sourceResolutions: List<StatCount>? = null,
+    val streamResolutions: List<StatCount>? = null,
+    val byLibrary: List<LibraryPlays>? = null,
+    val clientMethods: List<MethodSplit>? = null,
+    val userMethods: List<MethodSplit>? = null,
+    val monthly: List<MonthStat>? = null,
 )
 
 @Serializable
@@ -894,6 +936,8 @@ data class LibraryStats(
         val episodes: Int? = null,
         val bytes: Long = 0,
         val plays: Int? = null,
+        val hours: Double? = null,
+        val lastPlayed: String? = null,
     )
 }
 
@@ -990,7 +1034,7 @@ data class ActivityTotals(
 
 /** The machine's and the server's own CPU (percent) and memory (bytes) at a moment. */
 @Serializable
-data class SystemSample(val t: Long = 0, val cpu: Double = 0.0, val mem: Long = 0, val procCpu: Double = 0.0, val procMem: Long = 0)
+data class SystemSample(val t: Long = 0, val cpu: Double = 0.0, val mem: Long = 0, val procCpu: Double = 0.0, val procMem: Long = 0, val netDown: Double? = null, val netUp: Double? = null)
 
 @Serializable
 data class SystemInfo(
@@ -1003,6 +1047,8 @@ data class SystemInfo(
     /** "Container" or "Wren TV": what the second series measures. */
     val procLabel: String? = null,
     val procCpuAvailable: Boolean? = null,
+    val memLimit: Long? = null,
+    val cpuLimit: Double? = null,
 )
 
 @Serializable
@@ -1024,6 +1070,7 @@ data class SystemResponse(
     val samples: List<SystemSample>? = null,
     val info: SystemInfo? = null,
     val uptime: Long? = null,
+    val hardware: HardwareInfo? = null,
 )
 
 @Serializable
@@ -1040,6 +1087,14 @@ data class HistoryRow(
     val startedAt: Long = 0,
     val playedSeconds: Double = 0.0,
     val completed: Boolean = false,
+    val posterPath: String? = null,
+    val videoCopy: Boolean? = null,
+    val height: Int? = null,
+    val streamHeight: Int? = null,
+    val duration: Double? = null,
+    val position: Double? = null,
+    val quality: String? = null,
+    val ip: String? = null,
 )
 
 @Serializable
@@ -1049,6 +1104,7 @@ data class StatsResponse(
     val library: LibraryStats = LibraryStats(),
     val nowPlaying: List<NowPlaying>? = null,
     val recent: List<HistoryRow>? = null,
+    val recentlyAdded: List<RecentlyAdded>? = null,
 )
 
 // Live TV

@@ -630,7 +630,7 @@ private fun BoxScope.LivePicture(preview: LivePreview, ch: LiveChannel) {
     val alpha by animateFloatAsState(if (preview.showing) 1f else 0f, label = "preview")
     AndroidView(
         factory = { ctx ->
-            (android.view.LayoutInflater.from(ctx).inflate(com.wrentv.tv.R.layout.live_preview, null) as PlayerView).apply {
+            (android.view.LayoutInflater.from(ctx).inflate(com.wrentv.core.R.layout.live_preview, null) as PlayerView).apply {
                 isFocusable = false
                 player = preview.player
             }

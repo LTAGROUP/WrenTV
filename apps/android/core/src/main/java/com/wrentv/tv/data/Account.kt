@@ -157,6 +157,12 @@ class AccountClient(info: SupabaseInfo) {
         return s
     }
 
+    /** Deletes the account for good. Signs in first, so only its password can. */
+    suspend fun deleteAccount(email: String, password: String) {
+        val fresh = try { signIn(email, password) } catch (e: WrenTVException) { throw if (e.status == 400) WrenTVException("That password isn’t right.", 400) else e }
+        request("/functions/v1/delete-account", buildJsonObject { put("password", password) }, fresh.accessToken)
+    }
+
     /** Returns null when the account must confirm its email before signing in. */
     suspend fun signUp(email: String, password: String, name: String): AccountSession? {
         val text = request("/auth/v1/signup", buildJsonObject {

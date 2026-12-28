@@ -278,3 +278,13 @@ fun WrenField(
 /** A tick, for whichever choice is on. */
 @Composable
 fun Tick(size: Dp = 18.dp, tint: Color = Wren.ember) = Symbol(Icons.Rounded.Check, size, tint)
+
+/** "4.2 GB". */
+fun formatBytes(b: Long): String {
+    if (b < 1024) return "$b B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var v = b / 1024.0
+    var i = 0
+    while (v >= 1000 && i < units.lastIndex) { v /= 1024; i++ }
+    return if (v >= 100) "%.0f %s".format(v, units[i]) else "%.1f %s".format(v, units[i])
+}
