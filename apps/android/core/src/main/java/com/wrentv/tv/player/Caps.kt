@@ -46,6 +46,9 @@ object DeviceCaps {
         C.ENCODING_DOLBY_TRUEHD to "truehd",
     )
 
+    /** The server's name for a video format, or null for one it never sends as it is. */
+    fun videoCodec(mime: String?): String? = videoTypes[mime]
+
     private var decoders: Set<String>? = null
 
     /** "auto" (what the display reports), "on" or "off": set in Settings when a TV's HDR isn't detected. */
@@ -82,12 +85,13 @@ object DeviceCaps {
     /**
      * Passthrough is checked on every call, not cached: it follows the audio
      * output, so turning a receiver off or switching inputs changes it.
-     * [exclude] drops audio codecs that already failed to play here.
+     * [exclude] drops audio codecs that already failed to play here,
+     * [excludeVideo] video ones; [convert] asks for everything converted.
      */
-    fun current(context: Context, exclude: Set<String> = emptySet()): ClientCaps {
+    fun current(context: Context, exclude: Set<String> = emptySet(), excludeVideo: Set<String> = emptySet(), convert: Boolean = false): ClientCaps {
         val types = decoders ?: MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { !it.isEncoder }
             .flatMap { it.supportedTypes.map(String::lowercase) }.toSet().also { decoders = it }
-        val video = videoTypes.filterKeys { it in types }.values.distinct()
+        val video = videoTypes.filterKeys { it in types }.values.distinct() - excludeVideo
         val audio = audioTypes.filterKeys { it in types }.values.toMutableSet()
         runCatching {
             val caps = AudioCapabilities.getCapabilities(context, AudioAttributes.DEFAULT, null)
@@ -114,6 +118,7 @@ object DeviceCaps {
             // Not FLAC: Android's decoder fails where each HLS segment's
             // separately encoded FLAC stream restarts its frame numbers.
             audioFallback = "aac",
+            forceTranscode = convert,
         )
     }
 }

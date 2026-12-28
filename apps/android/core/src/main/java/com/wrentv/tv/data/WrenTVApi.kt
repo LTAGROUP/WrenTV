@@ -91,6 +91,15 @@ suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
     cont.invokeOnCancellation { runCatching { cancel() } }
 }
 
+/**
+ * Makes the call and hands its answer to [block], all off the main thread.
+ * Closing an answer that wasn't read to the end writes to the connection, and
+ * over HTTPS Android stops an app that does that on the main thread. Being
+ * cancelled halfway closes it early too, so nothing here should [await] a call
+ * on the main thread and close it there.
+ */
+suspend fun <T> Call.read(block: suspend (Response) -> T): T = withContext(Dispatchers.IO) { await().use { block(it) } }
+
 private val jsonType = "application/json".toMediaType()
 
 /** Thin async client for the Wren TV server API. */
@@ -117,9 +126,8 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
         auth?.let { b.header("Authorization", "Bearer ${it.token()}") }
         val rb = body?.toString()?.toRequestBody(jsonType) ?: if (method == "GET" || method == "DELETE") null else "".toRequestBody(jsonType)
         b.method(method, rb)
-        val resp = http.newCall(b.build()).await()
-        return resp.use { r ->
-            val text = withContext(Dispatchers.IO) { r.body?.string() ?: "" }
+        return http.newCall(b.build()).read { r ->
+            val text = r.body?.string() ?: ""
             if (r.code >= 400) {
                 val e = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
                 fun said(k: String) = runCatching { e?.get(k)?.jsonPrimitive?.content }.getOrNull()
@@ -277,15 +285,12 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     suspend fun theme(id: String, into: java.io.File): java.io.File? {
         val b = Request.Builder().url(url("/api/items/$id/theme")).header("X-WrenTV-Client", CLIENT_NAME).header("X-WrenTV-Device", Client.deviceId)
         auth?.let { b.header("Authorization", "Bearer ${it.token()}") }
-        val resp = Http.client.newCall(b.build()).await()
-        return resp.use { r ->
-            if (!r.isSuccessful) return@use null
-            withContext(Dispatchers.IO) {
-                into.parentFile?.mkdirs()
-                val tmp = java.io.File(into.path + ".part")
-                r.body?.byteStream()?.use { input -> tmp.outputStream().use { input.copyTo(it) } } ?: return@withContext null
-                if (tmp.renameTo(into)) into else null
-            }
+        return Http.client.newCall(b.build()).read { r ->
+            if (!r.isSuccessful) return@read null
+            into.parentFile?.mkdirs()
+            val tmp = java.io.File(into.path + ".part")
+            r.body?.byteStream()?.use { input -> tmp.outputStream().use { input.copyTo(it) } } ?: return@read null
+            if (tmp.renameTo(into)) into else null
         }
     }
     suspend fun discoverHome(): DiscoverHome = get("/api/discover/home")
@@ -350,8 +355,8 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     suspend fun subtitleText(path: String): Pair<String, Boolean> {
         val b = Request.Builder().url(absolute(path)).header("X-WrenTV-Client", CLIENT_NAME).header("X-WrenTV-Device", Client.deviceId)
         auth?.let { b.header("Authorization", "Bearer ${it.token()}") }
-        return Http.client.newCall(b.build()).await().use { r ->
-            val text = withContext(Dispatchers.IO) { r.body?.string() ?: "" }
+        return Http.client.newCall(b.build()).read { r ->
+            val text = r.body?.string() ?: ""
             if (r.code >= 400) throw WrenTVException(r.message.ifEmpty { "HTTP ${r.code}" }, r.code)
             text to (r.header("X-Subtitle-Complete") != "false")
         }
@@ -398,7 +403,7 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     suspend fun streamState(path: String): StreamState = try {
         val req = Request.Builder().url(absolute(path)).header("Range", "bytes=0-0")
             .header("X-WrenTV-Client", CLIENT_NAME).header("X-WrenTV-Device", Client.deviceId).build()
-        Http.slow.newCall(req).await().use {
+        Http.slow.newCall(req).read {
             when (it.code) {
                 404, 410 -> StreamState.Gone
                 503 -> StreamState.Away

@@ -21,6 +21,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -205,6 +206,10 @@ class PlayerController(
     private val viewer = downloads.viewer
     /** Audio codecs the server sent that didn't play here; they're converted to AAC instead. */
     private val failedAudio = mutableSetOf<String>()
+    /** Video codecs this device's decoders took on and then failed at (HEVC in 10-bit, often). */
+    private val failedVideo = mutableSetOf<String>()
+    /** Something the server had already converted didn't play either: it converts everything. */
+    private var convertAll = false
     private var startedAt = 0.0
     private val recovery = RecoveryLimit()
     /** A broken stream is being started again; further errors are the same break. */
@@ -296,7 +301,8 @@ class PlayerController(
                 val audioOutput = error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
                 if (audioOutput && fallBackFromAudio()) return
-                failed(error.message ?: "Playback failed")
+                if (fallBackFromDecoder(error)) return
+                failed(describe(error), error.message)
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -367,7 +373,7 @@ class PlayerController(
         while (true) {
             if (stopped) return
             resp = try {
-                api.play(itemId, PlayRequest(fileId = fileId, audioIndex = audioIndex, caps = DeviceCaps.current(context, failedAudio),
+                api.play(itemId, PlayRequest(fileId = fileId, audioIndex = audioIndex, caps = DeviceCaps.current(context, failedAudio, failedVideo, convertAll),
                     retry = retry, failedFileId = failed)).also { retry = false; failed = null }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -639,6 +645,8 @@ class PlayerController(
     /** Another file: its tracks are its own, and a subtitle that fitted the last one may not fit this. */
     private fun forgetFile() {
         audioIndex = null
+        failedVideo.clear()
+        convertAll = false
         val found = !subtitleIsAuto && (subtitleKey?.drop(1)?.toIntOrNull() ?: 0) >= ONLINE_SUBTITLE_INDEX
         // Off stays off, and one picked from online stays on.
         if (subtitleChosen && (subtitleKey == null || found)) return
@@ -962,13 +970,13 @@ class PlayerController(
      * A server that stopped answering is waited for instead, since the file
      * did nothing wrong.
      */
-    private fun failed(message: String) {
+    private fun failed(message: String, detail: String? = null) {
         if (phase != Phase.Playing || recovering) return
         if (isOffline) {
             phase = Phase.Failed(message)
             return
         }
-        val a = api ?: return fail(message)
+        val a = api ?: return fail(message, detail)
         recovering = true
         val id = itemId
         val sid = sessionId
@@ -994,7 +1002,7 @@ class PlayerController(
             }
             // Reported with the next play, whether it's this retry or Try Again.
             failedFile = fileId
-            if (recovery.allow(now())) retry() else fail(message)
+            if (recovery.allow(now())) retry() else fail(message, detail)
         }
     }
 
@@ -1037,13 +1045,16 @@ class PlayerController(
         }
     }
 
-    /** Gives up on this stream, telling the server why. */
-    private fun fail(message: String) {
+    /**
+     * Gives up on this stream, telling the server why. It gets the player's own
+     * words ([detail]): it learns from them what this device can't play.
+     */
+    private fun fail(message: String, detail: String? = null) {
         if (sessionId != null) {
             val id = itemId
             val pos = spot
             val dur = duration
-            val health = health(message)
+            val health = health(detail ?: message)
             api?.let { a -> appScope.launch { a.reportProgress(id, pos, dur, health = health) } }
         }
         phase = Phase.Failed(message)
@@ -1079,6 +1090,42 @@ class PlayerController(
         failedAudio += codec
         restart()
         return true
+    }
+
+    /**
+     * A decoder that gave up would do the same with the same stream, so the
+     * server is asked to convert what failed instead of sending it again. False
+     * when there is nothing left to convert.
+     */
+    private fun fallBackFromDecoder(error: PlaybackException): Boolean {
+        if (isOffline || phase != Phase.Playing || response == null) return false
+        val e = error as? ExoPlaybackException ?: return false
+        if (e.type != ExoPlaybackException.TYPE_RENDERER || error.errorCode !in DECODER_ERRORS) return false
+        val mime = e.rendererFormat?.sampleMimeType
+        if (MimeTypes.isAudio(mime) && fallBackFromAudio()) return true
+        if (response?.decision?.method == "transcode") return false
+        val video = DeviceCaps.videoCodec(mime)
+        // The server converts to H.264, so ruling that out says nothing new.
+        if (video != null && video != "h264" && failedVideo.add(video)) {
+            android.util.Log.w("WrenPlayer", "$video didn't decode; asking for it converted")
+        } else if (!convertAll) {
+            android.util.Log.w("WrenPlayer", "$mime didn't decode; asking for everything converted")
+            convertAll = true
+        } else {
+            return false
+        }
+        restart()
+        return true
+    }
+
+    /** ExoPlayer's own messages mean nothing to someone on the couch; the details are in the log. */
+    private fun describe(error: PlaybackException): String = when (error.errorCode) {
+        in DECODER_ERRORS -> "This device couldn’t play this version. Another one may work."
+        in 2000..2999 -> "The stream stopped coming through."
+        in 3000..3999 -> "This version couldn’t be read. Another one may work."
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED, PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ->
+            "The sound couldn’t be played on this device."
+        else -> "Something went wrong during playback."
     }
 
     private fun groups(type: Int): List<Tracks.Group> = player.currentTracks.groups.filter { it.type == type }
@@ -1289,6 +1336,9 @@ class PlayerController(
         return parts.joinToString(" · ")
     }
 }
+
+/** A decoder failing or refusing what it was given (4001 to 4005), rather than one taken by another app. */
+private val DECODER_ERRORS = PlaybackException.ERROR_CODE_DECODER_INIT_FAILED..PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
 
 /** Pictures of text (Blu-ray, DVD, broadcast). */
 fun isPicture(codec: String?): Boolean = codec in setOf("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub")

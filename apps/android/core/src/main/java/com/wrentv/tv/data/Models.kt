@@ -596,6 +596,8 @@ data class ClientCaps(
     val needsSdr: Boolean = false,
     val maxKbps: Int = 0,
     val audioFallback: String? = null,
+    /** Nothing in the file can be played as it is: the server converts all of it. */
+    val forceTranscode: Boolean = false,
 )
 
 @Serializable

@@ -3,10 +3,8 @@ package com.wrentv.tv.data
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
@@ -132,8 +130,8 @@ class AccountClient(info: SupabaseInfo) {
         val b = Request.Builder().url("$url$path").header("apikey", key)
             .post(body.toString().toRequestBody("application/json".toMediaType()))
         bearer?.let { b.header("Authorization", "Bearer $it") }
-        return Http.client.newCall(b.build()).await().use { r ->
-            val text = withContext(Dispatchers.IO) { r.body?.string() ?: "" }
+        return Http.client.newCall(b.build()).read { r ->
+            val text = r.body?.string() ?: ""
             if (r.code >= 400) {
                 val e = runCatching { json.decodeFromString<ErrorResponse>(text) }.getOrNull()
                 val msg = e?.msg ?: e?.error_description ?: e?.message ?: e?.error ?: "HTTP ${r.code}"
@@ -191,16 +189,16 @@ class AccountClient(info: SupabaseInfo) {
             .addQueryParameter("id", "eq.$serverId")
             .addQueryParameter("select", "local_urls,public_url,remote_url").build()
         val req = Request.Builder().url(u).header("apikey", key).header("Authorization", "Bearer $accessToken").build()
-        Http.client.newCall(req).await().use { r ->
-            if (r.code != 200) return null
-            json.decodeFromString<List<ServerAddresses>>(withContext(Dispatchers.IO) { r.body!!.string() }).firstOrNull()
+        Http.client.newCall(req).read { r ->
+            if (r.code != 200) return@read null
+            json.decodeFromString<List<ServerAddresses>>(r.body!!.string()).firstOrNull()
         }
     }.getOrNull()
 
     private suspend fun get(path: String, bearer: String): String {
         val req = Request.Builder().url("$url$path").header("apikey", key).header("Authorization", "Bearer $bearer").build()
-        return Http.client.newCall(req).await().use { r ->
-            val text = withContext(Dispatchers.IO) { r.body?.string() ?: "" }
+        return Http.client.newCall(req).read { r ->
+            val text = r.body?.string() ?: ""
             if (r.code >= 400) throw WrenTVException("Couldn't load your servers", r.code)
             text
         }
@@ -279,8 +277,8 @@ class AccountClient(info: SupabaseInfo) {
         val b = Request.Builder().url(u).header("apikey", key).header("Authorization", "Bearer $bearer")
             .method(method, body?.toString()?.toRequestBody("application/json".toMediaType()))
         if (method != "GET") b.header("Prefer", "return=representation")
-        return Http.client.newCall(b.build()).await().use { r ->
-            val text = withContext(Dispatchers.IO) { r.body?.string() ?: "" }
+        return Http.client.newCall(b.build()).read { r ->
+            val text = r.body?.string() ?: ""
             if (r.code >= 400) {
                 val e = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
                 // 23505: that row exists already.
