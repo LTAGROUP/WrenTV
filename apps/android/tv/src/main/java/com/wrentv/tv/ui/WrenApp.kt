@@ -210,6 +210,7 @@ private fun Main(state: AppState, nav: Navigator) {
     val bar = remember { TopBarState() }
     val ambient = remember { AmbientState() }
     val route = nav.current
+    ambient.quiet = route is Route.Catalog || route is Route.LibraryTitles || route is Route.GenreItems || route == Route.Search
     BackHandler(enabled = nav.stack.isNotEmpty() || nav.tab != Route.Home) { nav.back() }
     ExitOnDoubleBack(nav)
     OpenLinks(state, nav)

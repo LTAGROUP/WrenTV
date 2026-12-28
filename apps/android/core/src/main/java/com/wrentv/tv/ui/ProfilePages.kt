@@ -210,7 +210,7 @@ fun <T : Any> holdLast(now: T?): T? {
 
 /** Nothing under this is touched. */
 @Composable
-private fun Modifier.blockTouches(): Modifier = clickable(remember { MutableInteractionSource() }, null, enabled = true) {}.focusProperties { canFocus = false }
+private fun Modifier.blockTouches(): Modifier = if (tv) this else focusProperties { canFocus = false }.clickable(remember { MutableInteractionSource() }, null) {}
 
 @Composable
 private fun ProfilePages(state: AppState, start: ProfilePage, say: (String) -> Unit) {
@@ -452,8 +452,8 @@ private fun EditPage(
     val manages = state.profiles.canManage
     val finish = if (draft.isNew) if (tv) "Create profile" else "Create" else "Save"
     val face = @Composable { size: Dp ->
-        Press(pick, shape = if (tv) CircleShape else RoundedCornerShape(20.dp), label = "Change monster") {
-            ProfileFace(draft.avatar, draft.color, draft.name, size, blinks = true)
+        Box {
+            Press(pick, if (tv && !draft.isNew) Modifier.focusFirst() else Modifier, label = "Change monster") { ProfileFace(draft.avatar, draft.color, draft.name, size, blinks = true) }
             FaceBadge(Icons.Rounded.Edit, 34.dp, Modifier.align(Alignment.BottomEnd))
         }
     }
@@ -506,7 +506,7 @@ private fun EditPage(
         Row(Modifier.fillMaxSize().padding(horizontal = 80.dp), horizontalArrangement = Arrangement.spacedBy(44.dp)) {
             Column(Modifier.width(230.dp).align(Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
                 Words(if (draft.isNew) "New profile" else "Edit profile", 27.sp, Modifier.padding(bottom = 18.dp), heading = true)
-                Box(if (draft.isNew) Modifier else Modifier.focusFirst()) { face(150.dp) }
+                face(150.dp)
                 Words(change, 15.sp, Modifier.padding(top = 8.dp, bottom = 16.dp), color = Wren.emberText, weight = FontWeight.Medium)
                 Capsule(finish, save, primary = true, icon = Icons.Rounded.Check, enabled = !busy && draft.named)
                 Problem(error)

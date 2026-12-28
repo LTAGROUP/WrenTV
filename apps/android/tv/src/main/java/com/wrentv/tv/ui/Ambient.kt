@@ -55,7 +55,11 @@ class AmbientState {
     var wash by mutableStateOf<String?>(null)
         private set
 
+    /** A page of posters keeps its faint wash: bright art behind it would drown the names under them. */
+    var quiet = false
+
     fun show(route: String, backdrop: String?, entry: HeroEntry? = null) {
+        if (quiet) return
         if (route != this.route) wash = null
         if (entry != null) {
             this.route = route

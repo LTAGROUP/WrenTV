@@ -1,5 +1,6 @@
 package com.wrentv.tv.ui.screens
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -178,7 +179,9 @@ private fun DetailPage(item: Item, loaded: Loaded<ItemDetail>, extras: Extras?, 
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // The artwork stays put behind everything and dims as the page scrolls.
-        val dim by animateFloatAsState(if (list.firstVisibleItemIndex > 0) 0.3f else 1f, tween(300), label = "dim")
+        val dim by animateFloatAsState(
+            // In steps, so it only animates when the page has really moved on.
+            when { list.firstVisibleItemIndex > 0 -> 0.22f; list.firstVisibleItemScrollOffset > with(LocalDensity.current) { 120.dp.roundToPx() } -> 0.4f; else -> 1f }, tween(300), label = "dim")
         Box(Modifier.fillMaxSize().alpha(dim)) {
             RemoteImage(state.api?.imageUrl(backdrop, "w1280"), Modifier.fillMaxSize(), alignment = Alignment.TopCenter)
             HeroScrim(Modifier.fillMaxSize())

@@ -1,5 +1,11 @@
 package com.wrentv.tv.ui
 
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -138,10 +144,18 @@ fun TvTextField(
             keyboardController?.show()
         }
     }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    val typing = androidx.compose.foundation.layout.WindowInsets.isImeVisible
     fun finish() {
         editing = false
         keyboardController?.hide()
         runCatching { outer.requestFocus() }
+    }
+    // Back closes the keyboard without telling the field, which would keep the remote.
+    var typed by remember { mutableStateOf(false) }
+    LaunchedEffect(typing, editing) {
+        if (!editing) typed = false else if (typing) typed = true else if (typed) finish()
     }
     Column(modifier.width(width)) {
         if (label.isNotEmpty()) Words(label, 14.sp, Modifier.padding(start = 4.dp, bottom = 6.dp), color = Wren.secondary)
@@ -185,6 +199,11 @@ fun TvTextField(
                         .border(2.dp, Wren.ember, RoundedCornerShape(12.dp))
                         .background(Wren.surfaceHigh, RoundedCornerShape(12.dp))
                         .focusRequester(field)
+                        // With no keyboard up, up and down move on as they do anywhere else.
+                        .onPreviewKeyEvent { e ->
+                            val way = when (e.key) { Key.DirectionDown -> FocusDirection.Down; Key.DirectionUp -> FocusDirection.Up; else -> null }
+                            if (typing || way == null || e.type != KeyEventType.KeyDown) false else { focus.moveFocus(way); true }
+                        }
                         // Compose reports "unfocused" once on attach; only a real focus loss ends editing.
                         .onFocusChanged {
                             if (it.isFocused) hadFocus = true
