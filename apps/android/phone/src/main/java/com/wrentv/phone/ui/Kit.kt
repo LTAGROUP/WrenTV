@@ -1,5 +1,12 @@
 package com.wrentv.phone.ui
 
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -134,8 +141,14 @@ val LocalCloseMenu = compositionLocalOf<() -> Unit> { {} }
 @Composable
 fun PopMenu(open: Boolean, close: () -> Unit, width: Dp = 280.dp, offset: DpOffset = DpOffset(0.dp, 6.dp), content: @Composable ColumnScope.() -> Unit) {
     if (open) DisposableEffect(Unit) { menus++; onDispose { menus-- } }
+    // Lined up with what it's beside, but never against the edge of the screen.
+    var left by remember { mutableFloatStateOf(0f) }
+    Spacer(Modifier.onGloballyPositioned { left = it.positionInWindow().x })
+    val x = with(LocalDensity.current) { left.toDp() }
+    val margin = 12.dp
+    val shift = x.coerceIn(margin, (LocalConfiguration.current.screenWidthDp.dp - width - margin).coerceAtLeast(margin)) - x
     DropdownMenu(
-        open, close, Modifier.width(width).heightIn(max = 560.dp), offset = offset, shape = RoundedCornerShape(20.dp), containerColor = MenuGround,
+        open, close, Modifier.width(width).heightIn(max = (LocalConfiguration.current.screenHeightDp - 130).coerceAtLeast(240).dp), offset = DpOffset(offset.x + shift, offset.y), shape = RoundedCornerShape(20.dp), containerColor = MenuGround,
         tonalElevation = 0.dp, shadowElevation = 14.dp, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
     ) {
         CompositionLocalProvider(LocalCloseMenu provides close) { Column(Modifier.padding(horizontal = 8.dp), content = content) }
@@ -468,5 +481,14 @@ fun BoxScope.FloatingBack() {
     val nav = LocalNavigator.current
     // A page opened from a tablet's menu has nothing to go back to.
     if (nav.stack().isEmpty()) return
+    if (!LocalTopMenu.current) TopShade(104.dp)
     RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", { nav.back() }, Modifier.align(Alignment.TopStart).pageTop().padding(start = metrics().gutter - 4.dp, top = 6.dp), size = 42.dp, solid = true)
+}
+
+/** Darkens the top of a phone's page once it has scrolled, so the clock and what floats there stay readable over it. */
+@Composable
+fun BoxScope.TopShade(height: Dp) {
+    val shown by animateFloatAsState(if (LocalPageScroll.current.solid) 1f else 0f, tween(220), label = "shade")
+    if (shown > 0f) Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(height).graphicsLayer { alpha = shown }
+        .background(Brush.verticalGradient(0f to Wren.background.copy(alpha = 0.94f), 0.62f to Wren.background.copy(alpha = 0.72f), 1f to Color.Transparent)))
 }

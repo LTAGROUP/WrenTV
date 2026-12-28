@@ -57,7 +57,8 @@ fun StudioTiles(studios: List<Studio>) {
 fun StudioLogo(studio: Studio, width: Dp, modifier: Modifier = Modifier) {
     val api = LocalAppState.current.api
     Box(modifier.size(width, width / 2).clip(RoundedCornerShape(12.dp)).background(Color(0xFFF1EDE4)), contentAlignment = Alignment.Center) {
-        if (studio.logoPath != null) RemoteImage(api?.imageUrl(studio.logoPath, "w300"), Modifier.fillMaxSize().padding(width * 0.14f), ContentScale.Fit)
+        var broken by remember(studio.logoPath) { mutableStateOf(false) }
+        if (studio.logoPath != null && !broken) coil3.compose.AsyncImage(api?.imageUrl(studio.logoPath, "w300"), studio.name, Modifier.fillMaxSize().padding(width * 0.14f), contentScale = ContentScale.Fit, onError = { broken = true })
         else Words(studio.name, 14.sp, Modifier.padding(8.dp), color = Wren.ink, weight = FontWeight.SemiBold, align = TextAlign.Center, lines = 2)
     }
 }
@@ -81,7 +82,7 @@ fun StudioScreen(id: Int, name: String) {
         LazyColumn(Modifier.fillMaxSize(), list, verticalArrangement = Arrangement.spacedBy(28.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
             item("header") {
                 HeroBox(c?.backdropPath, small = true) {
-                    StudioLogo(Studio(id, c?.name ?: name, c?.logoPath), 170.dp, Modifier.padding(bottom = 18.dp))
+                    StudioLogo(Studio(id, c?.name?.ifBlank { null } ?: name, c?.logoPath), 170.dp, Modifier.padding(bottom = 18.dp))
                     Eyebrow("Studio")
                     Words(c?.name ?: name, m.heroTitle.sp, heading = true, lines = 2, align = heroAlign())
                     listOfNotNull(c?.headquarters, c?.originCountry).filter { it.isNotBlank() }.takeIf { it.isNotEmpty() }?.let { Words(it.joinToString(" · "), 14.sp, Modifier.padding(top = 8.dp), color = Wren.cream.copy(alpha = 0.8f), align = heroAlign()) }

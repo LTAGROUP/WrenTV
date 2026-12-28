@@ -1,5 +1,9 @@
 package com.wrentv.phone.ui
 
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -86,8 +90,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Sizes that change between phones and tablets. */
-class Metrics(val compact: Boolean, val scale: Float = 1f) {
-    val gutter: Dp get() = if (compact) 16.dp else 28.dp
+class Metrics(val compact: Boolean, val scale: Float = 1f, side: Dp = 0.dp) {
+    /** The margin at a page's sides, wider beside a camera on a phone held sideways. */
+    val gutter: Dp = maxOf(if (compact) 16.dp else 28.dp, side + 8.dp)
     /** Posters and tiles scale with the poster size setting. */
     val poster: Dp get() = (if (compact) 112.dp else 150.dp) * scale
     val landscape: Dp get() = (if (compact) 250.dp else 280.dp) * scale
@@ -107,6 +112,7 @@ fun metrics(): Metrics = Metrics(
         "large" -> 1.25f
         else -> 1f
     },
+    WindowInsets.displayCutout.asPaddingValues().let { maxOf(it.calculateLeftPadding(LayoutDirection.Ltr), it.calculateRightPadding(LayoutDirection.Ltr)) },
 )
 
 // The page's frame

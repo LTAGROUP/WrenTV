@@ -174,7 +174,7 @@ private fun NowPart() {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Words("Server", 19.sp, heading = true)
         Words(sys?.uptime?.let { "Up ${uptime(it)}" }.orEmpty(), 13.sp, Modifier.weight(1f), color = Wren.secondary, lines = 1)
-        Segments(listOf("1h" to "1h", "6h" to "6h", "24h" to "24h"), range, Modifier.width(150.dp)) { range = it }
+        Segments(listOf("1h" to "1h", "6h" to "6h", "24h" to "24h"), range) { range = it }
     }
     val s = sys
     if (s == null) { if (sysFailed) Quiet("System figures are unavailable.") else Loading(Modifier.fillMaxWidth().height(120.dp)) } else ServerPart(s)

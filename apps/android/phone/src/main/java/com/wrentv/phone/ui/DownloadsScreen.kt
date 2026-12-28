@@ -81,14 +81,15 @@ private fun DownloadRow(x: OfflineItem, line: Boolean, remove: () -> Unit) {
             Words(if (wide) x.subtitle ?: x.displayTitle else x.displayTitle, 15.5.sp, weight = FontWeight.Medium, lines = 2)
             val size = if (x.size > 0) formatBytes(x.size) else null
             val status = when (x.status) {
-                OfflineItem.Status.DONE -> listOfNotNull(size, x.label).joinToString(" · ")
+                // The label of a version ends in its size already.
+                OfflineItem.Status.DONE -> x.label?.takeIf { " MB" in it || " GB" in it } ?: listOfNotNull(size, x.label).joinToString(" · ")
                 OfflineItem.Status.WAITING -> "Waiting"
                 OfflineItem.Status.PREPARING -> "Preparing…"
                 OfflineItem.Status.DOWNLOADING -> if (size != null) "${formatBytes(x.received)} of $size" else "Downloading…"
                 OfflineItem.Status.PAUSED -> "Paused"
                 OfflineItem.Status.FAILED -> x.message ?: "Failed"
             }
-            Words(status, 13.sp, color = if (x.status == OfflineItem.Status.FAILED) Wren.bad else Wren.secondary, lines = 2)
+            Words(status.replaceFirstChar { it.uppercase() }, 13.sp, color = if (x.status == OfflineItem.Status.FAILED) Wren.bad else Wren.secondary, lines = 2)
             if (x.status == OfflineItem.Status.DOWNLOADING || x.status == OfflineItem.Status.PAUSED) Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp).background(Wren.cream.copy(alpha = 0.16f), CircleShape)) {
                 Box(Modifier.fillMaxWidth(x.fraction.coerceIn(0f, 1f)).height(3.dp).background(Wren.ember, CircleShape))
             }

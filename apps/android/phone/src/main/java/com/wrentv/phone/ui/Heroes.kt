@@ -127,14 +127,14 @@ fun HeroBox(backdrop: String?, modifier: Modifier = Modifier, small: Boolean = f
     val state = LocalAppState.current
     val m = metrics()
     val page = LocalConfiguration.current.screenHeightDp.dp
-    val least = min(if (small) 470.dp else if (m.compact) 610.dp else 600.dp, page * (if (small) 0.56f else if (m.compact) 0.74f else 0.72f)).coerceAtLeast(320.dp)
+    val least = min(if (small) 470.dp else if (m.compact) 610.dp else 600.dp, page * (if (small) 0.56f else if (m.compact) 0.74f else 0.72f)).coerceAtLeast(if (page < 480.dp) 240.dp else 320.dp)
     Box(modifier.fillMaxWidth().heightIn(min = least), contentAlignment = if (m.compact) Alignment.BottomCenter else Alignment.BottomStart) {
         Box(Modifier.matchParentSize().heroFade()) {
             if (art != null) art()
             else Crossfade(backdrop, animationSpec = tween(800), label = "art") { b -> if (b != null) RemoteImage(state.api?.imageUrl(b, "w1280"), Modifier.fillMaxSize(), ground = Color.Transparent) }
         }
         Column(
-            Modifier.padding(horizontal = m.gutter).padding(top = if (tall && m.compact) 250.dp else 140.dp, bottom = 14.dp).widthIn(max = if (m.compact) 480.dp else 540.dp)
+            Modifier.padding(horizontal = m.gutter).padding(top = if (page < 480.dp) 66.dp else if (tall && m.compact) 250.dp else 140.dp, bottom = 14.dp).widthIn(max = if (m.compact) 480.dp else 540.dp)
                 .then(if (m.compact) Modifier.fillMaxWidth() else Modifier),
             horizontalAlignment = if (m.compact) Alignment.CenterHorizontally else Alignment.Start, content = words,
         )

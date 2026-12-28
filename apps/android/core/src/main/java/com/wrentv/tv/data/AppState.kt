@@ -390,6 +390,11 @@ class AppState(context: Context) {
         server = info
         accessIssue = null
         store.serverUrl = url.toString()
+        // Still signed in, when the app opened while the server couldn't be reached.
+        store.token(key(url))?.let {
+            finishSignIn(url, TokenSource(it), null, key(url))
+            return info
+        }
         // Already signed in to this server's account service (e.g. from another server)?
         if (info.usesAccounts) {
             store.session(accounts.storeKey)?.let { serverSignIn(url, info.serverId, it) }

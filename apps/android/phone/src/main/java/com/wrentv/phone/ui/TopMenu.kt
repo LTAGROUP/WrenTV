@@ -96,7 +96,7 @@ fun TopMenu(tabs: List<Tab>, scroll: PageScroll) {
                 size = size.copy(height = size.height + 30.dp.toPx()), alpha = 1 - solid)
             drawRect(Wren.background, alpha = solid)
             drawRect(Color.White.copy(alpha = 0.07f), topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - 1.dp.toPx()), size = size.copy(height = 1.dp.toPx()), alpha = solid)
-        }.statusBarsPadding().height(TopMenuHeight).padding(horizontal = 28.dp),
+        }.statusBarsPadding().height(TopMenuHeight).padding(horizontal = metrics().gutter),
     ) {
         Row(Modifier.fillMaxWidth().height(TopMenuHeight), verticalAlignment = Alignment.CenterVertically) {
             Press({ nav.open(Tab.Home) }, RectClip, label = "Wren TV, Home", ring = false, shape = RoundedCornerShape(8.dp)) { Lockup(26.dp, Modifier.padding(vertical = 6.dp)) }

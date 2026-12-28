@@ -93,6 +93,7 @@ fun BoxScope.HomeSearchBar() {
             SearchResults(q, Modifier.statusBarsPadding().padding(top = 58.dp).imePadding())
         }
     }
+    TopShade(118.dp)
     if (open && q.length < 2) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).pointerInput(Unit) { detectTapGestures { close() } })
     Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp).widthIn(max = 620.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
