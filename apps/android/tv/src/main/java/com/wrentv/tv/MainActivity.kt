@@ -63,9 +63,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var backDown = false
+
+    /**
+     * Back is the page's, always. Left to the views, one that arrives just after
+     * a menu closes only moves focus outward, leaving the remote nowhere.
+     */
+    private fun back(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) { backDown = true; return true }
+        val whole = backDown && !event.isCanceled
+        backDown = false
+        if (whole) {
+            UiSounds.enabled = state.uiSounds
+            UiSounds.play(UiSounds.Kind.Back)
+            onBackPressedDispatcher.onBackPressed()
+        }
+        return true
+    }
+
     /** Clicks for keys the app acted on: no sound when focus is already at an edge. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (Idle.onKey(event.action == KeyEvent.ACTION_DOWN)) return true
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) return back(event)
         val handled = super.dispatchKeyEvent(event)
         if (!handled) return false
         UiSounds.enabled = state.uiSounds
@@ -74,8 +93,6 @@ class MainActivity : ComponentActivity() {
                 if (event.action == KeyEvent.ACTION_DOWN) UiSounds.play(UiSounds.Kind.Move)
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) UiSounds.play(UiSounds.Kind.Select)
-            KeyEvent.KEYCODE_BACK ->
-                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) UiSounds.play(UiSounds.Kind.Back)
         }
         return true
     }
