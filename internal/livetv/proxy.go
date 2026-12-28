@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -326,12 +327,16 @@ func (x *Session) ServeHTTP(w http.ResponseWriter, r *http.Request, file string)
 func (x *Session) servePlaylist(ctx context.Context, w http.ResponseWriter, target string) {
 	resp, err := get(ctx, target, x.userAgent)
 	if err != nil {
-		x.playlistResult(ctx, false)
+		x.playlistResult(ctx, false, netReason(err))
 		http.Error(w, "the channel didn't answer", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
-	x.playlistResult(ctx, resp.StatusCode < 400)
+	why := ""
+	if resp.StatusCode >= 400 {
+		why = refusal(resp, target)
+	}
+	x.playlistResult(ctx, resp.StatusCode < 400, why)
 	if resp.StatusCode >= 400 {
 		http.Error(w, "the provider answered "+resp.Status, http.StatusBadGateway)
 		return
@@ -351,17 +356,24 @@ func (x *Session) servePlaylist(ctx context.Context, w http.ResponseWriter, targ
 
 // playlistResult notes the provider's health from an HLS channel's playlists,
 // which the player asks for every few seconds.
-func (x *Session) playlistResult(ctx context.Context, ok bool) {
+func (x *Session) playlistResult(ctx context.Context, ok bool, why string) {
 	if x.svc == nil || (!ok && ctx.Err() != nil) {
 		return
 	}
 	c := x.svc.Channel(x.ChannelID)
+	fails := int32(0)
+	if !ok {
+		fails = x.fails.Add(1)
+	}
+	if c != nil && fails == 1 {
+		slog.Warn("live TV playlist missed", "channel", x.ChannelID, "source", c.Source, "reason", why)
+	}
 	switch {
 	case c == nil:
 	case ok:
 		x.fails.Store(0)
 		x.svc.sourceUp(c.Source)
-	case x.fails.Add(1) == int32(len(retryDelays)):
+	case fails == int32(len(retryDelays)):
 		x.svc.sourceDown(c.Source)
 	}
 }

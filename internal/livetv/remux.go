@@ -1,13 +1,16 @@
 package livetv
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"sync"
 	"time"
 
@@ -24,6 +27,39 @@ type remuxer struct {
 	once sync.Once
 	err  error
 	done chan struct{}
+}
+
+const (
+	// Many providers send a channel in bursts: ten seconds or so at once, then
+	// nothing until the next. A player close to the newest video runs dry in
+	// between, so it's kept this many seconds behind.
+	liveCushion = 20
+	// How many two-second segments stay available: about a minute.
+	liveSegments = 30
+	// What may wait for ffmpeg, in reads. A provider's opening burst comes
+	// faster than ffmpeg starts, and it's what fills the cushion.
+	remuxChunks = 1024
+)
+
+var targetDuration = regexp.MustCompile(`(?m)^#EXT-X-TARGETDURATION:(\d+)`)
+
+// cushioned tells players how far behind the newest video to play. With less
+// than that there yet they start at the oldest, so a channel starts no later
+// and the cushion fills while it plays.
+func cushioned(playlist []byte) []byte {
+	head := []byte("#EXTM3U\n")
+	if !bytes.HasPrefix(playlist, head) {
+		return playlist
+	}
+	back := liveCushion
+	if m := targetDuration.FindSubmatch(playlist); m != nil {
+		// HLS allows no less than three segments.
+		if n, err := strconv.Atoi(string(m[1])); err == nil {
+			back = max(back, 3*n)
+		}
+	}
+	tags := fmt.Sprintf("#EXT-X-SERVER-CONTROL:HOLD-BACK=%d.0\n#EXT-X-START:TIME-OFFSET=-%d.0\n", back, back)
+	return append(append(head, tags...), playlist[len(head):]...)
 }
 
 var segName = regexp.MustCompile(`^seg\d+\.ts$`)
@@ -75,7 +111,7 @@ func (m *remuxer) run(x *Session) (fed bool, err error) {
 		"-i", "pipe:0",
 		"-map", "0:v:0?", "-map", "0:a:0?",
 		"-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
-		"-f", "hls", "-hls_time", "2", "-hls_list_size", "8",
+		"-f", "hls", "-hls_time", "2", "-hls_list_size", strconv.Itoa(liveSegments),
 		// append_list: a restart carries the playlist on.
 		"-hls_flags", "delete_segments+omit_endlist+independent_segments+append_list+discont_start",
 		"-hls_segment_filename", filepath.Join(m.dir, "seg%05d.ts"),
@@ -85,7 +121,7 @@ func (m *remuxer) run(x *Session) (fed bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	sub := x.svc.subscribe(x.ChannelID, x.cands)
+	sub := x.svc.subscribe(x.ChannelID, x.cands, remuxChunks)
 	defer sub.leave()
 	// Nothing to start ffmpeg for until the channel answers.
 	var first []byte
@@ -150,9 +186,14 @@ func (m *remuxer) serve(ctx context.Context, x *Session, w http.ResponseWriter, 
 				return
 			}
 		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			http.Error(w, "the channel stopped", http.StatusBadGateway)
+			return
+		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "no-store")
-		http.ServeFile(w, r, path)
+		_, _ = w.Write(cushioned(body))
 	case segName.MatchString(name):
 		w.Header().Set("Content-Type", "video/mp2t")
 		http.ServeFile(w, r, filepath.Join(m.dir, name))

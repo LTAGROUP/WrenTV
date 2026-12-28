@@ -99,7 +99,7 @@ func TestViewersShareOneUpstreamAndASlowOneHoldsNobody(t *testing.T) {
 	defer up.Close()
 	s := testService(&Channel{ID: "c", Name: "One", URL: up.URL + "/one.ts", Source: "a"})
 	s.cfg.LiveTV.MaxStreams = 1
-	slow := s.subscribe("c", play(t, s, "slow", "c").cands) // never reads
+	slow := s.subscribe("c", play(t, s, "slow", "c").cands, subscriberChunks) // never reads
 	defer slow.leave()
 	resp := watch(t, play(t, s, "fast", "c")) // the limit counts connections
 	if _, err := io.CopyN(io.Discard, resp.Body, 24<<20); err != nil {

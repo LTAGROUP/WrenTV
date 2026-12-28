@@ -3,13 +3,17 @@ package livetv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/LTAGROUP/wrentv/internal/logbuf"
 	"github.com/LTAGROUP/wrentv/internal/ops"
 	"github.com/LTAGROUP/wrentv/internal/safe"
 )
@@ -70,7 +74,8 @@ type feeds struct {
 }
 
 // subscribe joins a channel's upstream, opening it if nobody is watching.
-func (s *Service) subscribe(key string, cands []candidate) *subscriber {
+// chunks is how far it may fall behind.
+func (s *Service) subscribe(key string, cands []candidate, chunks int) *subscriber {
 	s.feeds.mu.Lock()
 	defer s.feeds.mu.Unlock()
 	if s.feeds.m == nil {
@@ -83,7 +88,7 @@ func (s *Service) subscribe(key string, cands []candidate) *subscriber {
 		s.feeds.m[key] = f
 		safe.Go("live TV upstream", f.run)
 	}
-	sub := &subscriber{f: f, ch: make(chan []byte, subscriberChunks)}
+	sub := &subscriber{f: f, ch: make(chan []byte, chunks)}
 	for _, b := range f.backlog {
 		select {
 		case sub.ch <- b:
@@ -163,7 +168,8 @@ func (f *feed) run() {
 			f.closeLocked()
 		}
 	}()
-	failed := 0 // candidates given up on since one last worked
+	failed := 0  // candidates given up on since one last worked
+	logged := "" // the last failure logged, so retries don't repeat it
 	for i := 0; failed < len(f.cands); i++ {
 		c := f.cands[i%len(f.cands)]
 		worked := false
@@ -173,9 +179,15 @@ func (f *feed) run() {
 				return
 			case <-time.After(retryDelays[try]):
 			}
+			began := time.Now()
 			healthy, err := f.pull(c)
 			if f.ctx.Err() != nil {
 				return
+			}
+			if why := reason(err); healthy || c.source+why != logged {
+				logged = c.source + why
+				slog.Warn("live TV connection lost", "channel", f.key, "source", c.source, "reason", why,
+					"after", time.Since(began).Round(100*time.Millisecond), "open_channels", f.s.openFeeds())
 			}
 			if healthy {
 				worked, try = true, -1
@@ -193,6 +205,78 @@ func (f *feed) run() {
 	}
 }
 
+// lost is why a connection ended: what the viewer is told, and what the log
+// adds to it.
+type lost struct{ say, why string }
+
+func (e *lost) Error() string { return e.say }
+
+func reason(err error) string {
+	var l *lost
+	if errors.As(err, &l) && l.why != "" {
+		return l.why
+	}
+	return err.Error()
+}
+
+// openFeeds counts the channels being read, this one included: a provider
+// that allows fewer is a likely reason for a lost connection.
+func (s *Service) openFeeds() int {
+	s.feeds.mu.Lock()
+	defer s.feeds.mu.Unlock()
+	return len(s.feeds.m)
+}
+
+// netReason is a network error without the address it was for, which holds
+// the provider login.
+func netReason(err error) string {
+	var u *url.Error
+	for errors.As(err, &u) {
+		err = u.Err
+	}
+	return logbuf.Redact(err.Error())
+}
+
+// refusal is a provider's answer in its own words, when it's short text.
+// Everything from the channel's address is taken out, as that has the login.
+func refusal(resp *http.Response, link string) string {
+	out := "the provider answered " + resp.Status
+	if after := resp.Header.Get("Retry-After"); after != "" {
+		out += ", retry after " + after
+	}
+	if !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/plain") {
+		return out
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	text := strings.Join(strings.Fields(strings.ToValidUTF8(string(b), "")), " ")
+	for _, a := range []string{link, resp.Request.URL.String()} {
+		u, err := url.Parse(a)
+		if err != nil {
+			return out
+		}
+		pass, _ := u.User.Password()
+		secrets := append(strings.Split(u.Path, "/"), u.User.Username(), pass)
+		for _, vs := range u.Query() {
+			secrets = append(secrets, vs...)
+		}
+		// Longest first, so one secret inside another leaves nothing behind.
+		slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+		for _, x := range secrets {
+			if len(x) >= 3 {
+				text = strings.ReplaceAll(text, x, "[redacted]")
+			}
+		}
+	}
+	text = logbuf.Redact(text)
+	if r := []rune(text); len(r) > 200 {
+		text = string(r[:200]) + "…"
+	}
+	if text != "" {
+		out += ": " + text
+	}
+	return out
+}
+
 // pull reads the upstream until it ends. healthy says it ran long enough to
 // count as working.
 func (f *feed) pull(c candidate) (healthy bool, err error) {
@@ -200,20 +284,29 @@ func (f *feed) pull(c candidate) (healthy bool, err error) {
 	defer cancel()
 	stall := time.AfterFunc(stallAfter, cancel)
 	defer stall.Stop()
+	// Only the stall timer cancels ctx while the channel is wanted.
+	silent := fmt.Sprintf("nothing arrived for %s", stallAfter)
+	unanswered := func(err error) error {
+		why := netReason(err)
+		if ctx.Err() != nil {
+			why = silent
+		}
+		return &lost{"the channel didn't answer", why}
+	}
 	link, agent, err := c.open(ctx)
 	if err != nil {
-		return false, errors.New("the channel didn't answer")
+		return false, unanswered(err)
 	}
 	if !webURL(link) {
 		return false, errors.New("this channel's address isn't a web address")
 	}
 	resp, err := get(ctx, link, agent)
 	if err != nil {
-		return false, errors.New("the channel didn't answer")
+		return false, unanswered(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return false, errors.New("the provider answered " + resp.Status)
+		return false, &lost{"the provider answered " + resp.Status, refusal(resp, link)}
 	}
 	start := time.Now()
 	buf := make([]byte, 64<<10)
@@ -240,10 +333,16 @@ func (f *feed) pull(c candidate) (healthy bool, err error) {
 			}
 		}
 		if rerr != nil {
-			if rerr == io.EOF {
-				rerr = errors.New("the channel stopped")
+			why := netReason(rerr)
+			switch {
+			case ctx.Err() != nil:
+				why = silent
+			case rerr == io.EOF && !up:
+				why = "the provider closed the connection without sending anything"
+			case rerr == io.EOF:
+				why = "the provider closed the connection"
 			}
-			return time.Since(start) >= healthyAfter, rerr
+			return time.Since(start) >= healthyAfter, &lost{"the channel stopped", why}
 		}
 	}
 }
@@ -323,7 +422,7 @@ func (s *Service) sourceUp(id string) {
 // serveTS passes a continuous MPEG-TS stream through, from the channel's
 // shared upstream. The response stays open while the upstream is reopened.
 func (x *Session) serveTS(ctx context.Context, w http.ResponseWriter) {
-	sub := x.svc.subscribe(x.ChannelID, x.cands)
+	sub := x.svc.subscribe(x.ChannelID, x.cands, subscriberChunks)
 	defer sub.leave()
 	flusher, _ := w.(http.Flusher)
 	started := false
