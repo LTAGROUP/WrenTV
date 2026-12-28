@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,6 +33,8 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		// Apps sign in with a server ticket (POST /api/auth/exchange), not
 		// by sending their account token.
 		"tokenExchange": s.Supa != nil && s.Devices != nil,
+		// Accounts can have several profiles (GET /api/me/profiles).
+		"profiles": true,
 	}
 	if s.Supa != nil {
 		info["supabase"] = map[string]string{"url": config.SupabaseURL, "publishableKey": config.SupabasePublishableKey}
@@ -96,7 +99,8 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.Supa.Claim(r.Context(), tok); err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		// The account service says why in words, such as already having a server.
+		writeErr(w, http.StatusBadGateway, strings.TrimPrefix(err.Error(), "claim_server: "))
 		return
 	}
 	_ = s.DB.UpdateUserProfile(r.Context(), u.ID, u.DisplayName, u.Email, true)
@@ -209,7 +213,11 @@ func (s *Server) handleExchange(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	writeJSON(w, 200, map[string]any{"user": userResponse{p.User, p.Role}, "libraryIds": p.LibraryIDs, "limits": s.limitsFor(p.User)})
+	out := map[string]any{"user": userResponse{p.User, p.Role}, "libraryIds": p.LibraryIDs, "limits": s.limitsFor(p.User)}
+	if !byKey(r) {
+		out["profile"] = profileOf(p.User, p.User.ID)
+	}
+	writeJSON(w, 200, out)
 }
 
 // ---------- local user management (admin) ----------
@@ -224,6 +232,8 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		*db.User
 		LibraryIDs []string `json:"libraryIds"`
 		Effective  limits   `json:"effective"`
+		// Profiles are the ones added to the account, beside its main one.
+		Profiles []profileView `json:"profiles,omitempty"`
 	}
 	out := []row{}
 	for _, u := range users {
@@ -231,7 +241,13 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		if libs == nil {
 			libs = []string{}
 		}
-		out = append(out, row{u, libs, s.limitsFor(u)})
+		x := row{User: u, LibraryIDs: libs, Effective: s.limitsFor(u)}
+		if ps, err := s.DB.Profiles(r.Context(), u.ID); err == nil && len(ps) > 1 {
+			for _, p := range ps[1:] {
+				x.Profiles = append(x.Profiles, profileOf(p, ""))
+			}
+		}
+		out = append(out, x)
 	}
 	writeJSON(w, 200, out)
 }
@@ -285,6 +301,10 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "user not found")
 		return
 	}
+	if u.IsProfile() {
+		writeErr(w, 400, profileNotAccount)
+		return
+	}
 	var req struct {
 		DisplayName *string        `json:"displayName"`
 		IsAdmin     *bool          `json:"isAdmin"`
@@ -334,7 +354,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		s.forgetUserSessions(r.Context(), u.ID)
+		s.forgetUserSessions(r.Context(), s.accountIDs(r.Context(), u.ID)...)
 		// Whoever changed their own password stays signed in on this device.
 		if u.ID == principal(r).User.ID {
 			if tok := s.reissue(r, u); tok != "" {
@@ -374,17 +394,24 @@ func (s *Server) reissue(r *http.Request, u *db.User) string {
 // asking gets a fresh token and stays signed in.
 func (s *Server) handleRevokeMine(w http.ResponseWriter, r *http.Request) {
 	u := principal(r).User
+	if u.IsProfile() {
+		// It would sign out everyone else on the account.
+		writeErr(w, http.StatusForbidden, mainOnly)
+		return
+	}
 	if err := s.DB.RevokeTokens(r.Context(), u.ID); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.forgetUserSessions(r.Context(), u.ID)
+	s.forgetUserSessions(r.Context(), s.accountIDs(r.Context(), u.ID)...)
 	writeJSON(w, 200, map[string]any{"token": s.reissue(r, u)})
 }
 
-// handleRevokeUser signs a user out everywhere on this server (admin).
+// handleRevokeUser signs an account out everywhere on this server (admin),
+// with every profile on it. A profile's ID means its account: sign-ins are
+// the account's.
 func (s *Server) handleRevokeUser(w http.ResponseWriter, r *http.Request) {
-	u, err := s.DB.UserByID(r.Context(), chi.URLParam(r, "id"))
+	u, err := s.DB.UserByID(r.Context(), s.DB.AccountOf(r.Context(), chi.URLParam(r, "id")))
 	if err != nil {
 		writeErr(w, 404, "user not found")
 		return
@@ -393,12 +420,13 @@ func (s *Server) handleRevokeUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.forgetUserSessions(r.Context(), u.ID)
+	ids := s.accountIDs(r.Context(), u.ID)
+	s.forgetUserSessions(r.Context(), ids...)
 	out := map[string]any{}
 	if u.ID == principal(r).User.ID {
 		out["token"] = s.reissue(r, u)
 	} else {
-		s.stopUserStreams(r.Context(), u.ID)
+		s.stopUserStreams(r.Context(), ids, signedOut)
 	}
 	writeJSON(w, 200, out)
 }
@@ -416,26 +444,39 @@ func validLimits(l db.UserLimits) error {
 	return nil
 }
 
-// stopUserStreams ends what someone is playing. A stream already open doesn't
-// ask who is signed in again, so it would run on to the end.
-func (s *Server) stopUserStreams(ctx context.Context, userID string) {
-	const why = "You were signed out of this server."
+const (
+	signedOut         = "You were signed out of this server."
+	profileNotAccount = "that's a profile; change its account instead"
+)
+
+// accountIDs is an account's own ID and its profiles'.
+func (s *Server) accountIDs(ctx context.Context, accountID string) []string {
+	ids, err := s.DB.AccountUserIDs(ctx, accountID)
+	if err != nil || len(ids) == 0 {
+		return []string{accountID}
+	}
+	return ids
+}
+
+// stopUserStreams ends what these users are playing. A stream already open
+// doesn't ask who is signed in again, so it would run on to the end.
+func (s *Server) stopUserStreams(ctx context.Context, userIDs []string, why string) {
 	for _, x := range s.Streams.List() {
-		if x.UserID != userID {
+		if !slices.Contains(userIDs, x.UserID) {
 			continue
 		}
-		s.act().kill(x.ID, userID, x.ItemID, why)
+		s.act().kill(x.ID, x.UserID, x.ItemID, why)
 		s.attemptEnd(x.ID, outStopped, "", x.Delivery().Bytes)
 		s.forgetSession(ctx, x.ID)
 		s.Streams.Stop(x.ID)
 		if s.Tracking != nil {
-			s.Tracking.Stopped(userID, x.ItemID)
+			s.Tracking.Stopped(x.UserID, x.ItemID)
 		}
 	}
 	for _, x := range s.LiveTV.Sessions() {
-		if x.UserID == userID {
-			s.act().kill(x.ID, userID, "live:"+x.ChannelID, why)
-			s.LiveTV.Stop(x.ID, userID, true)
+		if slices.Contains(userIDs, x.UserID) {
+			s.act().kill(x.ID, x.UserID, "live:"+x.ChannelID, why)
+			s.LiveTV.Stop(x.ID, x.UserID, true)
 		}
 	}
 }
@@ -446,10 +487,13 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "you can't remove yourself")
 		return
 	}
-	if err := s.DB.DeleteUser(r.Context(), id); err != nil {
+	if s.DB.AccountOf(r.Context(), id) != id {
+		writeErr(w, 400, profileNotAccount)
+		return
+	}
+	if err := s.removeUsers(r.Context(), id, s.accountIDs(r.Context(), id), signedOut); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.stopUserStreams(r.Context(), id)
 	w.WriteHeader(http.StatusNoContent)
 }

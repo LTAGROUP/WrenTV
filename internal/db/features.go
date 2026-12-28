@@ -133,18 +133,24 @@ type Audience struct {
 	UserIDs []string `json:"userIds,omitempty"`
 }
 
-// Includes reports whether a viewer is in the audience.
-func (a *Audience) Includes(userID string) bool {
+// Includes reports whether a viewer is in the audience, given their own ID
+// and their account's: naming an account means everyone on it, naming a
+// profile only that one.
+func (a *Audience) Includes(ids ...string) bool {
 	if a == nil {
 		return true
 	}
 	switch a.Mode {
 	case "only":
-		return slices.Contains(a.UserIDs, userID)
+		return a.names(ids)
 	case "except":
-		return !slices.Contains(a.UserIDs, userID)
+		return !a.names(ids)
 	}
 	return true
+}
+
+func (a *Audience) names(ids []string) bool {
+	return slices.ContainsFunc(ids, func(id string) bool { return id != "" && slices.Contains(a.UserIDs, id) })
 }
 
 // CollectionSource is one more source combined into a list collection.
@@ -265,7 +271,7 @@ func (c *Collection) Opts() CollectionOptions {
 }
 
 // For reports whether the collection's audience includes a viewer.
-func (c *Collection) For(userID string) bool { return c.Opts().Audience.Includes(userID) }
+func (c *Collection) For(ids ...string) bool { return c.Opts().Audience.Includes(ids...) }
 
 // ActiveOn reports whether the visibility window (which may wrap the new
 // year, e.g. 12-01 to 01-06) includes t.
@@ -646,7 +652,11 @@ type HistoryRow struct {
 	FirstFrameMs int64  `json:"firstFrameMs,omitempty"`
 }
 
-const userNameExpr = `COALESCE(NULLIF(u.display_name,''), NULLIF(u.username,''), NULLIF(u.email,''), u.id)`
+// userNameExpr is User.Label in SQL: "Mia (Logan)" for Mia's profile on
+// Logan's account.
+const userNameExpr = `(COALESCE(NULLIF(u.display_name,''), NULLIF(u.username,''), NULLIF(u.email,''), u.id) ||
+	COALESCE((SELECT ' (' || COALESCE(NULLIF(acct.display_name,''), NULLIF(acct.username,''), NULLIF(acct.email,''), acct.id) || ')'
+		FROM users acct WHERE acct.id=u.account_id), ''))`
 
 func (d *DB) RecentHistory(ctx context.Context, since int64, userID string, limit int) ([]HistoryRow, error) {
 	rows, _, err := d.History(ctx, HistoryFilter{Since: since, UserID: userID, Limit: limit})

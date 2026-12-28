@@ -280,7 +280,7 @@ func (s *Server) effectiveLayout(ctx context.Context, r *http.Request, sc *pageS
 	def, hasDefault, _ := s.DB.Layout(ctx, sc.key, "")
 	switch {
 	case custom:
-		entries = underDefault(entries, def, uid)
+		entries = underDefault(entries, def, uid, principal(r).User.AccountID)
 	case hasDefault:
 		entries = def
 	default:
@@ -292,14 +292,14 @@ func (s *Server) effectiveLayout(ctx context.Context, r *http.Request, sc *pageS
 // underDefault applies the default layout's row rules to a viewer's own
 // page: a row kept from them stays so however they arrange it, and a row
 // they haven't set rules on keeps the default's.
-func underDefault(own, def []db.LayoutEntry, userID string) []db.LayoutEntry {
+func underDefault(own, def []db.LayoutEntry, userIDs ...string) []db.LayoutEntry {
 	rules := rowOptions(def)
 	for i, e := range own {
 		o := rules[e.Type+"|"+e.Ref]
 		if o == nil {
 			continue
 		}
-		if !o.Audience.Includes(userID) {
+		if !o.Audience.Includes(userIDs...) {
 			own[i].Hidden = true
 		}
 		if e.Options == nil {
@@ -379,7 +379,7 @@ func (s *Server) resolveEntry(ctx context.Context, r *http.Request, sc *pageScop
 	if e.Options != nil {
 		o = *e.Options
 	}
-	if !o.Audience.Includes(principal(r).User.ID) {
+	if !o.Audience.Includes(principal(r).User.ID, principal(r).User.AccountID) {
 		return nil, "not in this row's audience"
 	}
 	if !o.Schedule.ActiveAt(time.Now()) {
@@ -390,7 +390,7 @@ func (s *Server) resolveEntry(ctx context.Context, r *http.Request, sc *pageScop
 		switch {
 		case err != nil:
 			return nil, "the collection no longer exists"
-		case !c.For(principal(r).User.ID):
+		case !c.For(principal(r).User.ID, principal(r).User.AccountID):
 			return nil, "not in the collection's audience"
 		case !c.ActiveOn(time.Now()):
 			return nil, "the collection is out of season"

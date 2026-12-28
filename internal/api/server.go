@@ -192,6 +192,7 @@ func (s *Server) Router() http.Handler {
 	r.Group(func(r chi.Router) {
 		r.Use(s.authenticate, interactive, s.restrict)
 		r.Get("/api/me", s.handleMe)
+		s.routesProfiles(r)
 		r.Post("/api/me/signout-everywhere", s.handleRevokeMine)
 		r.Post("/api/pair/{code}/approve", s.handleApprovePair)
 		r.Get("/api/events", s.handleEvents)
@@ -228,14 +229,17 @@ func (s *Server) Router() http.Handler {
 		r.Post("/api/items/{id}/subtitles/auto", s.handleAutoSubtitles)
 		r.Get("/api/items/{id}/subtitles/auto", s.handleAutoSubtitles)
 		r.Delete("/api/sessions/{sid}", s.handleStopSession)
-		r.Get("/api/livetv/channels", s.handleLiveChannels)
-		r.Get("/api/livetv/guide", s.handleLiveGuide)
-		r.Get("/api/livetv/search", s.handleLiveSearch)
-		r.Get("/api/livetv/overview", s.handleLiveOverview)
-		r.Post("/api/livetv/shows", s.handleLiveShow)
-		r.Put("/api/livetv/favorites/{id}", s.handleLiveFavorite)
-		r.Delete("/api/livetv/favorites/{id}", s.handleLiveFavorite)
-		r.Post("/api/livetv/channels/{id}/play", s.handleLivePlay)
+		r.Group(func(r chi.Router) {
+			r.Use(noKids)
+			r.Get("/api/livetv/channels", s.handleLiveChannels)
+			r.Get("/api/livetv/guide", s.handleLiveGuide)
+			r.Get("/api/livetv/search", s.handleLiveSearch)
+			r.Get("/api/livetv/overview", s.handleLiveOverview)
+			r.Post("/api/livetv/shows", s.handleLiveShow)
+			r.Put("/api/livetv/favorites/{id}", s.handleLiveFavorite)
+			r.Delete("/api/livetv/favorites/{id}", s.handleLiveFavorite)
+			r.Post("/api/livetv/channels/{id}/play", s.handleLivePlay)
+		})
 		r.Get("/api/me/prefs", s.handleGetPrefs)
 		r.Patch("/api/me/prefs", s.handlePatchPrefs)
 		r.Get("/api/me/simkl", s.handleTrackerStatus)
@@ -352,7 +356,11 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 		p, err := s.Auth.Authenticate(r.Context(), tok)
+		var gone *auth.ProfileGoneError
 		switch {
+		case errors.As(err, &gone):
+			s.profileGone(w, r, next, gone)
+			return
 		case errors.Is(err, auth.ErrUnclaimed):
 			writeErr(w, http.StatusConflict, "server not claimed yet")
 			return

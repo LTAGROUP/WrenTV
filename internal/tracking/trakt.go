@@ -39,8 +39,8 @@ func (t traktTracker) renew(ctx context.Context, refresh string) (token, error) 
 	return token{tok.Access, tok.Refresh, tok.Expires}, err
 }
 
-func (t traktTracker) username(ctx context.Context, access string) (string, error) {
-	return t.c.Username(ctx, access)
+func (t traktTracker) username(ctx context.Context, access string) (name, ref string, err error) {
+	return t.c.Account(ctx, access)
 }
 
 func (traktTracker) rejected(err error) bool { return errors.Is(err, trakt.ErrUnauthorized) }

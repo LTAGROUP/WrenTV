@@ -349,16 +349,16 @@ func (c *Client) LastActivity(ctx context.Context, access string) (string, error
 	return out.All, err
 }
 
-// Username returns the Trakt account's display name.
-func (c *Client) Username(ctx context.Context, access string) (string, error) {
+// Account returns the Trakt account's display name.
+func (c *Client) Account(ctx context.Context, access string) (name, id string, err error) {
 	var out struct {
 		User struct {
 			Username string `json:"username"`
 			Name     string `json:"name"`
 		} `json:"user"`
 	}
-	err := c.call(ctx, access, http.MethodGet, "/users/settings", nil, nil, &out)
-	return firstOf(out.User.Username, out.User.Name), err
+	err = c.call(ctx, access, http.MethodGet, "/users/settings", nil, nil, &out)
+	return firstOf(out.User.Username, out.User.Name), out.User.Username, err
 }
 
 type StatusError struct {

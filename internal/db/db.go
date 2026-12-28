@@ -548,6 +548,8 @@ var migrations = []string{
 		PRIMARY KEY (user_id, item_id)
 	);
 	CREATE INDEX continue_hidden_item ON continue_hidden(item_id);`,
+	// Several people on one account; see profiles.go.
+	profilesSQL,
 }
 
 // fkOff lists migrations (1-based) that rebuild tables. They run with

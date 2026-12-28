@@ -20,6 +20,8 @@ type TrackerAccount struct {
 	ImportAt       int64  `json:"importAt,omitempty"`
 	ImportMovies   int    `json:"importMovies"`
 	ImportEpisodes int    `json:"importEpisodes"`
+	// Ref is the tracker's own ID for the account.
+	Ref string `json:"-"`
 }
 
 // SimklAccount is a user's linked Simkl account.
@@ -56,10 +58,10 @@ func (d *DB) GetTracker(ctx context.Context, tracker, userID string) (*TrackerAc
 
 // LinkTracker stores a newly approved account, replacing any earlier one.
 func (d *DB) LinkTracker(ctx context.Context, tracker string, a *TrackerAccount) error {
-	_, err := d.ExecContext(ctx, `INSERT INTO `+trackerTable(tracker)+` (user_id, access_token, refresh_token, expires_at, username, scrobble, linked_at)
-		VALUES (?,?,?,?,?,1,?) ON CONFLICT(user_id) DO UPDATE SET access_token=excluded.access_token, refresh_token=excluded.refresh_token,
-		expires_at=excluded.expires_at, username=excluded.username, linked_at=excluded.linked_at`,
-		a.UserID, a.AccessToken, a.RefreshToken, a.ExpiresAt, a.Username, Now())
+	_, err := d.ExecContext(ctx, `INSERT INTO `+trackerTable(tracker)+` (user_id, access_token, refresh_token, expires_at, username, scrobble, linked_at, account_ref)
+		VALUES (?,?,?,?,?,1,?,?) ON CONFLICT(user_id) DO UPDATE SET access_token=excluded.access_token, refresh_token=excluded.refresh_token,
+		expires_at=excluded.expires_at, username=excluded.username, linked_at=excluded.linked_at, account_ref=excluded.account_ref`,
+		a.UserID, a.AccessToken, a.RefreshToken, a.ExpiresAt, a.Username, Now(), a.Ref)
 	return err
 }
 

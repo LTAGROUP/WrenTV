@@ -365,7 +365,7 @@ func (s *Server) nowPlaying(ctx context.Context) []nowPlaying {
 		}
 		n := id
 		if u, err := s.DB.UserByID(ctx, id); err == nil {
-			n = firstNonEmpty(u.DisplayName, u.Username, u.Email, u.ID)
+			n = u.Label()
 		}
 		names[id] = n
 		return n
@@ -574,8 +574,7 @@ func (s *Server) handleViewers(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range vs {
 		if !vs[i].Admin {
-			rules, _ := s.DB.ViewerRules(r.Context(), vs[i].UserID)
-			vs[i].Limits = limitsSummary(rules)
+			vs[i].Limits = s.limitsInWords(r.Context(), vs[i].UserID)
 		}
 	}
 	writeJSON(w, 200, vs)
@@ -592,8 +591,7 @@ func (s *Server) handleViewer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !v.Admin {
-		rules, _ := s.DB.ViewerRules(r.Context(), v.UserID)
-		v.Limits = limitsSummary(rules)
+		v.Limits = s.limitsInWords(r.Context(), v.UserID)
 	}
 	writeJSON(w, 200, v)
 }
@@ -815,7 +813,7 @@ func (s *Server) handleViewerUsage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	devices, err := s.DB.Devices(ctx, id)
+	devices, err := s.DB.Devices(ctx, s.DB.AccountOf(ctx, id)) // kept per account
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

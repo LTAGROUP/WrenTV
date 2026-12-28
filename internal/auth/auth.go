@@ -82,8 +82,10 @@ type either struct {
 func (e *either) Mode() string { return e.next.Mode() }
 
 func (e *either) Authenticate(ctx context.Context, token string) (*Principal, error) {
-	if p, err := e.local.Authenticate(ctx, token); err == nil {
-		return p, nil
+	p, err := e.local.Authenticate(ctx, token)
+	var gone *ProfileGoneError
+	if err == nil || errors.As(err, &gone) {
+		return p, err
 	}
 	return e.next.Authenticate(ctx, token)
 }
@@ -117,6 +119,9 @@ const issuer = "wrentv-local"
 type claims struct {
 	jwt.RegisteredClaims
 	Device string `json:"dev,omitempty"`
+	// Account is set on an added profile's token: once the profile is
+	// deleted, it still says whose picker to show.
+	Account string `json:"acc,omitempty"`
 }
 
 // Issue creates a long-lived token for a user on a device.
@@ -128,7 +133,8 @@ func (l *Local) Issue(u *db.User, device string) (string, error) {
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(365 * 24 * time.Hour)),
 		},
-		Device: device,
+		Device:  device,
+		Account: u.AccountID,
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(l.key)
 }
@@ -140,11 +146,11 @@ func (l *Local) Authenticate(ctx context.Context, token string) (*Principal, err
 	if err != nil || c.Issuer != issuer {
 		return nil, ErrUnauthorized
 	}
-	u, err := l.db.UserByID(ctx, c.Subject)
-	if err != nil || revoked(&c, u) {
-		return nil, ErrUnauthorized
+	u, err := tokenUser(ctx, l.db, &c)
+	if err != nil {
+		return nil, err
 	}
-	return l.principal(ctx, u)
+	return withProfile(ctx, l.db, u, l.principal)
 }
 
 // Owns reports whether a token is a local sign-in this server issued, and

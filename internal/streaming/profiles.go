@@ -100,10 +100,12 @@ func (p Profile) Rank(f FileInfo) int {
 	return rank
 }
 
-func (p Profile) applies(userID, deviceID string, local bool) bool {
+// applies takes every ID the viewer goes by: their own and their account's.
+func (p Profile) applies(userIDs []string, deviceID string, local bool) bool {
 	a := p.Applies
+	named := func(id string) bool { return slices.Contains(a.Users, id) }
 	switch {
-	case len(a.Users) > 0 && !slices.Contains(a.Users, userID):
+	case len(a.Users) > 0 && !slices.ContainsFunc(userIDs, named):
 		return false
 	case len(a.Devices) > 0 && !slices.Contains(a.Devices, deviceID):
 		return false
@@ -165,8 +167,9 @@ func (s *Service) DefaultProfile() Profile {
 // ProfileFor returns the profile for a viewer; local is true on the home
 // network.
 func (s *Service) ProfileFor(ctx context.Context, userID, deviceID string, local bool) Profile {
+	ids := []string{userID, s.DB.AccountOf(ctx, userID)}
 	for _, p := range s.Profiles(ctx) {
-		if p.applies(userID, deviceID, local) {
+		if p.applies(ids, deviceID, local) {
 			return p
 		}
 	}

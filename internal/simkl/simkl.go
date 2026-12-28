@@ -324,15 +324,19 @@ func (c *Client) LastActivity(ctx context.Context, access string) (string, error
 	return out.All, err
 }
 
-// Username returns the Simkl account's display name.
-func (c *Client) Username(ctx context.Context, access string) (string, error) {
+// Account returns the Simkl account's display name, and its number, which
+// unlike the name is only theirs ("" if Simkl didn't say).
+func (c *Client) Account(ctx context.Context, access string) (name, id string, err error) {
 	var out struct {
 		User struct {
 			Name string `json:"name"`
 		} `json:"user"`
+		Account struct {
+			ID json.Number `json:"id"`
+		} `json:"account"`
 	}
-	err := c.call(ctx, access, http.MethodGet, "/users/settings", nil, nil, &out)
-	return out.User.Name, err
+	err = c.call(ctx, access, http.MethodGet, "/users/settings", nil, nil, &out)
+	return out.User.Name, out.Account.ID.String(), err
 }
 
 type StatusError struct {

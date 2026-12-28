@@ -137,7 +137,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	playable := ok && (it.Kind == "movie" || it.Kind == "episode")
 	var req playRequest
 	badBody := decode(r, &req)
-	who := playWho{userID: p.User.ID, itemID: chi.URLParam(r, "id"), client: clip(clientName(r), 60), device: deviceID(r, p.User.ID),
+	who := playWho{userID: p.User.ID, itemID: chi.URLParam(r, "id"), client: clip(clientName(r), 60), device: deviceID(r, p.User.AccountKey()),
 		ip: s.clientIP(r), retry: req.Retry || req.FailedFileID != "", failedFile: req.FailedFileID}
 	if playable {
 		who.itemID, who.kind, who.title = it.ID, it.Kind, s.attemptTitle(ctx, it)
@@ -172,7 +172,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	if len(req.Caps.Engines) == 0 {
 		req.Caps.Engines = []string{"avplayer"}
 	}
-	s.seeDevice(r, p.User.ID, req.Caps)
+	s.seeDevice(r, p.User.AccountKey(), req.Caps)
 	if err := s.admitPlayback(p.User, it.ID); err != nil {
 		fail(http.StatusTooManyRequests, errDenied, err.Error())
 		return
@@ -1051,7 +1051,8 @@ func (s *Server) playableFiles(ctx context.Context, it *db.Item) ([]*db.MediaFil
 	return files, nil
 }
 
-// admitPlayback enforces a user's limit on simultaneous playbacks. Playing
+// admitPlayback enforces an account's limit on simultaneous playbacks, which
+// all its profiles share. Playing
 // the same title again (another version, a restart) doesn't count, and a
 // session the user left idle (closed without saying so) makes room.
 func (s *Server) admitPlayback(u *db.User, itemID string) error {
@@ -1059,9 +1060,10 @@ func (s *Server) admitPlayback(u *db.User, itemID string) error {
 	if max <= 0 {
 		return nil
 	}
+	everyone := s.accountIDs(context.Background(), u.AccountKey())
 	var mine []*stream.Session
 	for _, x := range s.Streams.List() {
-		if x.UserID == u.ID && x.ItemID != itemID {
+		if slices.Contains(everyone, x.UserID) && (x.UserID != u.ID || x.ItemID != itemID) {
 			mine = append(mine, x)
 		}
 	}
@@ -1078,6 +1080,9 @@ func (s *Server) admitPlayback(u *db.User, itemID string) error {
 		s.forgetSession(context.Background(), idlest.ID)
 		s.Streams.Stop(idlest.ID)
 		return nil
+	}
+	if slices.ContainsFunc(mine, func(x *stream.Session) bool { return x.UserID != u.ID }) {
+		return fmt.Errorf("Someone on your account is already watching. It allows %d at a time, across all its profiles.", max)
 	}
 	if max == 1 {
 		return errors.New("You're already watching something. Stop it to play this.")

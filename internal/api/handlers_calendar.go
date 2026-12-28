@@ -218,7 +218,7 @@ func (s *Server) calendarPeople(w http.ResponseWriter, r *http.Request, viewer, 
 	if !p.IsAdmin() || viewer == "" || viewer == p.User.ID {
 		return self, true
 	}
-	users, err := s.DB.ListUsers(r.Context())
+	users, err := s.DB.ListPeople(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return nil, false
@@ -242,8 +242,16 @@ func (s *Server) calendarPeople(w http.ResponseWriter, r *http.Request, viewer, 
 	return out, true
 }
 
+// viewerName leaves out the email address and ID that Label falls back to.
+func viewerName(u *db.User) string {
+	if u.DisplayName == "" && u.Username == "" {
+		return ""
+	}
+	return u.Label()
+}
+
 func viewerOf(u *db.User) calendarViewer {
-	return calendarViewer{ID: u.ID, Name: firstNonEmpty(u.DisplayName, u.Username, "Viewer")}
+	return calendarViewer{ID: u.ID, Name: firstNonEmpty(viewerName(u), "Viewer")}
 }
 
 // calendarTitle is a show or movie that may be on the calendar, and what

@@ -34,6 +34,7 @@ type User struct {
 	// user's devices are signed out.
 	TokensValidAfter int64 `json:"-"`
 	UserLimits
+	ProfileFields
 }
 
 // UserLimits are per-user permissions. -1 means "use the server default";
@@ -45,13 +46,23 @@ type UserLimits struct {
 	MaxDownloads   int  `json:"maxDownloads"`
 }
 
+// userCols reads a user. A profile's limits, and when its sign-ins were last
+// ended, are its account's.
 const userCols = `id, COALESCE(external_id,''), COALESCE(username,''), display_name, email, password_hash, is_admin, created_at,
-	allow_streaming, allow_downloads, max_streams, max_downloads, tokens_valid_after`
+	COALESCE((SELECT a.allow_streaming FROM users a WHERE a.id=users.account_id), allow_streaming),
+	COALESCE((SELECT a.allow_downloads FROM users a WHERE a.id=users.account_id), allow_downloads),
+	COALESCE((SELECT a.max_streams FROM users a WHERE a.id=users.account_id), max_streams),
+	COALESCE((SELECT a.max_downloads FROM users a WHERE a.id=users.account_id), max_downloads),
+	COALESCE((SELECT a.tokens_valid_after FROM users a WHERE a.id=users.account_id), tokens_valid_after),
+	COALESCE(account_id,''), COALESCE((SELECT COALESCE(NULLIF(a.display_name,''), NULLIF(a.username,''), NULLIF(a.email,''), a.id)
+		FROM users a WHERE a.id=users.account_id), ''),
+	profile_name, avatar, color, is_kids, kids_rating, pin_hash, profile_ready`
 
 func scanUser(r interface{ Scan(...any) error }) (*User, error) {
 	u := &User{}
 	err := r.Scan(&u.ID, &u.ExternalID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.IsAdmin, &u.CreatedAt,
-		&u.AllowStreaming, &u.AllowDownloads, &u.MaxStreams, &u.MaxDownloads, &u.TokensValidAfter)
+		&u.AllowStreaming, &u.AllowDownloads, &u.MaxStreams, &u.MaxDownloads, &u.TokensValidAfter,
+		&u.AccountID, &u.AccountName, &u.ProfileName, &u.Avatar, &u.Color, &u.Kids, &u.KidsRating, &u.PINHash, &u.ProfileReady)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -70,14 +81,20 @@ func (d *DB) UserByExternalID(ctx context.Context, ext string) (*User, error) {
 	return scanUser(d.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE external_id=?`, ext))
 }
 
+// CountUsers counts accounts, not the profiles on them.
 func (d *DB) CountUsers(ctx context.Context) (int, error) {
 	var n int
-	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n)
+	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE account_id IS NULL`).Scan(&n)
 	return n, err
 }
 
+// ListUsers lists the accounts, without the profiles on them (ListPeople).
 func (d *DB) ListUsers(ctx context.Context) ([]*User, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+userCols+` FROM users ORDER BY created_at`)
+	return d.users(ctx, `WHERE account_id IS NULL ORDER BY created_at`)
+}
+
+func (d *DB) users(ctx context.Context, where string, args ...any) ([]*User, error) {
+	rows, err := d.QueryContext(ctx, `SELECT `+userCols+` FROM users `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -145,8 +162,13 @@ func (d *DB) RevokeTokens(ctx context.Context, id string) error {
 	return err
 }
 
+// DeleteUser removes a user and everything kept for them. An account takes
+// its profiles with it.
 func (d *DB) DeleteUser(ctx context.Context, id string) error {
-	if _, err := d.ExecContext(ctx, `DELETE FROM layouts WHERE user_id=? AND user_id != ''`, id); err != nil {
+	if id == "" {
+		return nil // the layout of nobody in particular is everyone's default
+	}
+	if _, err := d.ExecContext(ctx, `DELETE FROM layouts WHERE user_id IN (SELECT id FROM users WHERE id=? OR account_id=?)`, id, id); err != nil {
 		return err
 	}
 	_, err := d.ExecContext(ctx, `DELETE FROM users WHERE id=?`, id)

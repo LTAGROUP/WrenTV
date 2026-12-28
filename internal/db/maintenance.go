@@ -118,11 +118,12 @@ func (d *DB) PlayedTitles(ctx context.Context) ([]string, error) {
 func (d *DB) AccountNames(ctx context.Context) ([]string, error) {
 	return d.strings(ctx, `SELECT username FROM users WHERE length(username)>1
 		UNION SELECT display_name FROM users WHERE length(display_name)>1
+		UNION SELECT profile_name FROM users WHERE length(profile_name)>1
 		UNION SELECT email FROM users WHERE length(email)>1`)
 }
 
-func (d *DB) strings(ctx context.Context, query string) ([]string, error) {
-	rows, err := d.QueryContext(ctx, query)
+func (d *DB) strings(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := d.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

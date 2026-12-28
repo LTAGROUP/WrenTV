@@ -505,17 +505,17 @@ func (s *Server) serveDeviceDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodHead {
 		s.tickets.mu.Lock()
-		if lim.MaxDownloads > 0 && s.tickets.active[t.userID] >= lim.MaxDownloads {
+		if lim.MaxDownloads > 0 && s.tickets.active[u.AccountKey()] >= lim.MaxDownloads {
 			s.tickets.mu.Unlock()
 			w.Header().Set("Retry-After", "30")
 			writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("You can download %d at a time. This one starts when another finishes.", lim.MaxDownloads))
 			return
 		}
-		s.tickets.active[t.userID]++
+		s.tickets.active[u.AccountKey()]++
 		s.tickets.mu.Unlock()
 		defer func() {
 			s.tickets.mu.Lock()
-			s.tickets.active[t.userID]--
+			s.tickets.active[u.AccountKey()]--
 			s.tickets.mu.Unlock()
 		}()
 	}

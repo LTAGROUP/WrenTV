@@ -111,3 +111,55 @@ func TestRedeemTicket(t *testing.T) {
 		t.Fatalf("server token after access ended: %v", err)
 	}
 }
+
+// Profiles stand on their account's access: they get its libraries, never its
+// admin rights, and stop when it does.
+func TestProfileOfAccount(t *testing.T) {
+	d, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	cfg := &config.Config{}
+	cfg.Auth.Supabase.ServerID, cfg.Auth.Supabase.ServerSecret = "srv-1", "s3cret"
+	fake := &fakeAccounts{t: t, roles: map[string]string{"owner-1": "owner"}, tickets: map[string]string{strings.Repeat("a", 64): "owner-1"}}
+	s := NewSupabase(d, cfg)
+	s.http = &http.Client{Transport: fake}
+	ctx := context.Background()
+	p, err := s.Redeem(ctx, strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid := &db.User{ProfileFields: db.ProfileFields{AccountID: p.User.ID, ProfileName: "Kid"}}
+	if err := d.CreateProfile(ctx, kid); err != nil {
+		t.Fatal(err)
+	}
+	local := NewLocal(d, "k")
+	dev := NewDevices(d, "k", local, s)
+	auth := WithDevices(Either(local, s), dev)
+	tok, _ := dev.Issue(kid, "TV")
+	localTok, _ := local.Issue(kid, "TV")
+	got, err := auth.Authenticate(ctx, tok)
+	if err != nil || got.User.ID != kid.ID || got.Role != "user" || got.IsAdmin() || got.User.IsAdmin || got.LibraryIDs != nil {
+		t.Fatalf("profile token: %+v %v", got, err)
+	}
+	if err := d.DeleteUser(ctx, kid.ID); err != nil {
+		t.Fatal(err)
+	}
+	for name, tok := range map[string]string{"device": tok, "local": localTok} {
+		var gone *ProfileGoneError
+		if _, err := auth.Authenticate(ctx, tok); !errors.As(err, &gone) || gone.Account.ID != p.User.ID {
+			t.Fatalf("%s token of a deleted profile: %v", name, err)
+		}
+	}
+	if err := d.CreateProfile(ctx, kid); err != nil {
+		t.Fatal(err)
+	}
+	delete(fake.roles, "owner-1")
+	s.mu.Lock()
+	s.access = map[string]cachedAccess{}
+	s.mu.Unlock()
+	if _, err := auth.Authenticate(ctx, tok); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("profile after its account lost access: %v", err)
+	}
+}

@@ -168,6 +168,9 @@ type ViewerRules struct {
 	MaxKbpsRemote  int                    `json:"maxKbps,omitempty"` // away from home
 	AllowTranscode *bool                  `json:"allowTranscode,omitempty"`
 	LocalOnly      bool                   `json:"localOnly,omitempty"`
+	// AlsoHours are more rules whose hours must allow it too: a profile's
+	// and its account's can be in different time zones. Never stored.
+	AlsoHours []ViewerRules `json:"-"`
 }
 
 // ViewerRules returns a user's rules; none is the zero value.

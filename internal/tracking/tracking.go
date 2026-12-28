@@ -261,13 +261,7 @@ type PlaybackEvent struct {
 }
 
 func userRef(u *db.User) UserRef {
-	name := u.DisplayName
-	for _, v := range []string{u.Username, u.Email, u.ID} {
-		if name == "" {
-			name = v
-		}
-	}
-	return UserRef{ID: u.ID, Name: name}
+	return UserRef{ID: u.ID, Name: u.Label()}
 }
 
 func itemRef(it, show *db.Item) ItemRef {

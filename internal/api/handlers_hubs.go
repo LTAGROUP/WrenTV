@@ -134,7 +134,7 @@ func (s *Server) handleLayoutConfig(w http.ResponseWriter, r *http.Request) {
 		kept := []layoutOption{}
 		for _, o := range resp.Entries {
 			if o.Options != nil {
-				if !o.Options.Audience.Includes(me) {
+				if !o.Options.Audience.Includes(me, principal(r).User.AccountID) {
 					continue
 				}
 				opts := *o.Options

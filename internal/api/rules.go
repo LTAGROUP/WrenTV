@@ -37,17 +37,79 @@ func ratingLimit(r db.ViewerRules) (db.RatingLimit, bool) {
 
 // rulesFor is the signed-in viewer's rules; none for owners and admins.
 func (s *Server) rulesFor(ctx context.Context, p *auth.Principal) db.ViewerRules {
-	if p == nil || p.IsAdmin() || p.User.IsAdmin {
+	if p == nil || p.IsAdmin() {
 		return db.ViewerRules{}
 	}
-	r, err := s.DB.ViewerRules(ctx, p.User.ID)
-	if err != nil {
-		// Rules that can't be read limit everything rather than nothing.
-		slog.Warn("viewer rules", "user", p.User.ID, "err", err)
-		off := false
-		return db.ViewerRules{MaxRating: "0", AllowTranscode: &off}
+	return s.rulesOf(ctx, p.User)
+}
+
+// rulesOf is what limits a user: their own rules, and for a profile also its
+// account's and what being a kids' profile means, whichever is stricter. A
+// profile on an admin's account is limited like anyone's.
+func (s *Server) rulesOf(ctx context.Context, u *db.User) db.ViewerRules {
+	if u.IsAdmin {
+		return db.ViewerRules{}
+	}
+	read := func(id string) db.ViewerRules {
+		r, err := s.DB.ViewerRules(ctx, id)
+		if err != nil {
+			// Rules that can't be read limit everything rather than nothing.
+			slog.Warn("viewer rules", "user", id, "err", err)
+			off := false
+			return db.ViewerRules{MaxRating: "0", AllowTranscode: &off}
+		}
+		return r
+	}
+	r := read(u.ID)
+	if u.IsProfile() {
+		if acct, err := s.DB.UserByID(ctx, u.AccountID); err != nil || !acct.IsAdmin {
+			r = stricter(r, read(u.AccountID))
+		}
+	}
+	if u.Kids {
+		r = stricter(r, db.ViewerRules{MaxRating: firstNonEmpty(u.KidsRating, defaultKidsRating)})
 	}
 	return r
+}
+
+// stricter is both sets of rules at once.
+func stricter(a, b db.ViewerRules) db.ViewerRules {
+	out := a
+	la, okA := ratingLimit(a)
+	lb, okB := ratingLimit(b)
+	switch {
+	case okA && okB:
+		if lb.MaxAge < la.MaxAge {
+			out.MaxRating = b.MaxRating
+		}
+		out.Unrated = "block"
+		if la.AllowUnrated && lb.AllowUnrated {
+			out.Unrated = "allow"
+		}
+	case okB:
+		out.MaxRating, out.Unrated = b.MaxRating, b.Unrated
+	}
+	switch {
+	case len(b.AllowedHours) == 0:
+	case len(a.AllowedHours) == 0:
+		out.AllowedHours, out.Timezone = b.AllowedHours, b.Timezone
+	default:
+		out.AlsoHours = append(slices.Clone(a.AlsoHours), b)
+	}
+	out.MaxHeight, out.MaxKbpsRemote = lower(a.MaxHeight, b.MaxHeight), lower(a.MaxKbpsRemote, b.MaxKbpsRemote)
+	if b.AllowTranscode != nil && !*b.AllowTranscode {
+		out.AllowTranscode = b.AllowTranscode
+	}
+	out.LocalOnly = a.LocalOnly || b.LocalOnly
+	return out
+}
+
+func (s *Server) limitsInWords(ctx context.Context, userID string) string {
+	u, err := s.DB.UserByID(ctx, userID)
+	if err != nil {
+		return ""
+	}
+	return limitsSummary(s.rulesOf(ctx, u))
 }
 
 // restrict carries a limited viewer's rating limit on the request, so every
@@ -98,6 +160,11 @@ func (s *Server) allowedViews(ctx context.Context, views []titleView) []titleVie
 
 // allowedHours says whether viewing is allowed at a time.
 func allowedHours(r db.ViewerRules, now time.Time) bool {
+	for _, also := range r.AlsoHours {
+		if !allowedHours(also, now) {
+			return false
+		}
+	}
 	if len(r.AllowedHours) == 0 {
 		return true
 	}

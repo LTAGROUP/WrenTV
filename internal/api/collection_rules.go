@@ -20,7 +20,7 @@ import (
 // now. Unlike visibleCollection, an admin gets no pass: their own pages
 // follow the schedule and audience like anyone's.
 func rowCollection(r *http.Request, c *db.Collection) bool {
-	return c.ActiveOn(time.Now()) && c.For(principal(r).User.ID) && visibleCollection(r, c)
+	return c.ActiveOn(time.Now()) && c.For(principal(r).User.ID, principal(r).User.AccountID) && visibleCollection(r, c)
 }
 
 // shownCollection is a collection as the caller is sent it. Viewers aren't

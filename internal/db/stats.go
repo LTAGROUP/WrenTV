@@ -326,6 +326,8 @@ func (d *DB) monthly(ctx context.Context, tz int) ([]MonthStat, error) {
 type Viewer struct {
 	UserID     string  `json:"userId"`
 	Name       string  `json:"name"`
+	AccountID  string  `json:"accountId,omitempty"` // the account an added profile is on
+	Kids       bool    `json:"kids,omitempty"`
 	Admin      bool    `json:"admin"`
 	Joined     int64   `json:"joined"`
 	Plays      int     `json:"plays"`
@@ -346,14 +348,14 @@ type Viewer struct {
 // Viewers lists every user, most recently active first.
 func (d *DB) Viewers(ctx context.Context) ([]Viewer, error) {
 	rows, err := d.QueryContext(ctx, `SELECT u.id, `+userNameExpr+`, u.is_admin, u.created_at, COUNT(h.id), COALESCE(SUM(h.played_seconds),0)/3600.0,
-		COALESCE(MAX(h.last_seen_at),0) FROM users u LEFT JOIN play_history h ON h.user_id=u.id GROUP BY u.id ORDER BY 7 DESC, 2`)
+		COALESCE(MAX(h.last_seen_at),0), COALESCE(u.account_id,''), u.is_kids FROM users u LEFT JOIN play_history h ON h.user_id=u.id GROUP BY u.id ORDER BY 7 DESC, 2`)
 	if err != nil {
 		return nil, err
 	}
 	out := []Viewer{}
 	for rows.Next() {
 		var v Viewer
-		if err := rows.Scan(&v.UserID, &v.Name, &v.Admin, &v.Joined, &v.Plays, &v.Hours, &v.LastSeen); err != nil {
+		if err := rows.Scan(&v.UserID, &v.Name, &v.Admin, &v.Joined, &v.Plays, &v.Hours, &v.LastSeen, &v.AccountID, &v.Kids); err != nil {
 			rows.Close()
 			return nil, err
 		}

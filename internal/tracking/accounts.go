@@ -3,6 +3,7 @@ package tracking
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sort"
 	"strconv"
@@ -23,7 +24,8 @@ type tracker interface {
 	// poll returns errPending, errSlowDown or errExpired until it has a token.
 	poll(ctx context.Context, d device) (token, error)
 	renew(ctx context.Context, refresh string) (token, error)
-	username(ctx context.Context, access string) (string, error)
+	// username is the account's name, and an ID that is only theirs if known.
+	username(ctx context.Context, access string) (name, ref string, err error)
 	rejected(err error) bool
 	history(ctx context.Context, call caller) (history, error)
 	paused(ctx context.Context, call caller) ([]pausedTitle, error)
@@ -212,7 +214,25 @@ func (s *Service) pollLink(ctx context.Context, t tracker, userID string, p *pen
 			return
 		}
 		a := &db.TrackerAccount{UserID: userID, AccessToken: tok.access, RefreshToken: tok.refresh, ExpiresAt: tok.expires}
-		a.Username, _ = t.username(ctx, tok.access)
+		a.Username, a.Ref, err = t.username(ctx, tok.access)
+		if err != nil {
+			slog.Warn(t.id()+" account name", "user", userID, "err", err)
+			if ids, dbErr := s.DB.AccountUserIDs(ctx, s.DB.AccountOf(ctx, userID)); dbErr != nil || len(ids) > 1 {
+				done("Couldn't check which " + t.label() + " account that is. Try again.")
+				return
+			}
+		}
+		// One account feeding two profiles would mix their histories, which is
+		// what profiles are there to keep apart.
+		other, err := s.DB.TrackerElsewhere(ctx, t.id(), userID, a.Ref, a.Username)
+		if err != nil {
+			done(err.Error())
+			return
+		}
+		if other != "" {
+			done(fmt.Sprintf("That %s account is already linked to %s. Sign in to %s as someone else and try again.", t.label(), other, t.label()))
+			return
+		}
 		if err := s.DB.LinkTracker(context.Background(), t.id(), a); err != nil {
 			done(err.Error())
 			return

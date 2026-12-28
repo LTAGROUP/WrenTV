@@ -28,6 +28,20 @@ func (s *Server) asViewer(r *http.Request, u *db.User) (*http.Request, error) {
 	if me := principal(r); me.User.ID == u.ID {
 		return r, nil
 	}
+	if u.IsProfile() {
+		// What the account can reach, less being an admin.
+		acct, err := s.DB.UserByID(ctx, u.AccountID)
+		if err != nil {
+			return nil, err
+		}
+		ar, err := s.asViewer(r, acct)
+		if err != nil {
+			return nil, err
+		}
+		p := *principal(ar)
+		p.User, p.Role = u, "user"
+		return r.WithContext(context.WithValue(ctx, principalKey, &p)), nil
+	}
 	var p *auth.Principal
 	// Usernames made on this server have no Wren TV account to ask about.
 	if s.Supa != nil && u.ExternalID != "" {
@@ -78,7 +92,7 @@ func (s *Server) handleAdminCalendar(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	users, err := s.DB.ListUsers(r.Context())
+	users, err := s.DB.ListPeople(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -322,7 +336,7 @@ func (s *Server) collectionPlaces(ctx context.Context, cs []*db.Collection) (map
 	if err != nil {
 		return nil, err
 	}
-	users, err := s.DB.ListUsers(ctx)
+	users, err := s.DB.ListPeople(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -528,7 +542,7 @@ func (s *Server) handlePreviewLayout(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case draft != nil && uid != "":
-		entries, custom = withNewCollections(underDefault(draft, def, uid), newCols()), true
+		entries, custom = withNewCollections(underDefault(draft, def, uid, s.DB.AccountOf(ctx, uid)), newCols()), true
 	case draft != nil:
 		entries, hasDefault = withNewCollections(draft, newCols()), true
 	case uid != "":
@@ -628,7 +642,7 @@ func (s *Server) handleCopyLayout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	users, err := s.DB.ListUsers(ctx)
+	users, err := s.DB.ListPeople(ctx)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

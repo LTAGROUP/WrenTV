@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -37,7 +38,8 @@ func (d *Devices) Issue(u *db.User, device string) (string, error) {
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(365 * 24 * time.Hour)),
 		},
-		Device: device,
+		Device:  device,
+		Account: u.AccountID,
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(d.key)
 }
@@ -78,15 +80,13 @@ func (w *withDevices) Authenticate(ctx context.Context, token string) (*Principa
 	if c == nil {
 		return w.next.Authenticate(ctx, token)
 	}
-	u, err := w.d.db.UserByID(ctx, c.Subject)
-	if err != nil || revoked(c, u) {
+	u, err := tokenUser(ctx, w.d.db, c)
+	if err != nil {
+		return nil, err
+	}
+	p, err := w.d.PrincipalOf(ctx, u)
+	if errors.Is(err, errNoSignIn) {
 		return nil, ErrUnauthorized
 	}
-	if w.d.supa != nil && u.ExternalID != "" {
-		return w.d.supa.principal(ctx, u)
-	}
-	if w.d.local == nil || u.PasswordHash == "" {
-		return nil, ErrUnauthorized
-	}
-	return w.d.local.principal(ctx, u)
+	return p, err
 }

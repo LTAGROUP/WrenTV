@@ -30,9 +30,10 @@ type attempts struct {
 }
 
 type loginThrottle struct {
-	mu  sync.Mutex
-	m   map[string]*attempts
-	now func() time.Time
+	mu    sync.Mutex
+	pinMu sync.Mutex // one PIN try is weighed at a time
+	m     map[string]*attempts
+	now   func() time.Time
 }
 
 func newLoginThrottle() *loginThrottle {
@@ -129,4 +130,28 @@ func waitMessage(d time.Duration) string {
 		return fmt.Sprintf("Too many sign-in attempts. Try again in %d seconds.", int(d.Seconds())+1)
 	}
 	return fmt.Sprintf("Too many sign-in attempts. Try again in %d minutes.", int(d.Minutes())+1)
+}
+
+// PINs are counted per profile from anywhere: everyone at home shares an
+// address, and four digits don't stand up to guessing.
+func pinKeys(profileID string) []throttleKey {
+	return []throttleKey{{"pin:" + profileID, throttlePairFree}}
+}
+
+// tryPIN counts a try as wrong before it's checked, or says how long to wait.
+// pinOK clears the count once it turns out right.
+func (t *loginThrottle) tryPIN(profileID string) time.Duration {
+	t.pinMu.Lock()
+	defer t.pinMu.Unlock()
+	if w := t.waitFor(pinKeys(profileID)); w > 0 {
+		return w
+	}
+	t.fail(pinKeys(profileID))
+	return 0
+}
+
+func (t *loginThrottle) pinOK(profileID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.m, "pin:"+profileID)
 }

@@ -509,11 +509,8 @@ func (s *Server) audit(next http.Handler) http.Handler {
 				targets = append(targets, v)
 			}
 		}
-		e := db.AuditEntry{UserID: p.User.ID, UserName: p.User.DisplayName, Action: auditAction(r.Method, rc.RoutePattern()),
+		e := db.AuditEntry{UserID: p.User.ID, UserName: viewerName(p.User), Action: auditAction(r.Method, rc.RoutePattern()),
 			Target: strings.Join(targets, " "), IP: s.clientIP(r)}
-		if e.UserName == "" {
-			e.UserName = p.User.Username
-		}
 		if f := changedFields(body); len(f) > 0 {
 			e.Detail = map[string]any{"fields": f}
 		}

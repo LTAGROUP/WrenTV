@@ -330,7 +330,7 @@ func visibleCollection(r *http.Request, c *db.Collection) bool {
 	if c.LibraryID != "" && !p.CanAccess(c.LibraryID) {
 		return false
 	}
-	return p.IsAdmin() || (c.ActiveOn(time.Now()) && c.For(p.User.ID))
+	return p.IsAdmin() || (c.ActiveOn(time.Now()) && c.For(p.User.ID, p.User.AccountID))
 }
 
 func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {

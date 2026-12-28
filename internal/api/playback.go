@@ -166,10 +166,8 @@ func (s *Server) otherVersions(ctx context.Context, it *db.Item, userID string, 
 		return nil
 	}
 	maxHeight := 0
-	if u, err := s.DB.UserByID(ctx, userID); err == nil && !u.IsAdmin {
-		if rules, err := s.DB.ViewerRules(ctx, userID); err == nil {
-			maxHeight = rules.MaxHeight
-		}
+	if u, err := s.DB.UserByID(ctx, userID); err == nil {
+		maxHeight = s.rulesOf(ctx, u).MaxHeight
 	}
 	if pins, strict := s.pins(ctx, it.ID); strict {
 		files = onlyPinned(files, pins)

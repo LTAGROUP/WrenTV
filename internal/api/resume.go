@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -149,16 +150,18 @@ func (s *Server) forgetSession(ctx context.Context, sid string) {
 
 // forgetUserSessions stops a user's saved playbacks coming back after they
 // were signed out.
-func (s *Server) forgetUserSessions(ctx context.Context, userID string) {
+func (s *Server) forgetUserSessions(ctx context.Context, userIDs ...string) {
 	l := s.pb().saved
 	l.mu.Lock()
 	for sid, e := range l.m {
-		if e.userID == userID {
+		if slices.Contains(userIDs, e.userID) {
 			delete(l.m, sid)
 		}
 	}
 	l.mu.Unlock()
-	_ = s.DB.DeleteSavedSessionsFor(context.WithoutCancel(ctx), userID)
+	for _, id := range userIDs {
+		_ = s.DB.DeleteSavedSessionsFor(context.WithoutCancel(ctx), id)
+	}
 }
 
 // flushSaved writes sessions in use that weren't written lately; all writes
@@ -253,8 +256,13 @@ func (s *Server) principalOf(ctx context.Context, u *db.User) (*auth.Principal, 
 		}
 	} else {
 		p = &auth.Principal{User: u, Role: "admin"}
-		if !u.IsAdmin {
-			libs, err := s.DB.LibraryAccess(ctx, u.ID)
+		acct := s.DB.AccountOf(ctx, u.ID)
+		if a, err := s.DB.UserByID(ctx, acct); err != nil {
+			return nil, err
+		} else if !u.IsAdmin && a.IsAdmin {
+			p.Role = "user" // a profile on an admin's account: every library, no admin
+		} else if !u.IsAdmin {
+			libs, err := s.DB.LibraryAccess(ctx, acct)
 			if err != nil {
 				return nil, err
 			}
