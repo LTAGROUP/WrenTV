@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -332,12 +333,13 @@ private fun ByAddress(back: () -> Unit) {
                 style = MaterialTheme.typography.bodyLarge, color = Wren.secondary)
             Spacer(Modifier.height(28.dp))
             val first = remember { FocusRequester() }
+            val go = remember { FocusRequester() }
             LaunchedEffect(Unit) { awaitFrame(); runCatching { first.requestFocus() } }
-            TvTextField(address, { address = it }, "Server address", Modifier.focusRequester(first),
+            TvTextField(address, { address = it }, "Server address", Modifier.focusProperties { if (address.isNotBlank() && !busy) down = go }.focusRequester(first),
                 placeholder = "192.168.1.20:32500", keyboard = KeyboardType.Uri, onDone = { if (address.isNotBlank()) connect() })
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                PillButton("Connect", { connect() }, primary = true, enabled = address.isNotBlank() && !busy)
+                PillButton("Connect", { connect() }, Modifier.focusRequester(go), primary = true, enabled = address.isNotBlank() && !busy)
                 PillButton("Sign in with an account", back)
                 WatchDownloads()
                 if (busy) Spinner(32.dp)
