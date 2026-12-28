@@ -2,12 +2,13 @@ import SwiftUI
 
 /*
  * Home, Movies, TV Shows, libraries and hubs are built from the server's
- * layout rows, the same rows every Wren TV shows. The hovered title's name
- * and details sit in a hero at the top, over its artwork.
+ * layout rows, the same rows every Wren TV shows, under a hero.
  */
 
-/// What the hero shows: the hovered title, or the page's own details.
+/// What a hero shows, and what its buttons act on.
 struct HeroEntry: Equatable {
+    enum Target: Equatable { case item(Item), title(TitleView), collection(WrenCollection) }
+
     var id: String
     var title: String
     var logo: String?
@@ -15,6 +16,10 @@ struct HeroEntry: Equatable {
     var overview: String?
     /// A TMDB title the server doesn't have, whose logo comes from TitleLogos.
     var tmdb: String?
+    var backdrop: String?
+    var target: Target?
+    /// Set for a film that isn't out at home yet: the day, or "" when unknown.
+    var coming: String?
 }
 
 /// Opens Movies' or TV Shows' whole catalog.
@@ -22,73 +27,119 @@ struct CatalogRoute: Hashable {
     var type: String
 }
 
+/// Everything behind a page's rows.
+enum BrowseAll: Hashable {
+    case catalog(String), library(Library)
+
+    var label: String {
+        switch self {
+        case .catalog(let type): type == "show" ? "All TV Shows" : "All Movies"
+        case .library(let l): "All of \(l.name)"
+        }
+    }
+}
+
 /// A page made of the server's layout rows. Servers from before layouts answer 404, and get fallback.
 struct LayoutPageView<Fallback: View>: View {
     @Environment(AppState.self) private var state
     let scope: String
     let title: String
-    var label: String?
-    /// Where "Browse All" goes, if anywhere.
-    var browseAll: (any Hashable)?
+    /// What the first tile of the Browse row opens, if the page has one.
+    var browse: BrowseAll?
     @ViewBuilder var fallback: () -> Fallback
     @State private var page: LayoutPage?
+    @State private var slides: [HeroEntry] = []
     @State private var error: String?
     @State private var unsupported = false
     /// Rows per request; the rest load as the page scrolls.
     private let pageRows = 6
 
+    private var isHome: Bool { scope == "home" }
+
     var body: some View {
         if unsupported {
             fallback()
         } else {
-            CinematicPage(fallback: first, fallbackBackdrop: firstBackdrop, label: label) {
-                if let browseAll {
-                    NavigationLink(value: browseAll) { ChipLabel("Browse all", symbol: "square.grid.3x3") }.buttonStyle(.plain)
-                }
-                NavigationLink(value: LayoutEditorRoute(scope: scope, title: title)) { ChipLabel("Edit page", symbol: "slider.horizontal.3") }
-                    .buttonStyle(.plain)
-                    .help("Choose this page's rows")
-            } rows: {
-                if let p = page {
-                    LayoutRows(rows: p.rows)
-                    if p.nextOffset != nil {
-                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20)
-                            .task(id: p.nextOffset) { await loadMore() }
+            Group {
+                if isHome {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if !slides.isEmpty { HomeHero(slides: slides) } else { Color.clear.frame(height: page == nil ? 0 : TopMenu.height + 40) }
+                            rows
+                        }
                     }
-                    if p.rows.isEmpty {
-                        ContentUnavailableView("Nothing here yet", systemImage: "film.stack",
-                                               description: Text(state.isAdmin ? "Add a library in the server's web console." : "Ask the server owner to share a library."))
-                            .padding(.top, 60)
-                    }
-                } else if let error {
-                    ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error)).padding(.top, 60)
+                    .pageScroll(artwork: !slides.isEmpty)
                 } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 80)
+                    CinematicPage(fallback: first, label: title) { rows }
                 }
             }
-            .navigationTitle(title)
             .task(id: "\(scope)|\(state.refreshTick)") { await load() }
         }
     }
 
-    /// Until something is hovered, the hero shows the first title.
-    private var first: HeroEntry? {
-        page?.rows.lazy.compactMap { r in
-            r.items?.first?.heroEntry ?? r.titles?.first?.heroEntry ?? r.hubs?.first?.heroEntry
-        }.first
+    private var rows: some View {
+        LazyVStack(alignment: .leading, spacing: 34) {
+            if let p = page {
+                let genres = browse == nil ? nil : p.rows.first { $0.id.hasPrefix("category:genres:") }
+                let shown = p.rows.filter { $0.id != genres?.id }
+                let start = shown.first?.id == "continue" ? 1 : 0
+                LayoutRows(rows: Array(shown.prefix(start)))
+                if let browse { BrowseRow(browse: browse, genres: genres?.hubs ?? [], posters: posters(p)) }
+                LayoutRows(rows: Array(shown.dropFirst(start)))
+                if p.nextOffset != nil {
+                    ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20)
+                        .task(id: p.nextOffset) { await loadMore() }
+                }
+                if p.rows.isEmpty {
+                    ContentUnavailableView("Nothing here yet", systemImage: "film.stack",
+                                           description: Text(state.isAdmin ? "Add a library in the server’s web console." : "Ask the server owner to share a library."))
+                        .padding(.top, 60)
+                }
+            } else if let error {
+                ContentUnavailableView("Couldn’t load", systemImage: "exclamationmark.triangle", description: Text(error)).padding(.top, 160)
+            } else {
+                WrenSpinner().frame(maxWidth: .infinity).padding(.top, isHome ? 280 : 60)
+            }
+        }
+        .padding(.top, 10)
+        .padding(.bottom, 40)
     }
 
-    private var firstBackdrop: String? {
-        page?.rows.lazy.compactMap { r in
-            r.items?.first?.backdropPath ?? r.titles?.first?.backdropPath ?? r.hubs?.first?.backdropPath
-        }.first
+    /// A few posters from the page, for the tile that opens everything.
+    private func posters(_ p: LayoutPage) -> [String] {
+        var seen = Set<String>()
+        return p.rows.filter { $0.id != "continue" }
+            .flatMap { ($0.titles ?? []).compactMap(\.posterPath) + ($0.items ?? []).compactMap(\.posterPath) }
+            .filter { seen.insert($0).inserted }.prefix(5).map { $0 }
+    }
+
+    /// Until something is hovered, the hero shows the first title.
+    private var first: HeroEntry? {
+        page?.rows.lazy.filter { $0.id != "continue" }.compactMap { r in
+            r.titles?.first { $0.backdropPath != nil }?.heroEntry ?? r.items?.first { $0.backdropPath != nil }?.heroEntry
+        }.first ?? page?.rows.first?.items?.first?.heroEntry
+    }
+
+    /// Home opens on what's being watched, then what's trending.
+    private func heroSlides(_ p: LayoutPage) -> [HeroEntry] {
+        var out: [HeroEntry] = []
+        if let c = p.rows.first(where: { $0.id == "continue" })?.items?.first(where: { $0.backdropPath != nil }) { out.append(c.heroEntry) }
+        let titled = p.rows.first { $0.id == "trending" } ?? p.rows.first { ($0.titles?.count ?? 0) > 2 }
+        var picks = (titled?.titles ?? []).filter { $0.backdropPath != nil }.map(\.heroEntry)
+        if picks.isEmpty {
+            picks = p.rows.filter { $0.id != "continue" }.flatMap { $0.items ?? [] }.filter { $0.backdropPath != nil }.map(\.heroEntry)
+        }
+        for e in picks where !out.contains(where: { $0.title == e.title }) && out.count < 6 { out.append(e) }
+        return out
     }
 
     private func load() async {
         guard let api = state.api else { return }
         do {
             // A refresh keeps as many rows as were showing, so the page doesn't jump.
-            page = try await api.layout(scope, limit: max(pageRows, page?.rows.count ?? 0))
+            let p = try await api.layout(scope, limit: max(pageRows, page?.rows.count ?? 0))
+            page = p
+            if isHome { slides = heroSlides(p) }
             error = nil
         } catch let e as WrenTVError where e.status == 404 {
             unsupported = true
@@ -118,20 +169,22 @@ struct HubView: View {
 
     var body: some View {
         let hub = page?.hub ?? HubCard(id: route.id, name: route.name, kind: "custom")
-        CinematicPage(fallback: hub.heroEntry, fallbackBackdrop: hub.backdropPath, label: hub.kindLabel) {
-            if let p = page {
-                LayoutRows(rows: p.rows)
-                if p.rows.isEmpty {
-                    ContentUnavailableView("Nothing here yet", systemImage: "film.stack",
-                                           description: Text("None of this hub's shelves found any titles.")).padding(.top, 60)
+        CinematicPage(fallback: hub.heroEntry, label: hub.kindLabel) {
+            LazyVStack(alignment: .leading, spacing: 34) {
+                if let p = page {
+                    LayoutRows(rows: p.rows)
+                    if p.rows.isEmpty {
+                        ContentUnavailableView("Nothing here yet", systemImage: "film.stack",
+                                               description: Text("None of this hub’s shelves found any titles.")).padding(.top, 60)
+                    }
+                } else if let error {
+                    ContentUnavailableView("Couldn’t load", systemImage: "exclamationmark.triangle", description: Text(error)).padding(.top, 60)
+                } else {
+                    WrenSpinner().frame(maxWidth: .infinity).padding(.top, 60)
                 }
-            } else if let error {
-                ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error)).padding(.top, 60)
-            } else {
-                ProgressView().frame(maxWidth: .infinity).padding(.top, 80)
             }
+            .padding(.top, 10).padding(.bottom, 40)
         }
-        .navigationTitle(route.name)
         .task(id: "\(route.id)|\(state.refreshTick)") {
             do {
                 page = try await state.api?.hub(route.id)
@@ -144,87 +197,321 @@ struct HubView: View {
     }
 }
 
-/// The hovered title's details at the top, the page's controls under them,
-/// and its rows scrolling below.
+// MARK: Heroes
+
+/// A page under a hero, which changes to whatever title the pointer rests on.
 struct CinematicPage<Controls: View, Rows: View>: View {
     var fallback: HeroEntry?
-    var fallbackBackdrop: String?
     var label: String?
-    @ViewBuilder var controls: () -> Controls
+    /// Stays on its own entry whatever is hovered.
+    var fixed = false
+    /// The hero's buttons, in place of Play and Details.
+    var controls: (() -> Controls)?
     @ViewBuilder var rows: () -> Rows
+    @State private var ambient = AmbientState()
+    @State private var shown: HeroEntry?
+
+    init(fallback: HeroEntry?, label: String?, fixed: Bool = false, @ViewBuilder controls: @escaping () -> Controls, @ViewBuilder rows: @escaping () -> Rows) {
+        self.fallback = fallback
+        self.label = label
+        self.fixed = fixed
+        self.controls = controls
+        self.rows = rows
+    }
 
     var body: some View {
-        CinematicBody(fallback: fallback, fallbackBackdrop: fallbackBackdrop, label: label, controls: controls, rows: rows)
-            .ambientBackdrop()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                let entry = shown ?? fallback
+                ZStack(alignment: .bottomLeading) {
+                    HeroArt(path: entry?.backdrop, drift: 1.06, over: 20)
+                    if let entry {
+                        HeroText(entry: entry, label: label, logo: CGSize(width: 300, height: 92), minHeight: 132) {
+                            if let controls { controls() } else { HeroActions(entry: entry) }
+                        }
+                        .id(entry.id)
+                        .transition(.opacity)
+                        .padding(.horizontal, pageGutter).padding(.bottom, 18)
+                    }
+                }
+                .containerRelativeFrame(.vertical) { h, _ in max(380, min(500, h * 0.6)) }
+                .animation(.easeOut(duration: 0.35), value: entry?.id)
+                rows()
+            }
+        }
+        .environment(\.ambient, ambient)
+        .pageScroll(artwork: true)
+        .task(id: ambient.entry?.id) {
+            // Skimming along a row shouldn't flash every title past.
+            guard !fixed, let e = ambient.entry, e.id != shown?.id else { return }
+            try? await Task.sleep(for: .milliseconds(220))
+            if !Task.isCancelled { shown = e }
+        }
     }
 }
 
 extension CinematicPage where Controls == EmptyView {
-    init(fallback: HeroEntry?, fallbackBackdrop: String?, label: String?, @ViewBuilder rows: @escaping () -> Rows) {
-        self.init(fallback: fallback, fallbackBackdrop: fallbackBackdrop, label: label, controls: { EmptyView() }, rows: rows)
+    init(fallback: HeroEntry?, label: String?, fixed: Bool = false, @ViewBuilder rows: @escaping () -> Rows) {
+        self.fallback = fallback
+        self.label = label
+        self.fixed = fixed
+        self.controls = nil
+        self.rows = rows
     }
 }
 
-private struct CinematicBody<Controls: View, Rows: View>: View {
-    @Environment(\.ambient) private var ambient
-    var fallback: HeroEntry?
-    var fallbackBackdrop: String?
-    var label: String?
-    var controls: () -> Controls
-    var rows: () -> Rows
+/// A hero's artwork: edge to edge, fading into the page, very slowly growing.
+struct HeroArt: View {
+    @Environment(AppState.self) private var state
+    let path: String?
+    var drift: CGFloat = 1.06
+    var over: Double = 14
+
+    var body: some View {
+        ZStack {
+            Color.wrenBackground
+            if let path {
+                DriftingArt(url: state.api?.imageURL(path, size: "w1280"), to: drift, over: over)
+                    .id(path)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.8), value: path)
+        .overlay(LinearGradient(stops: [.init(color: .wrenBackground.opacity(0), location: 0.3), .init(color: .wrenBackground.opacity(0.35), location: 0.55),
+                                        .init(color: .wrenBackground.opacity(0.78), location: 0.8), .init(color: .wrenBackground, location: 0.98)],
+                                startPoint: .top, endPoint: .bottom))
+        .overlay(LinearGradient(stops: [.init(color: .wrenBackground.opacity(0.8), location: 0), .init(color: .wrenBackground.opacity(0.5), location: 0.28),
+                                        .init(color: .wrenBackground.opacity(0), location: 0.58)], startPoint: .leading, endPoint: .trailing))
+        // The art's edge would show as a line under the fade.
+        .overlay(alignment: .bottom) { Color.wrenBackground.frame(height: 3) }
+        .clipped()
+        .allowsHitTesting(false)
+    }
+}
+
+/// A title's name and details over its art.
+struct HeroText<Actions: View>: View {
+    @Environment(AppState.self) private var state
+    let entry: HeroEntry
+    let label: String?
+    var logo = CGSize(width: 330, height: 106)
+    var minHeight: CGFloat = 0
+    @ViewBuilder var actions: Actions
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HeroText(entry: ambient?.entry ?? fallback, label: label)
-                .frame(height: 230, alignment: .bottomLeading)
-                .padding(.horizontal, 28)
-                .padding(.bottom, 10)
-            if Controls.self != EmptyView.self {
-                HStack(spacing: 8) { controls() }
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 6)
+            VStack(alignment: .leading, spacing: 0) {
+                if let label {
+                    Text(label.uppercased()).font(.heading(size: 11)).kerning(1.1).foregroundStyle(.white.opacity(0.7)).padding(.bottom, 12)
+                }
+                if let path = entry.logo ?? entry.tmdb.flatMap({ state.logos[$0] }) {
+                    RemoteImage(url: state.api?.imageURL(path, size: "w500"), contentMode: .fit)
+                        .frame(maxWidth: logo.width, maxHeight: logo.height, alignment: .bottomLeading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(entry.title)
+                } else {
+                    Text(entry.title).font(.heading(size: 42)).lineLimit(2)
+                }
+                if !entry.meta.isEmpty {
+                    Text(entry.meta).font(.system(size: 14)).foregroundStyle(Color.wrenCream.opacity(0.8)).lineLimit(1).padding(.top, 12)
+                }
+                if let o = entry.overview, !o.isEmpty {
+                    Text(o).font(.system(size: 14)).lineSpacing(3).foregroundStyle(Color.wrenCream.opacity(0.88)).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+                }
             }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 30) { rows() }
-                    .padding(.top, 14)
-                    .padding(.bottom, 28)
-            }
-            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.03)], startPoint: .top, endPoint: .bottom))
+            .frame(minHeight: minHeight, alignment: .bottomLeading)
+            HStack(spacing: 10) { actions }.padding(.top, 16)
         }
-        .onAppear { if ambient?.path == nil { ambient?.path = fallbackBackdrop } }
-        .onChange(of: fallbackBackdrop) { if ambient?.path == nil { ambient?.path = fallbackBackdrop } }
+        .frame(maxWidth: 540, alignment: .leading)
+        .shadow(color: .black.opacity(0.45), radius: 10)
+        .task(id: entry.id) { if case .title(let t) = entry.target { state.logos.want(t) } }
     }
 }
 
-private struct HeroText: View {
+/// Play, or when it's out, and Details for whatever a hero shows.
+struct HeroActions: View {
     @Environment(AppState.self) private var state
-    let entry: HeroEntry?
-    let label: String?
+    let entry: HeroEntry
+    /// In place of "Play", with nothing beside it.
+    var word: String?
+    /// A show's next episode, once known.
+    @State private var next: Item?
+    @State private var opening = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let e = entry {
-                if let label { Text(label.uppercased()).font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber) }
-                if let logo = e.logo ?? e.tmdb.flatMap({ state.logos[$0] }) {
-                    RemoteImage(url: state.api?.imageURL(logo, size: "w500"), contentMode: .fit)
-                        .frame(maxWidth: 310, maxHeight: 78, alignment: .bottomLeading)
-                } else {
-                    Text(e.title).font(.heading(size: 38)).lineLimit(1)
+        Group {
+            if let day = entry.coming {
+                ComingPill(day: day)
+            } else {
+                switch entry.target {
+                case .item(let i): playButton { await play(i) }
+                case .title(let t) where state.canStream: playButton { await add(t) }
+                default: EmptyView()
                 }
-                if !e.meta.isEmpty { Text(e.meta).font(.callout).foregroundStyle(.white.opacity(0.75)) }
-                if let o = e.overview, !o.isEmpty {
-                    Text(o).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(3).frame(maxWidth: 580, alignment: .leading)
+            }
+            switch word == nil ? entry.target : nil {
+            case .item(let i): NavigationLink(value: i) { Label("Details", systemImage: "info.circle") }.buttonStyle(.glassCapsule)
+            case .title(let t):
+                if state.canStream {
+                    NavigationLink(value: StreamTitleRoute(tmdbId: t.tmdbId, mediaType: t.mediaType, title: t.title)) { Label("Details", systemImage: "info.circle") }
+                        .buttonStyle(.glassCapsule)
+                } else {
+                    Link(destination: t.tmdbURL) { Label("Details", systemImage: "info.circle") }.buttonStyle(.glassCapsule)
+                }
+            case .collection(let c):
+                NavigationLink(value: c) { Label("Open collection", systemImage: "square.stack") }.buttonStyle(.primaryCapsule)
+            case nil: EmptyView()
+            }
+        }
+        .task(id: entry.id) {
+            guard case .item(let i) = entry.target, i.kind == "show" else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            next = try? await state.api?.item(i.id).nextEpisode
+        }
+    }
+
+    private func playButton(_ act: @escaping () async -> Void) -> some View {
+        Button { Task { await act() } } label: {
+            if opening {
+                HStack(spacing: 8) { ProgressView().controlSize(.small).environment(\.colorScheme, .light); Text("Opening…") }
+            } else {
+                HStack(spacing: 9) {
+                    Image(systemName: "play.fill")
+                    Text(verb)
+                    if let p = progress, let left = timeLeft(p) { ResumeBar(fraction: p.fraction, left: left) }
                 }
             }
         }
-        .shadow(color: .black.opacity(0.5), radius: 8)
-        .animation(.easeOut(duration: 0.2), value: entry)
+        .buttonStyle(.primaryCapsule)
+        .disabled(opening)
+    }
+
+    private var progress: WatchState? {
+        if case .item(let i) = entry.target, i.kind != "show" { return i.inProgress ? i.progress : nil }
+        return next?.inProgress == true ? next?.progress : nil
+    }
+
+    private var verb: String {
+        if let word { return word }
+        if let next { return "\(next.inProgress ? "Resume" : "Play") \(next.episodeLabel)" }
+        return progress != nil ? "Resume" : "Play"
+    }
+
+    private func play(_ i: Item) async {
+        if let next { return state.play(next, show: i.title) }
+        opening = !i.isPlayable
+        await state.play(any: i)
+        opening = false
+    }
+
+    private func add(_ t: TitleView) async {
+        opening = true
+        await state.play(title: t)
+        opening = false
     }
 }
+
+/// How far through something is, inside its Resume button.
+struct ResumeBar: View {
+    let fraction: Double
+    let left: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Capsule().fill(Color.wrenInk.opacity(0.2)).frame(width: 46, height: 4)
+                .overlay(alignment: .leading) { Capsule().fill(Color.wrenEmber).frame(width: max(4, 46 * min(fraction, 1)), height: 4) }
+            Text(left).font(.system(size: 13, weight: .medium)).opacity(0.7)
+        }
+    }
+}
+
+/// In place of Play for a film that isn't out at home.
+struct ComingPill: View {
+    /// "" when the day isn't known.
+    let day: String
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "calendar").foregroundStyle(Color.wrenEmberText)
+            Text("Coming soon")
+            if !day.isEmpty { Text(day).font(.system(size: 13, weight: .medium)).opacity(0.7) }
+        }
+        .font(.system(size: 15, weight: .semibold))
+        .foregroundStyle(Color.wrenCream)
+        .padding(.horizontal, 22).frame(height: 44)
+        .background(Color.wrenCream.opacity(0.12), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.wrenCream.opacity(0.18)))
+    }
+}
+
+/// The top of Home: a few titles taking turns.
+struct HomeHero: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.accessibilityReduceMotion) private var still
+    let slides: [HeroEntry]
+    @State private var index = 0
+    @State private var hovering = false
+
+    private var entry: HeroEntry { slides[min(index, slides.count - 1)] }
+    private var covered: Bool { state.playing != nil || state.live != nil }
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            HeroArt(path: entry.backdrop)
+            VStack(alignment: .leading, spacing: 20) {
+                HeroText(entry: entry, label: isContinue ? "Continue watching" : "Trending this week") { HeroActions(entry: entry) }
+                    .id(entry.id)
+                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 14)), removal: .opacity))
+                    .onHover { hovering = $0 }
+                if slides.count > 1 { dots }
+            }
+            .animation(.wren(0.55), value: index)
+            .padding(.horizontal, pageGutter).padding(.bottom, 22)
+        }
+        .containerRelativeFrame(.vertical) { h, _ in max(440, min(600, h * 0.74)) }
+        .task(id: slides.map(\.id)) {
+            // Each title's logo, ready before its turn.
+            for s in slides { if case .title(let t) = s.target { state.logos.want(t) } }
+            if index >= slides.count { index = 0 }
+        }
+        .task(id: "\(index)|\(hovering)|\(covered)|\(slides.count)") {
+            guard slides.count > 1 else { return }
+            guard !hovering, !covered else { return }
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { index = (index + 1) % slides.count }
+        }
+    }
+
+    private var isContinue: Bool {
+        if case .item(let i) = entry.target { return i.inProgress || i.kind == "episode" }
+        return false
+    }
+
+    private var dots: some View {
+        HStack(spacing: 7) {
+            ForEach(slides.indices, id: \.self) { i in
+                Button { index = i } label: {
+                    Capsule().fill(Color.wrenCream.opacity(0.3)).frame(width: 30, height: 2)
+                        .overlay(alignment: .leading) {
+                            if i == index { FillingBar(color: .wrenCream, over: still || hovering || covered ? nil : 8).frame(width: 30, height: 2) }
+                        }
+                        .frame(height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).handPointer()
+                .accessibilityLabel("Show \(slides[i].title)")
+            }
+        }
+    }
+}
+
+// MARK: Rows
 
 /// The server's rows, each drawn the way its kind asks.
 struct LayoutRows: View {
-    @Environment(\.openWindow) private var openWindow
+    @Environment(AppState.self) private var state
     let rows: [LayoutRow]
 
     var body: some View {
@@ -234,9 +521,9 @@ struct LayoutRows: View {
                 switch row.kind {
                 case "landscape":
                     ForEach((row.items ?? []).uniqued()) { item in
-                        Button { play(item) } label: { LandscapeCard(item: item) }
-                            .buttonStyle(.plain)
-                            .contextMenu { ItemContextMenu(item: item) }
+                        Button { state.play(item) } label: { LandscapeCard(item: item) }
+                            .buttonStyle(PlainPress())
+                            .rightClickMenu { ItemContextMenu(item: item, continuing: row.id == "continue") }
                     }
                 case "hubs":
                     ForEach((row.hubs ?? []).uniqued()) { HubTile(hub: $0, logos: row.style == "logos") }
@@ -247,71 +534,126 @@ struct LayoutRows: View {
                 default:
                     ForEach((row.items ?? []).uniqued()) { item in
                         NavigationLink(value: item) { PosterCard(item: item) }
-                            .buttonStyle(.plain)
-                            .contextMenu { ItemContextMenu(item: item, onWatchlist: row.id == "watchlist") }
+                            .buttonStyle(PlainPress())
+                            .rightClickMenu { ItemContextMenu(item: item, onWatchlist: row.id == "watchlist") }
                     }
                     ForEach((row.missing ?? []).uniqued()) { TitleCard(title: $0) }
                 }
                 // A collection's or hub's row leads to the rest of it.
                 if let c = row.collection, row.more == true {
-                    MoreCard(label: "View All", value: c)
+                    MoreCard(label: "View all", value: c)
                 } else if let hub = row.hubId {
                     MoreCard(label: "Open \(row.title)", value: HubRoute(id: hub, name: row.title))
                 }
             }
         }
     }
+}
 
-    private func play(_ item: Item) {
-        openWindow(id: "player", value: PlayTarget(itemId: item.id, title: item.showTitle ?? item.title,
-                                                   subtitle: item.kind == "episode" ? "\(item.episodeLabel) — \(item.title)" : nil))
+/// Everything, then each genre.
+private struct BrowseRow: View {
+    @Environment(AppState.self) private var state
+    let browse: BrowseAll
+    let genres: [HubCard]
+    let posters: [String]
+    @State private var hover = false
+
+    var body: some View {
+        Shelf(title: "Browse") {
+            Group {
+                switch browse {
+                case .catalog(let type): NavigationLink(value: CatalogRoute(type: type)) { all }
+                case .library(let l): NavigationLink(value: l) { all }
+                }
+            }
+            .buttonStyle(PlainPress())
+            ForEach(genres) { HubTile(hub: $0) }
+        }
+    }
+
+    private var all: some View {
+        let w: CGFloat = 260, h: CGFloat = 112
+        return ZStack(alignment: .bottomLeading) {
+            Color.wrenRaised
+            HStack(spacing: 6) {
+                ForEach(Array(posters.enumerated()), id: \.offset) { i, p in
+                    RemoteImage(url: state.api?.imageURL(p))
+                        .frame(width: 58, height: 190)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .offset(y: i % 2 == 1 ? 22 : 0)
+                }
+            }
+            .rotationEffect(.degrees(-8))
+            .scaleEffect(hover ? 1.06 : 1)
+            .frame(width: w, height: h)
+            LinearGradient(colors: [.wrenBackground.opacity(0.25), .wrenBackground.opacity(0.9)], startPoint: .top, endPoint: .bottom)
+            HStack {
+                Text(browse.label).font(.heading(size: 16)).lineLimit(1)
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold)).offset(x: hover ? 3 : 0)
+            }
+            .padding(.horizontal, 14).padding(.bottom, 11)
+        }
+        .foregroundStyle(Color.wrenCream)
+        .frame(width: w, height: h)
+        .hoverLift(cornerRadius: 12)
+        .cardHover { hover = $0 }
+        .animation(.wren(0.5), value: hover)
     }
 }
 
-/// A hub's tile: its artwork with the name over it, or a service's icon and name.
+/// A hub's tile: its artwork with the name over it, or a service in its own colour.
 struct HubTile: View {
     @Environment(AppState.self) private var state
     let hub: HubCard
     var logos = false
-    var width: CGFloat = PosterSize.width(280)
+    @State private var hover = false
 
     var body: some View {
         NavigationLink(value: HubRoute(id: hub.id, name: hub.name)) {
-            ZStack(alignment: .bottomLeading) {
+            Group {
                 if logos, let logo = hub.logoPath {
-                    ServiceFace(name: hub.name, color: hub.color, logo: state.api?.imageURL(logo, size: "w300"), height: width * 9 / 16, font: .callout)
+                    ServiceFace(name: hub.name, color: hub.color, logo: state.api?.imageURL(logo, size: "w500"))
                 } else {
-                    RemoteImage(url: state.api?.imageURL(hub.backdropPath, size: "w780"))
-                    LinearGradient(colors: [.clear, (Color(hex: hub.color) ?? .black).opacity(0.85)], startPoint: .center, endPoint: .bottom)
-                    Text(hub.name).font(.heading(.title3)).lineLimit(2).padding(14)
+                    ZStack(alignment: .bottomLeading) {
+                        Color.wrenRaised
+                        Color.clear
+                            .overlay { RemoteImage(url: state.api?.imageURL(hub.backdropPath, size: "w500")).scaleEffect(hover ? 1.07 : 1) }
+                            .clipped()
+                        LinearGradient(colors: [.wrenBackground.opacity(0.1), .wrenBackground.opacity(0.82)], startPoint: .top, endPoint: .bottom)
+                        Text(hub.name).font(.heading(size: 16)).foregroundStyle(Color.wrenCream).lineLimit(2).padding(.horizontal, 14).padding(.bottom, 11)
+                    }
                 }
             }
-            .frame(width: width, height: width * 9 / 16)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .hoverLift(cornerRadius: 10)
-            .ambient(hub.backdropPath) { hub.heroEntry }
+            .frame(width: 200, height: 112)
+            .hoverLift(cornerRadius: 12)
+            .cardHover { hover = $0 }
+            .animation(.wren(0.5), value: hover)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlainPress())
+        .accessibilityLabel(hub.name)
     }
 }
 
 /// The card at the end of a row that opens the whole of it.
-private struct MoreCard<V: Hashable>: View {
+struct MoreCard<V: Hashable>: View {
     let label: String
     let value: V
 
     var body: some View {
+        let w = PosterSize.width(150)
         NavigationLink(value: value) {
             VStack(spacing: 10) {
                 Image(systemName: "arrow.right").font(.title2)
-                Text(label).font(.callout).multilineTextAlignment(.center).lineLimit(2)
+                Text(label).font(.system(size: 13.5, weight: .medium)).multilineTextAlignment(.center).lineLimit(3)
             }
+            .foregroundStyle(Color.wrenCream)
             .padding(12)
-            .frame(width: 150, height: 225)
-            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-            .hoverLift(cornerRadius: 10)
+            .frame(width: w, height: w * 1.5)
+            .background(Color.wrenCream.opacity(0.07))
+            .hoverLift()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlainPress())
     }
 }
 
@@ -320,30 +662,38 @@ private struct MoreCard<V: Hashable>: View {
 extension Item {
     var heroEntry: HeroEntry {
         var parts: [String] = []
+        if kind == "episode" { parts.append(episodeLabel + " · " + title) }
         if let y = year { parts.append(String(y)) }
         if let c = contentRating, !c.isEmpty { parts.append(c) }
         if let g = genres?.first { parts.append(g) }
         if let r = runtimeMin, r > 0 { parts.append(formatDuration(Double(r * 60))) }
         if let r = rating, r > 0 { parts.append(String(format: "★ %.1f", r)) }
-        if kind == "episode" { parts.insert(episodeLabel + " · " + title, at: 0) }
         return HeroEntry(id: id, title: kind == "episode" ? (showTitle ?? title) : title,
-                         logo: kind == "episode" ? nil : logoPath, meta: parts.joined(separator: " · "), overview: overview)
+                         logo: kind == "episode" ? nil : logoPath, meta: parts.joined(separator: " · "), overview: overview,
+                         backdrop: backdropPath, target: .item(self))
     }
 }
 
 extension TitleView {
     var heroEntry: HeroEntry {
-        if let item { return item.heroEntry }
+        let coming = comingSoon == true ? (comingDay(availableOn) ?? "") : nil
+        if let item {
+            var e = item.heroEntry
+            if e.backdrop == nil { e.backdrop = backdropPath }
+            e.coming = coming
+            return e
+        }
         var parts: [String] = []
         if let year { parts.append(String(year)) }
         parts.append(mediaType == "show" ? "Series" : "Movie")
         if let r = rating, r > 0 { parts.append(String(format: "★ %.1f", r)) }
-        return HeroEntry(id: id, title: title, meta: parts.joined(separator: " · "), overview: overview, tmdb: id)
+        return HeroEntry(id: id, title: title, meta: parts.joined(separator: " · "), overview: overview, tmdb: id,
+                         backdrop: backdropPath, target: .title(self), coming: coming)
     }
 }
 
 extension HubCard {
-    var heroEntry: HeroEntry { HeroEntry(id: "hub:\(id)", title: name, meta: kindLabel, overview: tagline) }
+    var heroEntry: HeroEntry { HeroEntry(id: "hub:\(id)", title: name, meta: kindLabel, overview: tagline, backdrop: backdropPath) }
 }
 
 extension Color {
@@ -364,7 +714,7 @@ struct LayoutsView: View {
 
     var body: some View {
         PageScroll(maxWidth: 780) {
-            PageHeader("Layouts")
+            PageHeader("Page layouts")
             CardSection("Pages", footer: "Choose the rows each page shows, and their order. Saved to your account, so it applies on every device.") {
                 page("Home", "house", "home")
                 if state.canStream {
@@ -378,7 +728,6 @@ struct LayoutsView: View {
                 }
             }
         }
-        .navigationTitle("Layouts")
     }
 
     private func page(_ title: String, _ symbol: String, _ scope: String) -> some View {
@@ -391,7 +740,7 @@ struct LayoutsView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).handPointer()
     }
 }
 
@@ -408,17 +757,14 @@ struct LayoutEditorView: View {
         PageScroll(maxWidth: 780) {
             PageHeader("\(route.title) layout") {
                 if let options = available, !options.isEmpty {
-                    Menu {
-                        ForEach(options) { o in
-                            Button { add(o) } label: { Text([o.title ?? o.ref, o.detail].compactMap { $0 }.joined(separator: " — ")) }
+                    MenuButton(id: "addRow", minWidth: 260, style: { _ in ChipStyle() }) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(options) { o in MenuRow(o.title ?? o.ref, detail: o.detail) { add(o) } }
                         }
-                    } label: {
-                        ChipLabel("Add a row", symbol: "plus")
-                    }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    } label: { Label("Add a row", systemImage: "plus") }
                 }
                 if config?.custom == true {
-                    Button { reset() } label: { ChipLabel("Use the default", symbol: "arrow.uturn.backward") }.buttonStyle(.plain)
+                    Button { reset() } label: { Label("Use the default", systemImage: "arrow.uturn.backward") }.buttonStyle(ChipStyle())
                 }
             }
             if let c = config {
@@ -437,7 +783,6 @@ struct LayoutEditorView: View {
                 ProgressView().frame(maxWidth: .infinity).padding(.top, 120)
             }
         }
-        .navigationTitle("\(route.title) Layout")
         .task(id: "\(route.scope)|\(everyone)") { await load() }
     }
 
@@ -449,7 +794,7 @@ struct LayoutEditorView: View {
 
     private func row(_ i: Int, _ e: LayoutEntry, last: Bool) -> some View {
         SettingRow(e.title ?? e.ref, detail: e.detail) {
-            HStack(spacing: 14) {
+            HStack(spacing: 6) {
                 Button { move(i, to: i - 1) } label: { Image(systemName: "chevron.up") }
                     .disabled(i == 0).help("Move Up")
                 Button { move(i, to: i + 1) } label: { Image(systemName: "chevron.down") }
@@ -459,7 +804,7 @@ struct LayoutEditorView: View {
                 Button { remove(i) } label: { Image(systemName: "minus.circle") }
                     .help("Remove")
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.iconCircle)
         }
         .opacity(e.isHidden ? 0.55 : 1)
     }
@@ -531,35 +876,126 @@ struct LayoutEditorView: View {
     }
 }
 
-/// A streaming service's tile face: its icon, ringed so it stands off any
-/// colour, over its name on a dark wash of its colour. The same for every
-/// service, on every app.
+/// A streaming service's tile: its own artwork on one solid field of its
+/// colour, edge to edge.
 struct ServiceFace: View {
     let name: String
     let color: String?
     let logo: URL?
-    let height: CGFloat
-    var font: Font = .callout
+    @State private var art: ServiceArt?
 
     var body: some View {
-        let side = height * 0.46
-        let shape = RoundedRectangle(cornerRadius: side * 0.22, style: .continuous)
+        let art = art ?? logo.flatMap(ServiceArt.cached)
+        let base = Color(hex: color) ?? Color(red: 0.23, green: 0.21, blue: 0.25)
         ZStack {
-            Color(hex: color) ?? Color(red: 0.23, green: 0.21, blue: 0.25)
-            LinearGradient(colors: [Self.ink.opacity(0.45), Self.ink.opacity(0.84)], startPoint: .topLeading, endPoint: .bottomTrailing)
-            RadialGradient(colors: [.white.opacity(0.08), .clear], center: .top, startRadius: 0, endRadius: height * 0.9)
-            VStack(spacing: height * 0.07) {
-                RemoteImage(url: logo)
-                    .frame(width: side, height: side)
-                    .clipShape(shape)
-                    .overlay(shape.strokeBorder(.white.opacity(0.22), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.45), radius: side * 0.12, y: side * 0.07)
-                Text(name).font(font.weight(.semibold)).foregroundStyle(.white.opacity(0.94)).lineLimit(1)
-                    .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
+            switch art?.field {
+            case .solid(let c): c
+            case .edges(let left, let right):
+                HStack(spacing: 0) {
+                    LinearGradient(colors: left, startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: right, startPoint: .top, endPoint: .bottom)
+                }
+            case .brand, nil: base
             }
-            .padding(.horizontal, 10)
+            if let art {
+                let lifted = !art.field.isEdges
+                Image(decorative: art.image, scale: 1).resizable().scaledToFit()
+                    .frame(width: lifted ? 136 : 128, height: lifted ? 136 : 128)
+                    .mask {
+                        LinearGradient(stops: lifted ? [.init(color: .black, location: 0)]
+                                       : [.init(color: .clear, location: 0.03), .init(color: .black, location: 0.14),
+                                          .init(color: .black, location: 0.86), .init(color: .clear, location: 0.97)],
+                                       startPoint: .leading, endPoint: .trailing)
+                    }
+            } else {
+                Text(name).font(.heading(size: 16)).foregroundStyle(.white.opacity(0.9)).lineLimit(2).multilineTextAlignment(.center).padding(12)
+            }
         }
+        .task(id: logo) { if let logo { self.art = await ServiceArt.load(logo, name: name) } }
+    }
+}
+
+/// A service's logo made ready for its tile. The images are app icons: a
+/// mark on white is lifted off to sit on the brand's colour, a few others are
+/// lifted off their own background, and the rest have their edges carried out
+/// to the tile's.
+struct ServiceArt: @unchecked Sendable {
+    enum Field: Sendable {
+        case brand, solid(Color), edges([Color], [Color])
+        var isEdges: Bool { if case .edges = self { true } else { false } }
     }
 
-    private static let ink = Color(red: 0.047, green: 0.043, blue: 0.063)
+    let image: CGImage
+    let field: Field
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var made: [URL: ServiceArt] = [:]
+
+    static func cached(_ url: URL) -> ServiceArt? { lock.withLock { made[url] } }
+
+    static func load(_ url: URL, name: String) async -> ServiceArt? {
+        if let a = cached(url) { return a }
+        guard let image = await ArtworkCache.shared.image(url) else { return nil }
+        let art = await Task.detached(priority: .userInitiated) { make(image, name: name) }.value
+        if let art { lock.withLock { made[url] = art } }
+        return art
+    }
+
+    /// Icons whose own background wouldn't carry to the tile's edges: the
+    /// tile's colour, how the mark is told from its background, and whether
+    /// it keeps its colours.
+    private static let lifted: [String: (field: (Double, Double, Double), floor: Double, gain: Double, keep: Bool)] = [
+        "Hulu": ((0.071, 0.604, 0.341), 175, 3.4, false),
+        "Disney+": ((0.027, 0.353, 0.439), 120, 2, false),
+        "Apple TV+": ((0.086, 0.086, 0.086), 75, 2.4, true),
+        "Apple TV": ((0.086, 0.086, 0.086), 75, 2.4, true),
+        "Peacock": ((0.122, 0.11, 0.114), 75, 2.4, true),
+        "Peacock Premium": ((0.122, 0.11, 0.114), 75, 2.4, true),
+    ]
+
+    private static func make(_ image: CGImage, name: String) -> ServiceArt? {
+        let n = 300
+        var px = [UInt8](repeating: 0, count: n * n * 4)
+        let space = CGColorSpaceCreateDeviceRGB(), info = CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let ctx = CGContext(data: &px, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: space, bitmapInfo: info) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: n, height: n))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: n, height: n))
+        func at(_ x: Double, _ y: Double) -> (Double, Double, Double) {
+            let i = (Int(y * Double(n - 1)) * n + Int(x * Double(n - 1))) * 4
+            return (Double(px[i]), Double(px[i + 1]), Double(px[i + 2]))
+        }
+        let ys = [0.1, 0.5, 0.88]
+        let left = ys.map { at(0.08, $0) }, right = ys.map { at(0.92, $0) }
+        func lift(_ alpha: (Int, Int, Double, Double, Double) -> Double, keep: Bool) -> CGImage? {
+            var out = px
+            for y in 0..<n {
+                for x in 0..<n {
+                    let i = (y * n + x) * 4
+                    let a = min(max(alpha(x, y, Double(px[i]), Double(px[i + 1]), Double(px[i + 2])), 0), 255) / 255
+                    for c in 0..<3 { out[i + c] = UInt8((keep ? Double(px[i + c]) : 255) * a) }
+                    out[i + 3] = UInt8(a * 255)
+                }
+            }
+            return out.withUnsafeMutableBytes { b in
+                CGContext(data: b.baseAddress, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: space, bitmapInfo: info)?.makeImage()
+            }
+        }
+        let white = [left[1], right[1]].allSatisfy { min($0.0, $0.1, $0.2) >= 240 }
+        if white {
+            return lift({ _, _, r, g, b in (248 - min(r, g, b)) * 1.7 }, keep: false).map { ServiceArt(image: $0, field: .brand) }
+        }
+        if let l = lifted[name] {
+            let inside = 0.07...0.95
+            return lift({ x, y, r, g, b in
+                let u = Double(x) / Double(n), v = Double(y) / Double(n)
+                // Past the icon's rounded corners is white, not the mark.
+                guard inside.contains(u), v >= 0.1, v <= 0.9, abs(2 * u - 1) * abs(2 * v - 1) < 0.55 else { return 0 }
+                return ((l.keep ? max(r, g, b) : min(r, g, b)) - l.floor) * l.gain
+            }, keep: l.keep).map { ServiceArt(image: $0, field: .solid(Color(red: l.field.0, green: l.field.1, blue: l.field.2))) }
+        }
+        func colors(_ s: [(Double, Double, Double)]) -> [Color] { s.map { Color(red: $0.0 / 255, green: $0.1 / 255, blue: $0.2 / 255) } }
+        return ServiceArt(image: image, field: .edges(colors(left), colors(right)))
+    }
 }

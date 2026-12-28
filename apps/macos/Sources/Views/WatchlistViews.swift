@@ -7,23 +7,13 @@ struct WatchlistView: View {
     @State private var items: [Item]?
     @State private var error: String?
     @State private var hideWatched = true
-    @State private var kind = ""
 
-    private var shown: [Item] {
-        (items ?? []).filter { (!hideWatched || !$0.isWatched) && (kind.isEmpty || ($0.kind == "movie") == (kind == "movie")) }
-    }
+    private var shown: [Item] { (items ?? []).filter { !hideWatched || !$0.isWatched } }
 
     var body: some View {
         let shown = shown
-        CinematicPage(fallback: hero, fallbackBackdrop: shown.first { $0.backdropPath != nil }?.backdropPath, label: "Watchlist") {
-            Chip("All", selected: kind == "") { kind = "" }
-            Chip("Movies", selected: kind == "movie") { kind = "movie" }
-            Chip("TV Shows", selected: kind == "show") { kind = "show" }
-            Chip("Hide watched", selected: hideWatched) {
-                hideWatched.toggle()
-                Task { [hideWatched] in try? await state.api?.setHideWatched(hideWatched) }
-            }
-        } rows: {
+        CinematicPage(fallback: (shown.first { $0.backdropPath != nil } ?? shown.first)?.heroEntry ?? hero, label: "Watchlist") {
+            LazyVStack(alignment: .leading, spacing: 34) {
             if items != nil {
                 shelf("Movies", shown.filter { $0.kind == "movie" })
                 shelf("TV Shows", shown.filter { $0.kind != "movie" })
@@ -35,10 +25,25 @@ struct WatchlistView: View {
             } else if let error {
                 ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
             } else {
-                ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+                WrenSpinner().frame(maxWidth: .infinity).padding(.top, 60)
+            }
+            }
+            .padding(.top, 10).padding(.bottom, 40)
+            .overlay(alignment: .topTrailing) {
+                if items?.contains(where: \.isWatched) == true {
+                    HStack(spacing: 10) {
+                        Text("Hide watched").font(.system(size: 13)).foregroundStyle(Color.wrenMuted)
+                        Toggle("Hide watched", isOn: Binding(get: { hideWatched }, set: { on in
+                            withAnimation(.wren()) { hideWatched = on }
+                            Task { try? await state.api?.setHideWatched(on) }
+                        }))
+                        .toggleStyle(EmberToggleStyle()).scaleEffect(0.82, anchor: .trailing)
+                    }
+                    .padding(.trailing, pageGutter)
+                    .padding(.top, 8)
+                }
             }
         }
-        .navigationTitle("Watchlist")
         .task { if let on = try? await state.api?.prefs().hideWatched { hideWatched = on } }
         .task(id: state.refreshTick) {
             do {
@@ -50,9 +55,9 @@ struct WatchlistView: View {
         }
     }
 
-    /// Until something is hovered, the hero shows the watchlist itself.
+    /// With nothing on it, the hero says what the page is for.
     private var hero: HeroEntry {
-        HeroEntry(id: "watchlist", title: "Watchlist", meta: items.map { _ in "\(shown.count) title\(shown.count == 1 ? "" : "s")" } ?? "",
+        HeroEntry(id: "watchlist", title: "Watchlist", meta: "",
                   overview: "Movies and shows you saved for later, newest first.")
     }
 
@@ -62,8 +67,8 @@ struct WatchlistView: View {
             Shelf(title: title, subtitle: "\(list.count)") {
                 ForEach(list) { item in
                     NavigationLink(value: item) { PosterCard(item: item) }
-                        .buttonStyle(.plain)
-                        .contextMenu { ItemContextMenu(item: item, onWatchlist: true) }
+                        .buttonStyle(.plain).handPointer()
+                        .rightClickMenu { ItemContextMenu(item: item, onWatchlist: true) }
                 }
             }
         }
@@ -79,8 +84,8 @@ struct WatchlistShelf: View {
             Shelf(title: "My Watchlist") {
                 ForEach(items) { item in
                     NavigationLink(value: item) { PosterCard(item: item) }
-                        .buttonStyle(.plain)
-                        .contextMenu { ItemContextMenu(item: item, onWatchlist: true) }
+                        .buttonStyle(.plain).handPointer()
+                        .rightClickMenu { ItemContextMenu(item: item, onWatchlist: true) }
                 }
             }
         }
@@ -94,11 +99,10 @@ struct WatchlistButton: View {
     let item: Item
     let listed: Bool
     @State private var on: Bool?
-    @State private var notice: String?
 
     var body: some View {
         let isOn = on ?? listed
-        Button {
+        RoundButton(isOn ? "bookmark.fill" : "bookmark", isOn ? "On your watchlist" : "Add to watchlist", on: isOn) {
             let next = !isOn
             on = next
             Task {
@@ -107,15 +111,10 @@ struct WatchlistButton: View {
                     state.refreshTick += 1
                 } catch {
                     on = !next
-                    notice = error.localizedDescription
+                    state.say(error.localizedDescription)
                 }
             }
-        } label: {
-            Label(isOn ? "On Watchlist" : "Watchlist", systemImage: isOn ? "bookmark.fill" : "bookmark")
         }
-        .buttonStyle(.glassCapsule)
-        .help(isOn ? "Remove from your watchlist" : "Add to your watchlist")
         .onChange(of: listed) { on = nil }
-        .alert(notice ?? "", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) { Button("OK") {} }
     }
 }

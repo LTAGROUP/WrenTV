@@ -18,7 +18,6 @@ struct LiveTarget: Codable, Hashable {
 /// shows from either. Clicking picks; clicking what's on again watches it.
 struct LiveTVView: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     @State private var guide: [String: [LiveProgram]] = [:]
     @State private var guideUntil = Date()
     @State private var loaded = false
@@ -35,6 +34,7 @@ struct LiveTVView: View {
     /// The left edge of the grid; paged half an hour at a time.
     @State private var windowStart = LiveTVView.halfHour(Date())
     @State private var now = Date()
+    @State private var height: CGFloat = 800
 
     struct Pick: Equatable {
         var channel: String
@@ -42,7 +42,7 @@ struct LiveTVView: View {
     }
 
     static let span: TimeInterval = 2 * 3600
-    static let channelColumn: CGFloat = 256
+    static let channelColumn: CGFloat = 268
     static let rowHeight: CGFloat = 64
 
     static func halfHour(_ d: Date) -> Date {
@@ -126,45 +126,50 @@ struct LiveTVView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 20) {
-                Text("Live TV").font(.heading(size: 30)).foregroundStyle(Color.wrenText)
-                LiveViewSwitch(view: Binding(get: { view }, set: { query = ""; view = $0 }))
-                Spacer()
-            }
-            .padding(.horizontal, 28)
-            .padding(.bottom, 4)
+        Group {
             if !loaded {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                WrenSpinner().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error, channels.isEmpty {
-                ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
+                ContentUnavailableView("Couldn’t load", systemImage: "exclamationmark.triangle", description: Text(error))
                     .frame(maxHeight: .infinity)
             } else if channels.isEmpty {
                 ContentUnavailableView("No channels", systemImage: "antenna.radiowaves.left.and.right",
-                                       description: Text(state.isAdmin ? "Add a channel list in the server's web console."
-                                                         : "The server owner hasn't added any channels yet."))
+                                       description: Text(state.isAdmin ? "Add a channel list in the server’s web console."
+                                                         : "The server owner hasn’t added any channels yet."))
                     .frame(maxHeight: .infinity)
             } else if overview {
-                if let t = heroTile, let ch = channel(t) { tileHero(t, ch).padding(.bottom, 14) }
-                overviewShelves
-            } else {
-                hero
-                header
-                if shown.isEmpty {
-                    if searching {
-                        ContentUnavailableView.search(text: query).frame(maxHeight: .infinity)
-                    } else {
-                        ContentUnavailableView(filter == "favorites" ? "No favorites yet" : "No channels here",
-                                               systemImage: filter == "favorites" ? "star" : "tv",
-                                               description: Text(filter == "favorites" ? "Star a channel in the guide to keep it here." : ""))
-                            .frame(maxHeight: .infinity)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let t = heroTile, let ch = channel(t) { tileHero(t, ch) } else { Color.clear.frame(height: 104) }
+                        switcher
+                        overviewShelves
                     }
-                } else {
-                    grid
+                }
+                .pageScroll(artwork: true)
+            } else {
+                VStack(spacing: 0) {
+                    if let (ch, p) = picked { hero(ch, p) } else { Color.clear.frame(height: 104) }
+                    switcher
+                    header
+                    if shown.isEmpty {
+                        if searching {
+                            ContentUnavailableView.search(text: query).frame(maxHeight: .infinity)
+                        } else {
+                            ContentUnavailableView(filter == "favorites" ? "No favorites yet" : "No channels here",
+                                                   systemImage: filter == "favorites" ? "star" : "tv",
+                                                   description: Text(filter == "favorites" ? "Star a channel in the guide to keep it here." : ""))
+                                .frame(maxHeight: .infinity)
+                        }
+                    } else {
+                        grid
+                    }
                 }
             }
         }
-        .navigationTitle("Live TV")
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+        // Nothing plays here under what's being watched.
+        .onChange(of: state.live) { _, on in if on == nil { preview.show(previewing, api: state.api) } else { preview.stop() } }
+        .onChange(of: state.playing) { _, on in if on != nil { preview.stop() } }
         .task(id: state.refreshTick) { await load() }
         .task(id: "\(view)|\(state.refreshTick)|\(state.liveShows.count)|\(state.liveFavorites.count)|\(state.liveRecents.first ?? "")") {
             guard view == "overview" else { return }
@@ -190,103 +195,99 @@ struct LiveTVView: View {
 
     // MARK: Hero
 
-    @ViewBuilder
-    private var hero: some View {
-        if let (ch, p) = picked {
-            HStack(alignment: .top, spacing: 24) {
-                ZStack {
-                    LiveArt(program: p, channel: ch, logo: state.api?.liveLogoURL(ch.logo))
-                    if preview.channelId == ch.id {
-                        LivePreviewSurface(player: preview.player)
-                            .opacity(preview.showing ? 1 : 0)
-                            .animation(.easeOut(duration: 0.4), value: preview.showing)
-                    }
-                    LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
-                    VStack {
-                        Spacer()
-                        HStack {
-                            LiveBadge(text: "LIVE", color: .red)
-                            Spacer()
-                            Button { play(ch) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                                .buttonStyle(.iconCircle)
-                                .help("Watch")
-                        }
-                        .padding(10)
-                    }
-                }
-                .aspectRatio(16 / 9, contentMode: .fit)
-                .frame(width: 400)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .shadow(color: .black.opacity(0.4), radius: 14, y: 8)
-                .contentShape(Rectangle())
-                .onTapGesture { play(ch) }
-                .help("Watch \(ch.name)")
+    private var switcher: some View {
+        LiveViewSwitch(view: Binding(get: { view }, set: { query = ""; view = $0 }))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, pageGutter).padding(.top, 6).padding(.bottom, overview ? 24 : 4)
+    }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 10) {
-                        ChannelLogo(url: state.api?.liveLogoURL(ch.logo), name: ch.name).frame(width: 52, height: 34)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(ch.name).font(.headline)
-                            if let n = ch.number { Text("Channel \(n)").font(.caption).foregroundStyle(.secondary) }
-                        }
-                    }
-                    Text(p?.title ?? ch.name).font(.heading(.title)).lineLimit(2)
-                    if let p {
-                        HStack(spacing: 8) {
-                            if p.isLive { LiveBadge(text: "LIVE", color: .red) }
-                            if p.isNew { LiveBadge(text: "NEW", color: .white.opacity(0.22)) }
-                            Text(timeLine(p)).foregroundStyle(.secondary)
-                            if let e = p.episode { Text(e).foregroundStyle(.secondary) }
-                            ForEach((p.categories ?? []).prefix(3), id: \.self) { c in
-                                Text(c.capitalized).font(.caption)
-                                    .padding(.horizontal, 8).padding(.vertical, 2)
-                                    .overlay(Capsule().stroke(.white.opacity(0.2)))
-                            }
-                        }
-                        .font(.callout)
-                        if p.startDate <= now && now < p.endDate {
-                            ProgressView(value: p.progress(at: now)).tint(.wrenEmber).frame(maxWidth: 360)
-                        }
-                        if let d = p.description {
-                            Text(d).foregroundStyle(.secondary).lineLimit(3).frame(maxWidth: 560, alignment: .leading)
-                        }
-                    }
-                    HStack(spacing: 10) {
-                        Button { play(ch) } label: { Label("Watch live", systemImage: "play.fill") }
-                            .buttonStyle(.primaryCapsule)
-                        favoriteButton(ch)
-                        if let p { followButton(p.title) }
-                    }
-                    .padding(.top, 4)
-                    if let p, let next = programs(ch).first(where: { $0.start >= p.end }) {
-                        Text("Up next · \(next.startDate.formatted(date: .omitted, time: .shortened))  \(next.title)")
-                            .font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
+    private func hero(_ ch: LiveChannel, _ p: LiveProgram?) -> some View {
+        stage(ch, height: max(300, min(360, height * 0.42))) {
+            LiveArt(program: p, channel: ch, logo: state.api?.liveLogoURL(ch.logo))
+        } tags: {
+            if p?.isLive != false || (p?.startDate ?? now) <= now { LiveBadge(text: "LIVE", color: .wrenLive) }
+            if p?.isNew == true { LiveBadge(text: "NEW", color: .white.opacity(0.22)) }
+        } details: {
+            Text(p?.title ?? ch.name).font(.heading(size: 34)).lineLimit(2)
+            if let p {
+                line([timeLine(p), p.episode] + (p.categories ?? []).prefix(2).map { $0.capitalized })
+                if p.startDate <= now && now < p.endDate { progress(p) }
+                about(p)
             }
-            .padding(.horizontal, 28)
-            .padding(.top, 16)
-            .padding(.bottom, 6)
+        } actions: {
+            Button { play(ch) } label: { Label("Watch live", systemImage: "play.fill") }.buttonStyle(.primaryCapsule)
+            favoriteButton(ch)
+            if let p { followButton(p.title) }
+        }
+    }
+
+    /// What's picked, over the picture of its channel, which plays muted.
+    private func stage(_ ch: LiveChannel, height: CGFloat, @ViewBuilder art: () -> some View, @ViewBuilder tags: () -> some View,
+                       @ViewBuilder details: () -> some View, @ViewBuilder actions: () -> some View) -> some View {
+        let picture = ZStack {
+            art()
+            if preview.channelId == ch.id {
+                LivePreviewSurface(player: preview.player)
+                    .opacity(preview.showing ? 1 : 0)
+                    .animation(.easeOut(duration: 0.4), value: preview.showing)
+            }
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ChannelLogo(url: state.api?.liveLogoURL(ch.logo), name: ch.name).frame(width: 48, height: 30)
+                Text([ch.name, ch.number.map { "Channel \($0)" }].compactMap { $0 }.joined(separator: " · "))
+                    .font(.system(size: 13.5, weight: .medium)).foregroundStyle(Color.wrenCream.opacity(0.8))
+                tags()
+            }
+            details()
+            HStack(spacing: 10) { actions() }.padding(.top, 8)
+        }
+        .frame(maxWidth: 560, alignment: .leading)
+        .shadow(color: .black.opacity(0.45), radius: 10)
+        .padding(.horizontal, pageGutter).padding(.bottom, 16)
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .bottomLeading)
+        .background(alignment: .trailing) {
+            // On the right, where the words aren't, fading into the page.
+            GeometryReader { g in
+                let w = max(g.size.width * 0.62, height * 16 / 9)
+                picture
+                    .frame(width: w, height: height).clipped()
+                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.5), location: 0.22), .init(color: .black, location: 0.5)],
+                                         startPoint: .leading, endPoint: .trailing))
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+                    .contentShape(Rectangle())
+                    .handPointer()
+                    .onTapGesture { play(ch) }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .clipped()
+    }
+
+    private func line(_ parts: [String?]) -> some View {
+        Text(parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 14)).foregroundStyle(Color.wrenCream.opacity(0.75)).lineLimit(1)
+    }
+
+    private func progress(_ p: LiveProgram) -> some View {
+        Capsule().fill(Color.wrenCream.opacity(0.2)).frame(width: 320, height: 4)
+            .overlay(alignment: .leading) { Capsule().fill(Color.wrenEmber).frame(width: max(4, 320 * p.progress(at: now))) }
+            .padding(.vertical, 3)
+    }
+
+    @ViewBuilder private func about(_ p: LiveProgram) -> some View {
+        if let d = p.description, !d.isEmpty {
+            Text(d).font(.system(size: 14)).foregroundStyle(Color.wrenCream.opacity(0.85)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func favoriteButton(_ ch: LiveChannel) -> some View {
         let on = state.liveFavorites.contains(ch.id)
-        return Button { toggleFavorite(ch) } label: {
-            Label(on ? "Favorite" : "Add to favorites", systemImage: on ? "star.fill" : "star")
-        }
-        .buttonStyle(.glassCapsule)
-        .help(on ? "Remove from favorites" : "Add to favorites")
+        return RoundButton(on ? "star.fill" : "star", on ? "Remove from favorites" : "Add to favorites", on: on) { toggleFavorite(ch) }
     }
 
     private func followButton(_ title: String) -> some View {
         let on = state.followsShow(title)
-        return Button { state.toggleLiveShow(title) } label: {
-            Label(on ? "Following" : "Follow show", systemImage: on ? "checkmark" : "plus")
-        }
-        .buttonStyle(.glassCapsule)
-        .help(on ? "Stop following \(title)" : "Gather \(title) under Your shows")
+        return RoundButton(on ? "bell.fill" : "bell", on ? "Stop following" : "Follow this show", on: on) { state.toggleLiveShow(title) }
     }
 
     private func timeLine(_ p: LiveProgram) -> String {
@@ -326,21 +327,18 @@ struct LiveTVView: View {
                 TextField("Search channels and shows", text: $query).textFieldStyle(.plain)
                 if !query.isEmpty {
                     Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain).handPointer()
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(width: 260, height: 28)
-            .background(.white.opacity(0.07), in: Capsule())
-            Button { page(-1) } label: { Image(systemName: "chevron.left") }
-                .help("Earlier")
-                .disabled(windowStart <= Self.halfHour(now))
-            Button("Now") { windowStart = Self.halfHour(now) }
-                .disabled(windowStart == Self.halfHour(now))
-            Button { page(1) } label: { Image(systemName: "chevron.right") }
-                .help("Later")
+            .font(.system(size: 13))
+            .padding(.horizontal, 12)
+            .frame(width: 240, height: 32)
+            .background(Color.wrenCream.opacity(0.08), in: Capsule())
+            RoundButton("chevron.left", "Earlier", size: 32) { page(-1) }.disabled(windowStart <= Self.halfHour(now))
+            Button("Now") { windowStart = Self.halfHour(now) }.buttonStyle(ChipStyle()).disabled(windowStart == Self.halfHour(now))
+            RoundButton("chevron.right", "Later", size: 32) { page(1) }
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, pageGutter)
         .padding(.vertical, 10)
     }
 
@@ -384,8 +382,8 @@ struct LiveTVView: View {
         HStack(spacing: 0) {
             Text(Calendar.current.isDateInToday(windowStart) ? "Today" : windowStart.formatted(.dateTime.weekday(.wide).month().day()))
                 .font(.caption.bold()).foregroundStyle(.secondary)
-                .frame(width: Self.channelColumn - 28, alignment: .leading)
-                .padding(.leading, 28)
+                .frame(width: Self.channelColumn - pageGutter, alignment: .leading)
+                .padding(.leading, pageGutter)
             ZStack(alignment: .topLeading) {
                 ForEach(0..<4, id: \.self) { i in
                     let t = windowStart.addingTimeInterval(Double(i) * 1800)
@@ -433,11 +431,14 @@ struct LiveTVView: View {
         }
         .frame(height: Self.rowHeight)
         .background(pick?.channel == ch.id ? Color.white.opacity(0.04) : .clear)
-        .contextMenu {
-            Button("Watch \(ch.name)") { play(ch) }
-            Button(state.liveFavorites.contains(ch.id) ? "Remove from favorites" : "Add to favorites") { toggleFavorite(ch) }
+        .rightClickMenu {
+            MenuTitle(title: ch.name, detail: program(on: ch, at: now)?.title)
+            MenuRow("Watch", symbol: "play.fill") { play(ch) }
+            MenuRow(state.liveFavorites.contains(ch.id) ? "Remove from favorites" : "Add to favorites",
+                    symbol: state.liveFavorites.contains(ch.id) ? "star.slash" : "star") { toggleFavorite(ch) }
             if let p = program(on: ch, at: now) {
-                Button(state.followsShow(p.title) ? "Stop Following “\(p.title)”" : "Follow “\(p.title)”") { state.toggleLiveShow(p.title) }
+                MenuRow(state.followsShow(p.title) ? "Stop following “\(p.title)”" : "Follow “\(p.title)”",
+                        symbol: state.followsShow(p.title) ? "bell.slash" : "bell") { state.toggleLiveShow(p.title) }
             }
         }
     }
@@ -457,16 +458,16 @@ struct LiveTVView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).handPointer()
             .help("Watch \(ch.name)")
             Button { toggleFavorite(ch) } label: {
                 Image(systemName: fav ? "star.fill" : "star")
                     .foregroundStyle(fav ? Color.yellow : Color.secondary.opacity(0.5))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).handPointer()
             .help(fav ? "Remove from favorites" : "Add to favorites")
         }
-        .padding(.leading, 28)
+        .padding(.leading, pageGutter)
         .padding(.trailing, 12)
         .frame(width: Self.channelColumn, height: Self.rowHeight)
     }
@@ -487,7 +488,7 @@ struct LiveTVView: View {
                     Text(p?.title ?? ch.name).font(.callout.weight(airing ? .semibold : .regular)).lineLimit(1)
                     HStack(spacing: 5) {
                         if let p {
-                            if p.isLive { LiveBadge(text: "LIVE", color: .red, small: true) }
+                            if p.isLive { LiveBadge(text: "LIVE", color: .wrenLive, small: true) }
                             if p.isNew { LiveBadge(text: "NEW", color: .white.opacity(0.22), small: true) }
                             Text(airing ? "\(Int(p.endDate.timeIntervalSince(now) / 60)) min left"
                                  : p.episode.map { "\($0) · \(p.timeRange)" } ?? p.timeRange)
@@ -505,7 +506,7 @@ struct LiveTVView: View {
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(picked ? Color.wrenEmber : .clear, lineWidth: 1.5))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).handPointer()
         .help(p?.description ?? p?.title ?? ch.name)
         .offset(x: x + 2, y: 5)
     }
@@ -591,7 +592,7 @@ struct LiveTVView: View {
     private func play(_ ch: LiveChannel, channelIds: [String]? = nil) {
         preview.stop()
         state.liveRecents = [ch.id] + state.liveRecents.filter { $0 != ch.id }
-        openWindow(id: "live", value: LiveTarget(channelId: ch.id, group: nil, channelIds: channelIds ?? (searching ? nil : shown.map(\.id))))
+        state.live = LiveTarget(channelId: ch.id, group: nil, channelIds: channelIds ?? (searching ? nil : shown.map(\.id)))
     }
 
     /// Plays a card's channel, with channel up and down stepping through its shelf.
@@ -607,57 +608,22 @@ struct LiveTVView: View {
     private func tileHero(_ t: LiveTile, _ ch: LiveChannel) -> some View {
         let p = t.program
         let upcoming = p.map { $0.startDate > now } ?? false
-        return HStack(alignment: .top, spacing: 24) {
-            ZStack {
-                LiveTileArt(tile: t, channel: ch, big: true)
-                if preview.channelId == ch.id {
-                    LivePreviewSurface(player: preview.player)
-                        .opacity(preview.showing ? 1 : 0)
-                        .animation(.easeOut(duration: 0.4), value: preview.showing)
-                }
+        return stage(ch, height: max(380, min(480, height * 0.56))) {
+            LiveTileArt(tile: t, channel: ch, big: true)
+        } tags: {
+            TileBadges(tile: t, now: now)
+        } details: {
+            Text(t.matchup?.title() ?? p?.title ?? ch.name).font(.heading(size: 38)).lineLimit(2)
+            if let p {
+                line([liveTiming(p, now: now), p.episode])
+                if !upcoming { progress(p) }
+                about(p)
             }
-            .aspectRatio(16 / 9, contentMode: .fit)
-            .frame(width: 400)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .shadow(color: .black.opacity(0.4), radius: 14, y: 8)
-            .contentShape(Rectangle())
-                .onTapGesture { play(ch) }
-                .help("Watch \(ch.name)")
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    ChannelLogo(url: state.api?.liveLogoURL(ch.logo), name: ch.name).frame(width: 52, height: 34)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(ch.name).font(.headline)
-                        if let n = ch.number { Text("Channel \(n)").font(.caption).foregroundStyle(.secondary) }
-                    }
-                }
-                Text(t.matchup?.title() ?? p?.title ?? ch.name).font(.heading(.title)).lineLimit(2)
-                if let p {
-                    HStack(spacing: 8) {
-                        TileBadges(tile: t, now: now)
-                        Text(liveTiming(p, now: now)).foregroundStyle(.secondary)
-                        if let e = p.episode { Text(e).foregroundStyle(.secondary) }
-                    }
-                    .font(.callout)
-                    if !upcoming { ProgressView(value: p.progress(at: now)).tint(.wrenEmber).frame(maxWidth: 360) }
-                    if let d = p.description {
-                        Text(d).foregroundStyle(.secondary).lineLimit(3).frame(maxWidth: 560, alignment: .leading)
-                    }
-                }
-                HStack(spacing: 10) {
-                    Button { play(ch) } label: { Label(upcoming ? "Watch \(ch.name) now" : "Watch live", systemImage: "play.fill") }
-                        .buttonStyle(.primaryCapsule)
-                    favoriteButton(ch)
-                    if let p, t.matchup == nil { followButton(p.title) }
-                }
-                .padding(.top, 4)
-            }
-            Spacer(minLength: 0)
+        } actions: {
+            Button { play(ch) } label: { Label(upcoming ? "Watch \(ch.name) now" : "Watch live", systemImage: "play.fill") }.buttonStyle(.primaryCapsule)
+            favoriteButton(ch)
+            if let p, t.matchup == nil { followButton(p.title) }
         }
-        .padding(.horizontal, 28)
-        .padding(.top, 16)
-        .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -668,30 +634,22 @@ struct LiveTVView: View {
                                        description: Text("Once the guide has loaded, games, your shows and what's on gather here."))
                     .frame(maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 22) {
-                        ForEach(shelves) { sh in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(sh.title).font(.heading(.title3)).padding(.horizontal, 28)
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    LazyHStack(alignment: .top, spacing: 14) {
-                                        ForEach(sh.tiles) { t in
-                                            if let ch = channel(t) { tileCard(t, ch, shelf: sh.tiles) }
-                                        }
-                                    }
-                                    .padding(.horizontal, 28)
-                                }
+                LazyVStack(alignment: .leading, spacing: 34) {
+                    ForEach(shelves) { sh in
+                        Shelf(title: sh.title) {
+                            ForEach(sh.tiles) { t in
+                                if let ch = channel(t) { tileCard(t, ch, shelf: sh.tiles) }
                             }
                         }
                     }
-                    .padding(.vertical, 16)
                 }
+                .padding(.bottom, 40)
             }
         } else if let overviewError {
             ContentUnavailableView("No overview", systemImage: "exclamationmark.triangle", description: Text(overviewError))
                 .frame(maxHeight: .infinity)
         } else {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            WrenSpinner().frame(maxWidth: .infinity).padding(.top, 60)
         }
     }
 
@@ -716,24 +674,28 @@ struct LiveTVView: View {
                         .frame(height: 3)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? Color.wrenEmber : .white.opacity(0.08), lineWidth: selected ? 2 : 1))
+                .hoverLift()
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(selected ? Color.wrenEmber : .clear, lineWidth: 2))
             Text(t.matchup?.title(short: true) ?? p?.title ?? ch.name).font(.callout.weight(.semibold)).lineLimit(1)
             Text(airing ? "\(ch.name) · \(Int(p!.endDate.timeIntervalSince(now) / 60)) min left" : p != nil ? ch.name : ch.group ?? "")
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(width: 256)
         .contentShape(Rectangle())
+        .handPointer()
         .onTapGesture(count: 2) { if airing { play(t, in: shelf) } }
         .onTapGesture {
             if selected && airing { play(t, in: shelf) } else { pickTile = t }
         }
         .help(p?.description ?? p?.title ?? ch.name)
-        .contextMenu {
-            Button(airing ? "Watch" : "Watch \(ch.name) Now") { play(t, in: shelf) }
-            Button(state.liveFavorites.contains(ch.id) ? "Remove Channel from Favorites" : "Add Channel to Favorites") { toggleFavorite(ch) }
+        .rightClickMenu {
+            MenuTitle(title: t.matchup?.title(short: true) ?? p?.title ?? ch.name, detail: ch.name)
+            MenuRow(airing ? "Watch" : "Watch \(ch.name) now", symbol: "play.fill") { play(t, in: shelf) }
+            MenuRow(state.liveFavorites.contains(ch.id) ? "Remove channel from favorites" : "Add channel to favorites",
+                    symbol: state.liveFavorites.contains(ch.id) ? "star.slash" : "star") { toggleFavorite(ch) }
             if let p, t.matchup == nil {
-                Button(state.followsShow(p.title) ? "Stop Following “\(p.title)”" : "Follow “\(p.title)”") { state.toggleLiveShow(p.title) }
+                MenuRow(state.followsShow(p.title) ? "Stop following “\(p.title)”" : "Follow “\(p.title)”",
+                        symbol: state.followsShow(p.title) ? "bell.slash" : "bell") { state.toggleLiveShow(p.title) }
             }
         }
     }
@@ -764,7 +726,7 @@ struct TileBadges: View {
                 if p.startDate > now {
                     LiveBadge(text: liveStartsAt(p.startDate), color: .black.opacity(0.75))
                 } else {
-                    if p.isLive { LiveBadge(text: "LIVE", color: .red) }
+                    if p.isLive { LiveBadge(text: "LIVE", color: .wrenLive) }
                     if p.isNew { LiveBadge(text: "NEW", color: .white.opacity(0.22)) }
                 }
             }

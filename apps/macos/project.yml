@@ -41,11 +41,12 @@ targets:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
         NSLocalNetworkUsageDescription: Wren TV connects to media servers on your network.
-        # Sparkle: checks for a new version at launch and daily after.
+        # Sparkle: checks for a new version at every start and daily after, and
+        # offers it there and then rather than installing unseen on quitting.
         SUFeedURL: https://github.com/LTAGROUP/WrenTV/releases/latest/download/appcast.xml
         SUPublicEDKey: 9TJT5UW+Hn/922dFPo4MFLl04w+yN6VREMaK7ICscLo=
         SUEnableAutomaticChecks: true
-        SUAutomaticallyUpdate: true
+        SUAutomaticallyUpdate: false
     settings:
       base:
         PRODUCT_NAME: Wren TV

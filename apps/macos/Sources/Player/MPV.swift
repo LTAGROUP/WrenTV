@@ -8,7 +8,19 @@ struct MPVTrack: Identifiable, Hashable {
     var type: String // video, audio, sub
     var title: String
     var selected: Bool
+    var lang: String?
+    var codec: String?
+    /// Added from a subtitle site, not part of the file.
+    var external = false
 }
+
+/// Whether two codes name one language ("en" and "eng").
+func sameLanguage(_ a: String?, _ b: String?) -> Bool {
+    guard let a, let b, !a.isEmpty, !b.isEmpty else { return false }
+    return a == b || languageName(a) == languageName(b)
+}
+
+func languageName(_ code: String) -> String { Locale.current.localizedString(forLanguageCode: code) ?? code }
 
 /// Owns an mpv handle. Events are drained on a private queue and published on the main actor.
 final class MPVController {
@@ -102,7 +114,7 @@ final class MPVController {
     var currentDuration: Double { duration }
 
     func togglePause() { command("cycle", "pause") }
-    func seek(to t: Double) { command("seek", String(t), "absolute+keyframes") }
+    func seek(to t: Double) { command("seek", String(t), "absolute+exact") }
     func seek(by d: Double) { command("seek", String(d), "relative") }
     func selectTrack(_ t: MPVTrack) { set(t.type == "audio" ? "aid" : "sid", String(t.id)) }
     func disableSubtitles() { set("sid", "no") }
@@ -205,9 +217,9 @@ final class MPVController {
                 parts.append(Locale.current.localizedString(forLanguageCode: lang) ?? lang)
             }
             if let t = string(p + "title"), !t.isEmpty { parts.append(t) }
-            if let c = string(p + "codec") { parts.append(c.uppercased()) }
             if string(p + "forced") == "yes" { parts.append("Forced") }
-            tracks.append(MPVTrack(id: id, type: type, title: parts.joined(separator: " · "), selected: string(p + "selected") == "yes"))
+            tracks.append(MPVTrack(id: id, type: type, title: parts.isEmpty ? "Track \(id)" : parts.joined(separator: " · "), selected: string(p + "selected") == "yes",
+                                   lang: string(p + "lang"), codec: string(p + "codec"), external: string(p + "external") == "yes"))
         }
         DispatchQueue.main.async { self.onTracks?(tracks) }
     }

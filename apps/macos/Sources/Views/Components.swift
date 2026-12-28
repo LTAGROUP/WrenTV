@@ -21,7 +21,8 @@ struct RemoteImage: View {
         .task(id: url) {
             guard let url, ArtworkCache.shared.cached(url) == nil else { return }
             if let img = await ArtworkCache.shared.image(url), !Task.isCancelled {
-                withAnimation(.easeOut(duration: 0.2)) { loaded = (url, img) }
+                // A fade for each image as it lands costs frames mid-scroll.
+                withAnimation(ScrollActivity.isScrolling ? nil : .easeOut(duration: 0.2)) { loaded = (url, img) }
             }
         }
     }
@@ -64,21 +65,17 @@ final class ArtworkCache: @unchecked Sendable {
     }
 }
 
-/// Playback progress as a thin bar floating over the bottom of artwork, the
-/// way the TV app shows it.
+/// Playback progress along the bottom of artwork.
 struct ProgressStrip: View {
     let fraction: Double
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.3))
-                Capsule().fill(.white).frame(width: max(g.size.width * fraction, 4))
+                Rectangle().fill(.black.opacity(0.45))
+                Rectangle().fill(Color.wrenEmber).frame(width: max(g.size.width * min(fraction, 1), 4))
             }
         }
         .frame(height: 4)
-        .padding(.horizontal, 10)
-        .padding(.bottom, 9)
-        .shadow(color: .black.opacity(0.4), radius: 3)
     }
 }
 
@@ -87,48 +84,6 @@ func timeLeft(_ p: WatchState) -> String? {
     let left = p.duration - p.position
     guard p.duration > 0, left > 60, !p.watched else { return nil }
     return "\(formatDuration(left)) left"
-}
-
-/// The main action: a white capsule with dark text, like Play in the TV app.
-struct PrimaryCapsuleStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .foregroundStyle(.black)
-            .padding(.horizontal, 22).padding(.vertical, 9)
-            .background(.white.opacity(configuration.isPressed ? 0.75 : 1), in: Capsule())
-            .contentShape(Capsule())
-    }
-}
-
-/// Secondary actions over artwork: frosted glass capsules.
-struct GlassCapsuleStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16).padding(.vertical, 9)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().fill(.white.opacity(configuration.isPressed ? 0.15 : 0)))
-            .environment(\.colorScheme, .dark)
-            .contentShape(Capsule())
-    }
-}
-
-/// Small actions inside a card ("Scan", "Edit", "Check"): a faint capsule,
-/// red text when destructive.
-struct SoftCapsuleStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.callout.weight(.medium))
-            .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
-            .padding(.horizontal, 12).padding(.vertical, 5)
-            .background(.white.opacity(configuration.isPressed ? 0.16 : 0.08), in: Capsule())
-            .opacity(enabled ? 1 : 0.4)
-            .contentShape(Capsule())
-    }
 }
 
 /// An icon-only action in a card (pause, remove, reorder): a faint circle.
@@ -143,19 +98,8 @@ struct IconCircleStyle: ButtonStyle {
             .background(.white.opacity(configuration.isPressed ? 0.16 : 0.07), in: Circle())
             .opacity(enabled ? 1 : 0.35)
             .contentShape(Circle())
+            .handPointer()
     }
-}
-
-extension ButtonStyle where Self == PrimaryCapsuleStyle {
-    static var primaryCapsule: PrimaryCapsuleStyle { PrimaryCapsuleStyle() }
-}
-
-extension ButtonStyle where Self == GlassCapsuleStyle {
-    static var glassCapsule: GlassCapsuleStyle { GlassCapsuleStyle() }
-}
-
-extension ButtonStyle where Self == SoftCapsuleStyle {
-    static var softCapsule: SoftCapsuleStyle { SoftCapsuleStyle() }
 }
 
 extension ButtonStyle where Self == IconCircleStyle {
@@ -164,18 +108,19 @@ extension ButtonStyle where Self == IconCircleStyle {
 
 extension View {
     /// The faint fill and hairline every card in the app sits on.
-    func cardBackground(cornerRadius: CGFloat = 12) -> some View {
-        background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(.white.opacity(0.08)))
+    func cardBackground(cornerRadius: CGFloat = 16) -> some View {
+        background(Color(red: 0.114, green: 0.102, blue: 0.133).opacity(0.85), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(.white.opacity(0.07)))
     }
 
     /// A text field drawn like the Live TV search box rather than the
     /// system's bezel.
     func wrenField() -> some View {
         textFieldStyle(.plain)
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(Color.wrenCream.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(.white.opacity(0.08)))
     }
 }
 
@@ -219,19 +164,19 @@ struct CardSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             if let title {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title).font(.heading(.title3))
-                    if let subtitle { Text(subtitle).font(.callout).foregroundStyle(.secondary) }
+                    Text(title).font(.heading(size: 17))
+                    if let subtitle { Text(subtitle).font(.callout).foregroundStyle(Color.wrenMuted) }
                 }
             }
             Group(subviews: content) { rows in
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
-                        if row.id != rows.first?.id { Divider().opacity(0.5) }
-                        row.padding(.vertical, 11)
+                        if row.id != rows.first?.id { Rectangle().fill(.white.opacity(0.06)).frame(height: 1) }
+                        row.padding(.vertical, 12).frame(minHeight: 60)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 3)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .cardBackground()
             }
@@ -260,8 +205,8 @@ struct SettingRow<Control: View>: View {
     var body: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                Text(title).font(.system(size: 14, weight: .medium))
+                if let detail { Text(detail).font(.system(size: 12.5)).foregroundStyle(Color.wrenMuted) }
             }
             Spacer(minLength: 12)
             control
@@ -283,7 +228,7 @@ struct SettingToggle: View {
 
     var body: some View {
         SettingRow(title, detail: detail) {
-            Toggle(title, isOn: $isOn).toggleStyle(.switch).labelsHidden().tint(Color.wrenEmber)
+            Toggle(title, isOn: $isOn).toggleStyle(EmberToggleStyle())
         }
     }
 }
@@ -303,9 +248,30 @@ struct PageScroll<Content: View>: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) { content }
                 .frame(maxWidth: maxWidth, alignment: .leading)
-                .padding(28)
+                .padding(.horizontal, pageGutter)
+                .underMenu()
+                .padding(.bottom, 40)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+/// A card's lines under its artwork.
+struct CardText: View {
+    let title: String
+    var sub: String = ""
+    var coming: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(Color.wrenCream).lineLimit(1)
+            if let coming {
+                Text(coming).font(.system(size: 12)).foregroundStyle(Color.wrenEmberText).lineLimit(1)
+            } else if !sub.isEmpty {
+                Text(sub).font(.system(size: 12)).foregroundStyle(Color.wrenMuted).lineLimit(1)
+            }
+        }
+        .padding(.top, 9)
     }
 }
 
@@ -315,43 +281,39 @@ struct PosterCard: View {
     var width: CGFloat = PosterSize.width(150)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .topTrailing) {
-                RemoteImage(url: state.api?.imageURL(item.posterPath))
-                    .frame(width: width, height: width * 1.5)
-                    .overlay {
-                        if item.posterPath == nil {
-                            Text(item.title).font(.headline).multilineTextAlignment(.center).padding(8)
-                        }
+        VStack(alignment: .leading, spacing: 0) {
+            RemoteImage(url: state.api?.imageURL(item.posterPath))
+                .frame(width: width, height: width * 1.5)
+                .overlay {
+                    if item.posterPath == nil {
+                        Text(item.title).font(.headline).multilineTextAlignment(.center).padding(8)
                     }
-                    .overlay(alignment: .bottom) {
-                        if item.inProgress, let p = item.progress { ProgressStrip(fraction: p.fraction) }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .hoverLift(cornerRadius: 10)
-                    .ambient(item.backdropPath) { item.heroEntry }
-                if item.isWatched {
-                    Image(systemName: "checkmark.circle.fill")
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, Color.wrenEmber)
-                        .padding(6)
-                } else if let n = item.unwatchedCount, n > 0 {
-                    Text("\(n)")
-                        .font(.caption.bold())
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.wrenEmber, in: Capsule())
-                        .padding(6)
                 }
-            }
-            Text(item.displayTitle).font(.callout).lineLimit(1)
-            if item.kind == "show", let n = item.childCount, n > 0 {
-                Text("\(n) episode\(n == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
-            } else if let y = item.year, item.kind != "season" {
-                Text(String(y)).font(.caption).foregroundStyle(.secondary)
-            }
+                .overlay(alignment: .bottom) {
+                    if item.inProgress, let p = item.progress { ProgressStrip(fraction: p.fraction) }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if item.isWatched {
+                        WatchedTick().padding(7)
+                    } else if let n = item.unwatchedCount, n > 0 {
+                        Text("\(n)").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 7).frame(minHeight: 20)
+                            .background(Color.wrenEmber, in: Capsule())
+                            .padding(7)
+                    }
+                }
+                .hoverLift()
+                .ambient(item.backdropPath) { item.heroEntry }
+            CardText(title: item.displayTitle, sub: sub)
         }
-        .frame(width: width)
+        .frame(width: width, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    private var sub: String {
+        if item.kind == "show", let n = item.childCount, n > 0 { return "\(n) episode\(n == 1 ? "" : "s")" }
+        if let y = item.year, item.kind != "season" { return String(y) }
+        return ""
     }
 }
 
@@ -361,27 +323,20 @@ struct LandscapeCard: View {
     var width: CGFloat = PosterSize.width(280)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            RemoteImage(url: state.api?.imageURL(item.stillPath ?? item.backdropPath, size: "w500"))
+        VStack(alignment: .leading, spacing: 0) {
+            RemoteImage(url: state.api?.imageURL(item.stillPath ?? item.backdropPath, size: "w780"))
                 .frame(width: width, height: width * 9 / 16)
                 .overlay(alignment: .bottom) {
                     if let p = item.progress, p.position > 0, !p.watched { ProgressStrip(fraction: p.fraction) }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .hoverLift(cornerRadius: 10)
+                .hoverLift()
                 .ambient(item.backdropPath) { item.heroEntry }
             let left = item.progress.flatMap(timeLeft)
-            if item.kind == "episode" {
-                Text(item.showTitle ?? item.title).font(.callout.weight(.medium)).lineLimit(1)
-                Text([item.episodeLabel + " · " + item.title, left].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            } else {
-                Text(item.title).font(.callout.weight(.medium)).lineLimit(1)
-                Text([item.year.map { String($0) }, left].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            CardText(title: item.showTitle ?? item.title,
+                     sub: [item.kind == "episode" ? item.episodeLabel + " · " + item.title : item.year.map { String($0) }, left]
+                        .compactMap { $0 }.joined(separator: " · "))
         }
-        .frame(width: width)
+        .frame(width: width, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
@@ -420,32 +375,32 @@ struct Shelf<Content: View>: View {
                     NavigationLink(value: link) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             heading
-                            Image(systemName: "chevron.right").font(.callout.bold()).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Color.wrenMuted)
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).handPointer()
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 8) { heading }
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, pageGutter)
             // Vertical room inside the scroll view so hover rings and lifted
             // cards aren't clipped by its bounds; pulled back out so rows keep
             // their spacing.
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 16) { content }
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 14)
+                    .padding(.horizontal, pageGutter)
+                    .padding(.vertical, 24)
             }
-            .padding(.vertical, -14)
+            .padding(.vertical, -24)
         }
     }
 
     @ViewBuilder
     private var heading: some View {
-        Text(title).font(.heading(.title3))
-        if let subtitle { Text(subtitle).font(.callout).foregroundStyle(.secondary) }
+        Text(title).font(.heading(size: 18)).foregroundStyle(Color.wrenCream)
+        if let subtitle { Text(subtitle).font(.system(size: 13)).foregroundStyle(Color.wrenMuted) }
     }
 }
 

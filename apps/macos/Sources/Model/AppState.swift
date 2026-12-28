@@ -13,6 +13,32 @@ final class AppState {
     var user: User?
     var server: ServerInfo?
     var libraries: [Library] = []
+    /// What's playing, over the whole window; nil when nothing is.
+    var playing: PlayTarget?
+    /// The live channel that's on, the same way.
+    var live: LiveTarget?
+
+    /// The title being put in a collection.
+    var collecting: Item?
+    /// A few words at the bottom of the window; see `say`.
+    var toast: String?
+    @ObservationIgnored var toastTask: Task<Void, Never>?
+
+    /// Plays a movie or episode from where it was left.
+    func play(_ item: Item, show: String? = nil, fromStart: Bool = false, fileId: String? = nil) {
+        let episode = item.kind == "episode"
+        playing = PlayTarget(itemId: item.id, title: episode ? (show ?? item.showTitle ?? item.title) : item.title,
+                             subtitle: episode ? "\(item.episodeLabel) · \(item.title)" : item.year.map(String.init),
+                             fromStart: fromStart, fileId: fileId)
+    }
+
+    /// Plays the copy saved on this Mac.
+    func play(_ x: OfflineItem, fromStart: Bool = false) {
+        guard let url = downloads.localURL(x) else { return }
+        playing = PlayTarget(itemId: x.id, title: x.displayTitle, subtitle: x.subtitle ?? x.year.map(String.init), fromStart: fromStart,
+                             localFile: url.path, localPosition: x.position)
+    }
+
     /// Bumped when the server reports library changes; views reload on change.
     var refreshTick = 0
     /// The server's live TV channels, kept for flipping through them in the player.

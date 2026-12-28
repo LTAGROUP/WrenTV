@@ -16,13 +16,16 @@ struct PlayTarget: Codable, Hashable {
 @main
 struct WrenTVApp: App {
     @State private var state = AppState()
-    /// Checks for a new version at launch; see SUFeedURL in project.yml.
+    /// Checks for a new version at every start; see SUFeedURL in project.yml.
     private let updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
     init() {
         WrenFonts.register()
         URLCache.shared = URLCache(memoryCapacity: 96 << 20, diskCapacity: 1 << 30)
         ScrollActivity.start()
+        // Left to itself Sparkle checks once a day, so starting the app sooner
+        // than that found nothing. It only speaks up when there's an update.
+        if updater.updater.automaticallyChecksForUpdates { updater.updater.checkForUpdatesInBackground() }
     }
 
     var body: some Scene {
@@ -32,6 +35,9 @@ struct WrenTVApp: App {
                 .frame(minWidth: 980, minHeight: 620)
                 .preferredColorScheme(.dark)
         }
+        // The menu runs along the top of the pages, with the window's
+        // buttons in its corner.
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1320, height: 840)
         .commands {
             CommandGroup(after: .appInfo) {
@@ -42,37 +48,18 @@ struct WrenTVApp: App {
             }
         }
 
-        WindowGroup("Player", id: "player", for: PlayTarget.self) { $target in
-            if let target {
-                PlayerWindow(target: target)
-                    .environment(state)
-                    .preferredColorScheme(.dark)
-            }
-        }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1280, height: 720)
-
-        WindowGroup("Live TV", id: "live", for: LiveTarget.self) { $target in
-            if let target {
-                LivePlayerWindow(target: target)
-                    .environment(state)
-                    .preferredColorScheme(.dark)
-            }
-        }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1280, height: 720)
-
         Window("Downloads", id: "downloads") {
-            NavigationStack { DownloadsView() }
+            DownloadsWindow()
                 .environment(state)
                 .frame(minWidth: 720, minHeight: 480)
                 .preferredColorScheme(.dark)
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 980, height: 680)
         .keyboardShortcut("j", modifiers: [.command, .option])
 
         Settings {
-            PreferencesView()
+            SettingsWindow()
                 .environment(state)
                 .preferredColorScheme(.dark)
         }

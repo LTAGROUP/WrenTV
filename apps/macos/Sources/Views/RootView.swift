@@ -4,19 +4,102 @@ struct RootView: View {
     @Environment(AppState.self) private var state
 
     var body: some View {
-        Group {
-            if state.restoring {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if state.user == nil {
-                ConnectView()
-            } else {
-                MainView()
+        ZStack {
+            Group {
+                if state.restoring {
+                    WrenSpinner().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if state.user == nil {
+                    ConnectView()
+                } else {
+                    MainView()
+                }
             }
+            // The page waits underneath as it was, out of reach.
+            .disabled(covered)
+            .accessibilityHidden(covered)
+            PlayerLayer()
         }
         .background(Color.wrenBackground.ignoresSafeArea())
-        // Nothing across the top while connecting or signing in either.
-        .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar(removing: .title)
+        .background(WindowSetup(buttonsHidden: covered))
+    }
+
+    private var covered: Bool { state.playing != nil || state.live != nil }
+}
+
+/// Whatever's playing, filling the window.
+struct PlayerLayer: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        ZStack {
+            if let target = state.playing {
+                PlayerView(target: target) { state.playing = nil }
+                    .id(target)
+                    .transition(.opacity)
+            } else if let target = state.live {
+                LivePlayerView(target: target) { state.live = nil }
+                    .id(target)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.25), value: state.playing)
+        .animation(.easeOut(duration: 0.25), value: state.live)
+    }
+}
+
+/// Puts the window's own buttons in the menu's corner, and hides them while
+/// something plays.
+struct WindowSetup: NSViewRepresentable {
+    var buttonsHidden = false
+    /// How far down the buttons' middle is.
+    var middle: CGFloat = 32
+
+    func makeNSView(context: Context) -> Setup { Setup() }
+
+    func updateNSView(_ v: Setup, context: Context) {
+        v.middle = middle
+        v.hide = buttonsHidden
+        v.place()
+    }
+
+    final class Setup: NSView {
+        var middle: CGFloat = 32
+        var hide = false
+        private var watching: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            watching.forEach(NotificationCenter.default.removeObserver)
+            watching = []
+            guard let window else { return }
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            for name in [NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification, NSWindow.didEnterFullScreenNotification,
+                         NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                watching.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.place() }
+                })
+            }
+            DispatchQueue.main.async { self.place() }
+        }
+
+        func place() {
+            guard let window else { return }
+            let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap(window.standardWindowButton)
+            buttons.forEach { $0.isHidden = hide }
+            // Full screen keeps the title bar in a window of its own.
+            guard !window.styleMask.contains(.fullScreen), let bar = buttons.first?.superview, let box = bar.superview else { return }
+            let height = middle * 2
+            var f = box.frame
+            f.size.height = height
+            f.origin.y = window.frame.height - height
+            if box.frame != f { box.frame = f }
+            for (i, b) in buttons.enumerated() {
+                let at = NSPoint(x: 19 + CGFloat(i) * 20, y: (bar.bounds.height - b.frame.height) / 2)
+                if b.frame.origin != at { b.setFrameOrigin(at) }
+            }
+        }
     }
 }
 
@@ -39,74 +122,49 @@ struct ConnectView: View {
     @State private var opening: String?
 
     var body: some View {
-        VStack(spacing: 22) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 84, height: 84)
-            Text("Wren TV").font(.heading(size: 34))
-
-            VStack(alignment: .leading, spacing: 12) {
-                if state.account != nil && !byAddress {
-                    serverPicker
-                } else if !byAddress {
-                    accountForm
-                    Divider().padding(.vertical, 4)
-                    Button { byAddress = true; error = nil } label: {
-                        Label("Connect to a server by address", systemImage: "network").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.link)
-                    .font(.callout)
-                } else if !connected {
-                    Text("Server").font(.headline)
-                    TextField("192.168.1.10:32500", text: $address)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit(connect)
-                    Button(action: connect) {
-                        Text("Connect").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(address.isEmpty || busy)
-                    Button { byAddress = false; error = nil } label: {
-                        Label(state.account != nil ? "Back to your servers" : "Sign in with a Wren TV account instead", systemImage: "person.crop.circle")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.link)
-                    .font(.callout)
-                } else if let server = state.server {
-                    HStack {
-                        Label(server.name, systemImage: "server.rack").font(.headline)
-                        Spacer()
-                        Button("Change") { connected = false; state.accessIssue = nil }.buttonStyle(.link)
-                    }
-                    if let issue = state.accessIssue {
-                        accessIssueView(issue)
-                    } else if server.usesAccounts && !useUsername {
-                        accountForm
-                        if server.localAccounts == true {
-                            Button("Have a username for this server? Sign in with it") { useUsername = true; error = nil }
-                                .buttonStyle(.link).font(.callout).frame(maxWidth: .infinity)
-                        }
-                    } else {
-                        localForm(server)
-                        if server.usesAccounts {
-                            Button("Sign in with a Wren TV account instead") { useUsername = false; error = nil }
-                                .buttonStyle(.link).font(.callout).frame(maxWidth: .infinity)
-                        }
-                    }
-                }
+        VStack(spacing: 0) {
+            Image("Lockup").resizable().scaledToFit().frame(height: 46)
+                .accessibilityLabel("Wren TV")
+                .padding(.bottom, 34)
+            VStack(alignment: .leading, spacing: 14) {
+                step
                 if let error {
-                    Text(error).foregroundStyle(.red).font(.callout)
+                    Text(error).font(.system(size: 13.5)).foregroundStyle(Color.wrenBad).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(width: 340)
-            .padding(24)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-            if busy { ProgressView().controlSize(.small) }
+            .padding(30)
+            .frame(width: 440)
+            .background(Color.wrenCream.opacity(0.05), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.08)))
+            Group {
+                if state.account != nil && !byAddress {
+                    Button("Connect by address instead") { byAddress = true; error = nil }
+                } else if !byAddress {
+                    Button("Connect to a server by address") { byAddress = true; error = nil }
+                } else if !connected {
+                    Button(state.account != nil ? "Back to your servers" : "Sign in with a Wren TV account instead") { byAddress = false; error = nil }
+                } else if let server = state.server, server.usesAccounts, state.accessIssue == nil {
+                    if useUsername {
+                        Button("Sign in with a Wren TV account instead") { useUsername = false; error = nil }
+                    } else if server.localAccounts == true {
+                        Button("Have a username for this server? Sign in with it") { useUsername = true; error = nil }
+                    }
+                }
+            }
+            .buttonStyle(.quietLink)
+            .padding(.top, 20)
             if !state.downloads.items.isEmpty {
-                OpenDownloadsButton(count: state.downloads.items.filter { $0.status == .done }.count)
+                OpenDownloadsButton(count: state.downloads.items.filter { $0.status == .done }.count).padding(.top, 10)
             }
         }
+        .foregroundStyle(Color.wrenCream)
+        .padding(.vertical, 60)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            // The mark's own warmth, low in the window.
+            RadialGradient(colors: [.wrenEmber.opacity(0.22), .clear], center: UnitPoint(x: 0.5, y: 1.15), startRadius: 0, endRadius: 760)
+                .ignoresSafeArea()
+        }
         .onAppear {
             if let url = state.serverURL, state.account == nil {
                 byAddress = true
@@ -116,65 +174,93 @@ struct ConnectView: View {
         }
     }
 
-    /// The account's servers, once signed in to a Wren TV account.
     @ViewBuilder
-    private var serverPicker: some View {
-        HStack {
-            Label(state.accountEmail ?? "", systemImage: "person.crop.circle")
-                .foregroundStyle(.secondary).lineLimit(1)
-            Spacer()
-            Button("Sign Out") { state.signOut() }.buttonStyle(.link)
-        }
-        .font(.callout)
-        InviteList()
-        Text("Your servers").font(.headline).padding(.top, 4)
-        if let servers = state.accountServers {
-            if servers.isEmpty && state.accountInvites.isEmpty {
-                Text("No servers yet. Install Wren TV on a computer and claim it with this account, or ask a server's owner to share it with \(state.accountEmail ?? "this email").")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    private var step: some View {
+        if state.account != nil && !byAddress {
+            serverPicker
+        } else if !byAddress {
+            accountForm
+        } else if !connected {
+            LoginHeading("Connect to a server", "Type its address on your network, or the one its owner gave you.")
+            LoginField("192.168.1.10:32500", text: $address, submit: connect)
+            wide("Connect", action: connect).disabled(address.isEmpty || busy)
+        } else if let server = state.server {
+            HStack(spacing: 10) {
+                Image(systemName: "server.rack").font(.system(size: 14)).foregroundStyle(Color.wrenEmberText)
+                Text(server.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 8)
+                Button("Change") { connected = false; state.accessIssue = nil }.buttonStyle(.softCapsule)
             }
-            ForEach(servers) { s in
-                Button { open(s) } label: { serverRow(s) }
-                    .buttonStyle(.plain)
-                    .disabled(opening != nil)
+            .padding(.leading, 14).padding(.trailing, 8).frame(height: 50)
+            .background(Color.wrenCream.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.bottom, 4)
+            if let issue = state.accessIssue {
+                accessIssueView(issue)
+            } else if server.usesAccounts && !useUsername {
+                accountForm
+            } else {
+                localForm(server)
             }
-        } else if let e = state.accountServersError {
-            Text(e).font(.callout).foregroundStyle(.red)
-        } else {
-            ProgressView().frame(maxWidth: .infinity)
         }
-        if let issue = state.accessIssue {
-            Text(issue).font(.callout).fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The step's one main action, across the card.
+    private func wide(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                if busy { ProgressView().controlSize(.small).environment(\.colorScheme, .light) }
+                Text(title)
+            }
+            .frame(maxWidth: .infinity)
         }
-        HStack {
-            Button {
-                Task { await state.loadAccountServers() }
-            } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-            Spacer()
-            Button("Use an address") { byAddress = true; error = nil }
-        }
-        .buttonStyle(.link)
-        .font(.callout)
+        .buttonStyle(.primaryCapsule)
         .padding(.top, 4)
     }
 
-    private func serverRow(_ s: AccountServer) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "server.rack").font(.title3).foregroundStyle(Color.wrenEmber).frame(width: 28)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(s.name).font(.headline).lineLimit(1)
-                Text(serverDetail(s)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    /// The account's servers, once signed in to a Wren TV account.
+    @ViewBuilder
+    private var serverPicker: some View {
+        HStack(alignment: .firstTextBaseline) {
+            LoginHeading("Your servers", state.accountEmail)
+            Spacer(minLength: 8)
+            RoundButton("arrow.clockwise", "Refresh", size: 34) { Task { await state.loadAccountServers() } }
+        }
+        InviteList()
+        if let servers = state.accountServers {
+            if servers.isEmpty && state.accountInvites.isEmpty {
+                LoginNote("No servers yet. Install Wren TV on a computer and claim it with this account, or ask a server's owner to share it with \(state.accountEmail ?? "this email").")
             }
-            Spacer()
+            ForEach(servers) { s in
+                Button { open(s) } label: { serverRow(s) }
+                    .buttonStyle(PlainPress())
+                    .disabled(opening != nil)
+            }
+        } else if let e = state.accountServersError {
+            Text(e).font(.system(size: 13.5)).foregroundStyle(Color.wrenBad)
+        } else {
+            WrenSpinner(size: 30).frame(maxWidth: .infinity).padding(.vertical, 18)
+        }
+        if let issue = state.accessIssue { LoginNote(issue) }
+        Button("Sign out") { state.signOut() }.buttonStyle(.softCapsule).padding(.top, 4)
+    }
+
+    private func serverRow(_ s: AccountServer) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: "server.rack").font(.system(size: 17)).foregroundStyle(Color.wrenEmberText).frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(s.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                Text(serverDetail(s)).font(.system(size: 12.5)).foregroundStyle(Color.wrenMuted).lineLimit(1)
+            }
+            Spacer(minLength: 8)
             if opening == s.id {
-                ProgressView()
+                ProgressView().controlSize(.small)
             } else {
-                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Color.wrenMuted)
             }
         }
-        .padding(12)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-        .contentShape(Rectangle())
+        .padding(.horizontal, 16).frame(height: 64)
+        .background(Color.wrenCream.opacity(0.06))
+        .hoverLift(cornerRadius: 14)
     }
 
     private func serverDetail(_ s: AccountServer) -> String {
@@ -199,70 +285,52 @@ struct ConnectView: View {
 
     @ViewBuilder
     private var accountForm: some View {
-        Text(creating ? "Create your Wren TV account." : "Sign in with your Wren TV account.").foregroundStyle(.secondary)
-        if creating {
-            TextField("Name", text: $name).textFieldStyle(.roundedBorder).textContentType(.name)
+        LoginHeading(creating ? "Create your account" : "Sign in", creating ? "One Wren TV account works on every device." : "With your Wren TV account.")
+        if creating { LoginField("Name", text: $name, kind: .name) }
+        LoginField("Email", text: $email, kind: .username)
+        LoginField("Password", text: $password, kind: creating ? .newPassword : .password, secret: true, submit: accountSignIn)
+        wide(creating ? "Create account" : "Sign in", action: accountSignIn)
+            .disabled(email.isEmpty || password.isEmpty || (creating && name.isEmpty) || busy)
+        if let notice { LoginNote(notice) }
+        Button(creating ? "Already have an account? Sign in" : "New to Wren TV? Create an account") {
+            creating.toggle()
+            error = nil
+            notice = nil
         }
-        TextField("Email", text: $email).textFieldStyle(.roundedBorder).textContentType(.username)
-        SecureField("Password", text: $password).textFieldStyle(.roundedBorder)
-            .textContentType(creating ? .newPassword : .password)
-            .onSubmit(accountSignIn)
-        Button(action: accountSignIn) {
-            Text(creating ? "Create Account" : "Sign In").frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(email.isEmpty || password.isEmpty || (creating && name.isEmpty) || busy)
-        if let notice {
-            Text(notice).font(.callout).foregroundStyle(.secondary)
-        }
-        HStack {
-            Spacer()
-            Button(creating ? "Already have an account? Sign in" : "New to Wren TV? Create an account") {
-                creating.toggle()
-                error = nil
-                notice = nil
-            }
-            .buttonStyle(.link)
-            .font(.callout)
-            Spacer()
-        }
+        .buttonStyle(.quietLink)
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
     private func localForm(_ server: ServerInfo) -> some View {
         if server.needsOwner {
-            Text("Create the owner account for this server.").foregroundStyle(.secondary)
-        } else if server.usesAccounts {
-            Text("Sign in with the username the server's admin gave you.").foregroundStyle(.secondary)
+            LoginHeading("Create the owner account", "Whoever has it runs this server.")
+        } else {
+            LoginHeading("Sign in", server.usesAccounts ? "With the username the server's admin gave you." : nil)
         }
-        TextField("Username", text: $username).textFieldStyle(.roundedBorder)
-        SecureField("Password", text: $password).textFieldStyle(.roundedBorder).onSubmit(signIn)
-        Button(action: signIn) {
-            Text(server.needsOwner ? "Create Account" : "Sign In").frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(username.isEmpty || password.isEmpty || busy)
+        LoginField("Username", text: $username, kind: .username)
+        LoginField("Password", text: $password, kind: .password, secret: true, submit: signIn)
+        wide(server.needsOwner ? "Create account" : "Sign in", action: signIn)
+            .disabled(username.isEmpty || password.isEmpty || busy)
     }
 
     @ViewBuilder
     private func accessIssueView(_ issue: String) -> some View {
-        if let email = state.accountEmail {
-            Label(email, systemImage: "person.crop.circle").foregroundStyle(.secondary)
-        }
-        Text(issue).fixedSize(horizontal: false, vertical: true)
+        LoginHeading("Not quite there", state.accountEmail)
+        LoginNote(issue)
         InviteList()
-        HStack {
-            Button("Check Again") {
-                busy = true
-                Task { await state.retryAccess(); busy = false }
-            }
-            .buttonStyle(.borderedProminent)
-            if state.server?.setupRequired == true, let url = state.serverURL {
-                Button("Open in Browser") { NSWorkspace.shared.open(url) }
-            }
-            Spacer()
-            Button("Sign Out") { state.signOut() }
+        wide("Check again") {
+            busy = true
+            Task { await state.retryAccess(); busy = false }
         }
+        .disabled(busy)
+        HStack(spacing: 8) {
+            if state.server?.setupRequired == true, let url = state.serverURL {
+                Button("Open in browser") { NSWorkspace.shared.open(url) }
+            }
+            Button("Sign out") { state.signOut() }
+        }
+        .buttonStyle(.softCapsule)
     }
 
     private func accountSignIn() {
@@ -317,6 +385,65 @@ struct ConnectView: View {
     }
 }
 
+private struct LoginHeading: View {
+    let title: String
+    let detail: String?
+    init(_ title: String, _ detail: String? = nil) { self.title = title; self.detail = detail }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.heading(size: 26))
+            if let detail, !detail.isEmpty { Text(detail).font(.system(size: 14)).foregroundStyle(Color.wrenMuted).fixedSize(horizontal: false, vertical: true) }
+        }
+        .padding(.bottom, 6)
+    }
+}
+
+private struct LoginNote: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.system(size: 13.5)).foregroundStyle(Color.wrenMuted).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A line to type in, the height of the button under it.
+private struct LoginField: View {
+    let title: String
+    @Binding var text: String
+    var kind: NSTextContentType?
+    var secret = false
+    var submit: () -> Void
+    @FocusState private var focused: Bool
+
+    init(_ title: String, text: Binding<String>, kind: NSTextContentType? = nil, secret: Bool = false, submit: @escaping () -> Void = {}) {
+        self.title = title
+        _text = text
+        self.kind = kind
+        self.secret = secret
+        self.submit = submit
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let prompt = Text(title).foregroundStyle(Color.wrenMuted)
+        Group {
+            if secret { SecureField(title, text: $text, prompt: prompt) } else { TextField(title, text: $text, prompt: prompt) }
+        }
+        .textFieldStyle(.plain)
+        .textContentType(kind)
+        .font(.system(size: 15))
+        .focused($focused)
+        .onSubmit(submit)
+        .padding(.horizontal, 16).frame(height: 46)
+        .background(Color.wrenBackground.opacity(0.6), in: shape)
+        .overlay(shape.strokeBorder(focused ? Color.wrenCream.opacity(0.45) : .white.opacity(0.12), lineWidth: focused ? 1.5 : 1))
+        .contentShape(shape)
+        .onTapGesture { focused = true }
+        .animation(.wren(0.18), value: focused)
+    }
+}
+
 /// Downloads play offline, so they're reachable before connecting.
 private struct OpenDownloadsButton: View {
     @Environment(\.openWindow) private var openWindow
@@ -324,9 +451,9 @@ private struct OpenDownloadsButton: View {
 
     var body: some View {
         Button { openWindow(id: "downloads") } label: {
-            Label("Watch Downloads\(count > 0 ? " (\(count))" : "")", systemImage: "arrow.down.circle")
+            Label("Watch downloads\(count > 0 ? " (\(count))" : "")", systemImage: "arrow.down.circle")
         }
-        .buttonStyle(.link)
+        .buttonStyle(.quietLink)
     }
 }
 
@@ -340,29 +467,30 @@ private struct InviteList: View {
     var body: some View {
         if !state.accountInvites.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Invites").font(.headline)
-                Text("Only accept servers from people you know.").font(.caption).foregroundStyle(.secondary)
+                Text("Invites").font(.heading(size: 17))
+                LoginNote("Only accept servers from people you know.")
                 ForEach(state.accountInvites) { i in
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(i.server_name).font(.headline).lineLimit(1)
-                            Text("From \(i.from)").font(.caption).foregroundStyle(.secondary)
+                            Text(i.server_name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                            Text("From \(i.from)").font(.system(size: 12.5)).foregroundStyle(Color.wrenMuted)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        HStack {
-                            Button("Accept") { answer(i, true) }.buttonStyle(.borderedProminent)
-                            Button("Decline") { answer(i, false) }.buttonStyle(.bordered)
+                        HStack(spacing: 8) {
+                            Button("Accept") { answer(i, true) }.buttonStyle(PrimaryCapsuleStyle(height: 36))
+                            Button("Decline") { answer(i, false) }.buttonStyle(.softCapsule)
                             if answering == i.id { ProgressView().controlSize(.small) }
                         }
                         .disabled(answering != nil)
                     }
-                    .padding(12)
+                    .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Color.wrenCream.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
             }
+            .padding(.bottom, 6)
         }
-        if let error { Text(error).font(.callout).foregroundStyle(.red) }
+        if let error { Text(error).font(.system(size: 13.5)).foregroundStyle(Color.wrenBad) }
     }
 
     private func answer(_ i: ServerInvite, _ accept: Bool) {

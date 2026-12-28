@@ -94,6 +94,11 @@ final class PlayerModel {
 
     var position = 0.0
     var duration = 0.0
+    /// Where the viewer sent it, until the picture gets there. The timeline
+    /// stays on this spot, and further skips count from it.
+    private(set) var seekTarget: Double?
+    /// The spot the controls show.
+    var shown: Double { seekTarget ?? position }
     var paused = false
     var buffering = false
     var volume: Float = 1
@@ -111,8 +116,6 @@ final class PlayerModel {
     /// The item's versions, and the one playing.
     var versions: [MediaVersion] = []
     var fileId: String?
-    /// True while a player menu is open, so the controls stay up.
-    var menuOpen = false
     /// The episode row under the controls, the stats panel and the subtitle
     /// search; the first and last keep the controls up too.
     var shelfOpen = false
@@ -123,7 +126,20 @@ final class PlayerModel {
     var markers = Markers()
     /// What the skip button offers right now.
     var skip: Skip?
-    /// Set when playback is done and the window should close.
+    /// What's happening with the subtitles, said over the picture.
+    private(set) var subtitleNote: SubtitleNote?
+    /// The language the server is finding (or found) subtitles in.
+    private(set) var autoLanguage: String?
+    /// A word about versions, said over the picture for a moment.
+    private(set) var notice: String?
+    /// Looking for new versions right now.
+    private(set) var looking = false
+    /// The viewer's settings, for putting their language first.
+    private(set) var prefs: UserPrefs?
+
+    struct SubtitleNote: Equatable { var text: String; var done = false; var busy = true }
+
+    /// Set when playback is done and the player should close.
     var closeRequested = false
     /// The episode after this one, looked up when playback starts.
     private(set) var nextEpisode: Item?
@@ -172,6 +188,14 @@ final class PlayerModel {
     @ObservationIgnored private var freshLink = false
     /// The version that failed, so the server tries another first.
     @ObservationIgnored private var failedFile: String?
+    @ObservationIgnored private var seekID = 0
+    @ObservationIgnored private var autoTask: Task<Void, Never>?
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    @ObservationIgnored private var lookTask: Task<Void, Never>?
+    /// The viewer chose subtitles themself, so none are chosen for them.
+    @ObservationIgnored private var subtitlesByHand = false
+    /// The download on now was the server's pick for this file.
+    @ObservationIgnored private var sideIsAuto = false
     /// Looking into a failure, or waiting for the server to come back.
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
 
@@ -188,7 +212,7 @@ final class PlayerModel {
 
     var isOffline: Bool { localFile != nil }
 
-    private var spot: Double { timing.firstFrameMs == nil ? resumeAt : position }
+    private var spot: Double { seekTarget ?? (timing.firstFrameMs == nil ? resumeAt : position) }
     private var health: PlaybackHealth { PlaybackHealth(sessionId: sessionId, stats: timing) }
 
     // MARK: Lifecycle
@@ -295,6 +319,13 @@ final class PlayerModel {
         phase = .playing
         startProgressLoop()
         if nextEpisode == nil { Task { nextEpisode = await findNextEpisode() } }
+        if prefs == nil { Task { prefs = try? await api.prefs() } }
+        guard !subtitlesByHand, sideSubtitle == nil else { return }
+        if let lang = resp.autoSubtitles, !lang.isEmpty {
+            startAuto(lang)
+        } else if let i = resp.subtitleIndex, i >= 0, let lang = subtitles.first(where: { $0.index == i })?.language, !lang.isEmpty {
+            startAuto(lang, track: i)
+        }
     }
 
     /// A streamed title's lookup goes on after play starts: pick up the
@@ -327,7 +358,9 @@ final class PlayerModel {
         stopped = true
         loadTask?.cancel()
         versionsTask?.cancel()
-        let (pos, dur, sid, item) = (position, duration, sessionId, itemId)
+        lookTask?.cancel()
+        noticeTask?.cancel()
+        let (pos, dur, sid, item) = (shown, duration, sessionId, itemId)
         let health = self.health
         let api = self.api
         if isOffline { onLocalProgress?(item, pos, dur) }
@@ -339,6 +372,9 @@ final class PlayerModel {
     }
 
     private func teardownEngines() {
+        autoTask?.cancel()
+        subtitleNote = nil
+        seekTarget = nil
         progressTask?.cancel()
         recoveryTask?.cancel()
         recovering = false
@@ -464,7 +500,10 @@ final class PlayerModel {
     private func startMPV(_ url: URL, start: Double, audioTrack: Int?, subtitleTrack: Int?) {
         resumeAt = start
         let c = MPVController()
-        c.onStarted = { [weak self] in self?.timing.playing() }
+        c.onStarted = { [weak self] in
+            self?.timing.playing()
+            self?.arrived()
+        }
         c.onSeek = { [weak self] in self?.timing.sought() }
         c.onTime = { [weak self] t, d in
             self?.position = t
@@ -516,7 +555,7 @@ final class PlayerModel {
         p.rate == 0 ? p.play() : p.pause()
     }
 
-    func seek(by d: Double) { seek(to: min(max(0, position + d), max(duration, 0))) }
+    func seek(by d: Double) { seek(to: min(max(0, shown + d), max(duration, 0))) }
 
     func setVolume(_ v: Float) {
         volume = min(max(v, 0), 1)
@@ -537,15 +576,49 @@ final class PlayerModel {
     }
 
     func seek(to t: Double) {
-        if let mpv { mpv.seek(to: t); return }
-        avPlayer?.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        guard mpv != nil || avPlayer != nil else { return }
+        seekID += 1
+        let id = seekID
+        seekTarget = t
+        if let mpv {
+            mpv.seek(to: t) // onStarted says it's there
+        } else {
+            avPlayer?.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] there in
+                Task { @MainActor in
+                    guard let self, there, self.seekID == id else { return }
+                    self.position = t
+                    self.seekTarget = nil
+                }
+            }
+        }
+        // Whatever happens, the timeline doesn't stay on a spot that never comes.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            if let self, self.seekID == id { self.seekTarget = nil }
+        }
+    }
+
+    /// mpv shows a picture again. After quick skips it can be the one of an
+    /// earlier skip, so the timeline waits for its own.
+    private func arrived() {
+        guard let t = seekTarget else { return }
+        if let at = mpv?.string("time-pos").flatMap(Double.init), abs(at - t) < 2 {
+            position = at
+            seekTarget = nil
+            return
+        }
+        let id = seekID
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            if let self, self.seekID == id { self.seekTarget = nil }
+        }
     }
 
     /// Switching audio on the native path needs a new stream from the server.
     func selectAudio(_ typeIndex: Int) {
         guard typeIndex != audioIndex else { return }
         audioIndex = typeIndex
-        restartStream(at: position)
+        restartStream(at: spot)
     }
 
     /// Plays another version of the item from the same spot.
@@ -553,16 +626,199 @@ final class PlayerModel {
         guard id != fileId else { return }
         fileId = id
         // Track numbers differ between files; let the server pick again.
-        audioIndex = nil
-        keptSubtitle = nil
-        restartStream(at: position)
+        forgetFile()
+        restartStream(at: spot)
     }
 
+    /// Another file: its tracks are its own, and a download that fitted the
+    /// last one may not fit this.
+    private func forgetFile() {
+        audioIndex = nil
+        keptSubtitle = nil
+        if sideIsAuto { dropSide() }
+    }
+
+    /// This version doesn't work right: the server picks another, from the same spot.
+    func tryAnotherVersion() {
+        failedFile = fileId
+        freshLink = true
+        fileId = nil
+        if phase == .playing { forgetFile() } else { audioIndex = nil }
+        restartStream(at: spot)
+    }
+
+    /// Looks for new versions while this one keeps playing.
+    func lookForVersions() {
+        guard !looking, !isOffline else { return }
+        looking = true
+        let id = itemId
+        let had = Set(versions.map(\.id))
+        say("Looking for new versions…", for: nil)
+        lookTask = Task { [weak self, api] in
+            do {
+                var r = try await api.findVersions(id)
+                var misses = 0
+                while r.looking == true, misses < 4 {
+                    try await Task.sleep(for: .seconds(3))
+                    do { r = try await api.versions(id) } catch { misses += 1 }
+                }
+                guard let self, id == self.itemId, !Task.isCancelled else { return }
+                if let v = r.versions, !v.isEmpty { self.versions = v }
+                let n = self.versions.filter { !had.contains($0.id) }.count
+                self.say(n == 0 ? "Nothing new was found." : "Found \(n) new version\(n == 1 ? "" : "s").")
+            } catch {
+                if !Task.isCancelled { self?.say(error.localizedDescription, for: 5) }
+            }
+            self?.looking = false
+        }
+    }
+
+    /// Says something over the picture for a moment, or until the next word.
+    private func say(_ text: String, for seconds: Double? = 3) {
+        notice = text
+        noticeTask?.cancel()
+        guard let seconds else { return }
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            if !Task.isCancelled { self?.notice = nil }
+        }
+    }
+
+    /// The viewer turned on one of the file's own tracks, or subtitles off.
     func selectAVSubtitle(_ o: AVMediaSelectionOption?) {
+        byHand()
         clearSideSubtitle()
         guard let item = avPlayer?.currentItem, let avSubtitleGroup else { return }
         item.select(o, in: avSubtitleGroup)
         avSubtitle = o
+        // Streams name track 2 "English (3)": watch that it loads.
+        if let o, let t = subtitles.first(where: { $0.index < 10000 && (o.displayName.hasSuffix("(\($0.index + 1))") || o.displayName.contains("(\($0.index + 1)) - ")) }),
+           let lang = t.language, !lang.isEmpty { startAuto(lang, track: t.index) }
+    }
+
+    /// The same for mpv's tracks.
+    func chooseMPVSubtitle(_ t: MPVTrack?) {
+        byHand()
+        selectMPVTrack(t)
+    }
+
+    private func byHand() {
+        subtitlesByHand = true
+        sideIsAuto = false
+        autoTask?.cancel()
+        autoLanguage = nil
+        subtitleNote = nil
+    }
+
+    // MARK: Automatic subtitles
+
+    /// Has the server find subtitles that fit, and shows what it's doing.
+    /// The video never waits for it.
+    private func startAuto(_ lang: String, track: Int? = nil, wrong: Bool = false) {
+        guard onlineSubtitles, let sid = sessionId else { return }
+        autoTask?.cancel()
+        autoLanguage = lang
+        let id = itemId
+        let name = Locale.current.localizedString(forLanguageCode: lang) ?? lang
+        if wrong { subtitleNote = SubtitleNote(text: "Finding a better match…") }
+        autoTask = Task { [weak self, api] in
+            var misses = 0
+            var tried = wrong
+            var got = try? await api.startAutoSubtitles(id, session: sid, language: lang, track: track, wrong: wrong)
+            if got == nil {
+                // A server from before this: whatever the player shows stays.
+                if !Task.isCancelled { self?.subtitleNote = wrong ? SubtitleNote(text: "Another match couldn’t be looked for.", busy: false) : nil }
+                try? await Task.sleep(for: .seconds(4))
+                if !Task.isCancelled { self?.subtitleNote = nil }
+                return
+            }
+            while let a = got {
+                guard let self, !Task.isCancelled, sid == self.sessionId else { return }
+                switch a.state {
+                case "loading":
+                    self.subtitleNote = SubtitleNote(text: "Loading \(name) subtitles…")
+                case "searching":
+                    if !tried { self.subtitleNote = SubtitleNote(text: track == nil ? "Finding \(name) subtitles…" : "Those didn’t load. Finding the best match online…") }
+                case "checking":
+                    if let t = a.track, self.autoShown != t.index { await self.showAuto(t) }
+                    self.subtitleNote = SubtitleNote(text: "Checking they fit this version…")
+                case "retrying":
+                    self.dropSide()
+                    if !wrong { self.subtitleNote = SubtitleNote(text: "Those don’t line up. Trying another…") }
+                    tried = true
+                case "on":
+                    if let t = a.track, self.autoShown != t.index { await self.showAuto(t) }
+                    self.subtitleNote = SubtitleNote(text: "\(name) subtitles are on", done: true, busy: false)
+                case "none":
+                    self.dropSide()
+                    self.subtitleNote = SubtitleNote(text: a.message ?? "No subtitles were found.", busy: false)
+                default:
+                    self.subtitleNote = nil
+                }
+                if a.done {
+                    try? await Task.sleep(for: .seconds(a.state == "none" ? 5 : 2.2))
+                    if !Task.isCancelled { self.subtitleNote = nil }
+                    return
+                }
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                let next = try? await api.autoSubtitles(id, session: sid, language: lang)
+                misses = next == nil ? misses + 1 : 0
+                if misses > 10 { break }
+                got = next ?? a
+            }
+            if !Task.isCancelled { self?.subtitleNote = nil }
+        }
+    }
+
+    /// The downloaded track the server picked that's on now.
+    private var autoShown: Int? { sideIsAuto ? sideOn : nil }
+
+    private func showAuto(_ t: SubtitleTrack) async {
+        dropSide()
+        if !sideTracks.contains(where: { $0.index == t.index }) { sideTracks.append(t) }
+        try? await turnOnSide(t)
+        sideIsAuto = true
+    }
+
+    /// Takes a downloaded subtitle off the picture.
+    private func dropSide() {
+        if let on = sideOn, let mpv {
+            mpv.command("sub-remove") // the one showing, when it's a download
+            sideTracks.removeAll { $0.index == on }
+        }
+        sideOn = nil
+        sideIsAuto = false
+        clearSideSubtitle()
+    }
+
+    /// The subtitles on now can be swapped for another match.
+    var canSwapSubtitles: Bool { onlineSubtitles && sessionId != nil && (sideOn != nil || subtitlesOn) }
+
+    private var subtitlesOn: Bool {
+        engine == "mpv" ? mpvTracks.contains { $0.type == "sub" && $0.selected } : avSubtitle != nil
+    }
+
+    /// The viewer asked for a language the file doesn't have.
+    func findSubtitles(_ lang: String) {
+        byHand()
+        subtitlesByHand = false
+        startAuto(lang)
+    }
+
+    /// The viewer says the subtitles showing are wrong.
+    func wrongSubtitles() {
+        let lang = autoLanguage
+            ?? sideTracks.first { $0.index == sideOn }?.language
+            ?? prefs?.subtitleLanguage.flatMap { $0.isEmpty ? nil : $0 }
+            ?? "en"
+        subtitlesByHand = false
+        if sideOn != nil { dropSide() } else if engine == "mpv" { selectMPVTrack(nil) } else {
+            let was = avSubtitleGroup
+            if let was, let item = avPlayer?.currentItem { item.select(nil, in: was) }
+            avSubtitle = nil
+        }
+        startAuto(lang, wrong: true)
     }
 
     func selectMPVTrack(_ t: MPVTrack?) {
@@ -832,6 +1088,13 @@ final class PlayerModel {
         freshLink = false
         failedFile = nil
         episode = nil
+        subtitlesByHand = false
+        sideIsAuto = false
+        sideOn = nil
+        autoLanguage = nil
+        lookTask?.cancel()
+        looking = false
+        notice = nil
         sideTracks = []
         sideRefresh?.cancel()
         sideSubtitle = nil
@@ -843,7 +1106,7 @@ final class PlayerModel {
         teardownEngines()
         if let old { Task { await api.stopSession(old) } }
         itemId = next.id
-        subtitle = "\(next.episodeLabel) — \(next.title)"
+        subtitle = "\(next.episodeLabel) · \(next.title)"
         upNext = nil
         nextEpisode = nil
         dismissed = []
@@ -881,8 +1144,17 @@ final class PlayerModel {
         try await showSideSubtitle(track)
     }
 
-    /// Turns on a subtitle-site download, in place of the stream's subtitles.
+    /// The download that's on, by its track number.
+    private(set) var sideOn: Int?
+
+    /// Turns on a subtitle-site download the viewer picked.
     func showSideSubtitle(_ track: SubtitleTrack) async throws {
+        byHand()
+        try await turnOnSide(track)
+    }
+
+    /// Turns on a download, in place of the stream's subtitles.
+    private func turnOnSide(_ track: SubtitleTrack) async throws {
         guard let url = track.url else { return }
         if let mpv {
             // mpv reads the file itself and lists it with its own tracks.
@@ -892,6 +1164,7 @@ final class PlayerModel {
             } else {
                 mpv.command("sub-add", api.absolute(url).absoluteString, "select", name)
             }
+            sideOn = track.index
             refreshSide(track, last: nil)
             return
         }
@@ -903,6 +1176,7 @@ final class PlayerModel {
             avSubtitle = nil
         }
         sideSubtitle = SideSubtitle(track: track, cues: cues)
+        sideOn = track.index
         watchCues()
         if !complete { refreshSide(track, last: text) }
     }
@@ -942,6 +1216,7 @@ final class PlayerModel {
 
     func clearSideSubtitle() {
         sideRefresh?.cancel()
+        if mpv == nil { sideOn = nil }
         sideSubtitle = nil
         sideCue = nil
         if let cueObserver { avPlayer?.removeTimeObserver(cueObserver) }

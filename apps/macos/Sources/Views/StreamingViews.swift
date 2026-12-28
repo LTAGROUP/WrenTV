@@ -15,7 +15,11 @@ struct StreamTitleView: View {
             } else if let error {
                 ContentUnavailableView("Couldn't open \(route.title)", systemImage: "exclamationmark.triangle", description: Text(error))
             } else {
-                ProgressView("Opening \(route.title)…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 16) {
+                    WrenSpinner()
+                    Text("Opening \(route.title)…").font(.system(size: 14)).foregroundStyle(Color.wrenMuted)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: route) {

@@ -4,6 +4,7 @@ import SwiftUI
 /// it, streaming servers open it to play; others link to TMDB.
 struct TitleCard: View {
     @Environment(AppState.self) private var state
+    @Environment(\.ambient) private var ambient
     let title: TitleView
     var rank: Int?
     var width: CGFloat = PosterSize.width(150)
@@ -11,20 +12,21 @@ struct TitleCard: View {
     var body: some View {
         if let item = title.item {
             NavigationLink(value: item) { card }
-                .buttonStyle(.plain)
-                .contextMenu { ItemContextMenu(item: item) }
+                .buttonStyle(.plain).handPointer()
+                .rightClickMenu { ItemContextMenu(item: item) }
         } else if state.canStream {
             NavigationLink(value: StreamTitleRoute(tmdbId: title.tmdbId, mediaType: title.mediaType, title: title.title)) { card }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).handPointer()
+                .rightClickMenu { TitleContextMenu(title: title) }
         } else {
             Link(destination: title.tmdbURL) { card }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).handPointer()
                 .help("Not in your library — opens TMDB")
         }
     }
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             RemoteImage(url: state.api?.imageURL(title.posterPath))
                 .frame(width: width, height: width * 1.5)
                 .overlay {
@@ -42,18 +44,12 @@ struct TitleCard: View {
                     }
                 }
                 .overlay(alignment: .topTrailing) {
-                    if title.item == nil && title.watched == true {
-                        Image(systemName: "checkmark.circle.fill")
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.white, Color.wrenEmber)
-                            .padding(6)
-                    }
+                    if title.item?.isWatched == true || title.item == nil && title.watched == true { WatchedTick().padding(7) }
                 }
                 .overlay(alignment: .bottom) {
                     if title.item == nil && !state.canStream {
-                        Text("NOT IN LIBRARY")
-                            .font(.system(size: 9, weight: .bold))
-                            .kerning(0.6)
+                        Text("Not in library")
+                            .font(.system(size: 11, weight: .semibold))
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity)
                             .background(.black.opacity(0.7))
@@ -61,24 +57,25 @@ struct TitleCard: View {
                         ProgressStrip(fraction: p.fraction)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
                 .opacity(title.item == nil && !state.canStream ? 0.8 : 1)
-                .hoverLift()
-                .ambient(title.backdropPath ?? title.item?.backdropPath) { title.heroEntry }
+                .hoverLift { on in
+                    if on {
+                        ambient?.show(title.backdropPath ?? title.item?.backdropPath) { title.heroEntry }
+                        if state.canStream { state.logos.focused(title) }
+                    } else if state.canStream { state.logos.unfocused() }
+                }
                 // Ready the hero's logo before the card is hovered.
                 .task(id: title.id) { state.logos.want(title) }
-            Text(title.title).font(.callout).lineLimit(1)
-            let sub = [title.role ?? "", title.year.map(String.init) ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-            if !sub.isEmpty { Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            CardText(title: title.title, sub: [title.role ?? "", title.year.map(String.init) ?? ""].filter { !$0.isEmpty }.joined(separator: " · "),
+                     coming: title.comingSoon == true ? comingLine(title.availableOn) : nil)
         }
-        .frame(width: width)
+        .frame(width: width, alignment: .leading)
         .contentShape(Rectangle())
-        .onHover { on in
-            guard state.canStream else { return }
-            if on { state.logos.focused(title) } else { state.logos.unfocused() }
-        }
     }
 }
+
+/// When a film that isn't out at home yet will be.
+func comingLine(_ day: String?) -> String { comingDay(day).map { "At home \($0)" } ?? "Coming soon" }
 
 /// Rotten Tomatoes, IMDb, Metacritic and TMDB scores.
 struct RatingsRow: View {
@@ -134,46 +131,60 @@ struct RatingsRow: View {
 }
 
 struct CastShelf: View {
-    @Environment(AppState.self) private var state
     let cast: [CastMember]
 
     var body: some View {
         Shelf(title: "Cast") {
             ForEach(Array(cast.enumerated()), id: \.offset) { _, c in
                 if let id = c.id {
-                    NavigationLink(value: PersonRoute(id: id, name: c.name)) { face(c) }
-                        .buttonStyle(.plain)
+                    NavigationLink(value: PersonRoute(id: id, name: c.name)) { CastFace(member: c, leads: true) }
+                        .buttonStyle(.plain).handPointer()
                         .help("See \(c.name)'s movies and shows")
                 } else {
-                    face(c)
+                    CastFace(member: c, leads: false)
                 }
             }
         }
     }
+}
 
-    private func face(_ c: CastMember) -> some View {
-                VStack(spacing: 6) {
-                    RemoteImage(url: state.api?.imageURL(c.profilePath, size: "w185"))
-                        .overlay {
-                            if c.profilePath == nil {
-                                Text(initials(c.name)).font(.heading(.title2)).foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(width: 96, height: 96)
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.12)))
-                    Text(c.name).font(.callout.weight(.medium)).lineLimit(1)
-                    if let ch = c.character, !ch.isEmpty {
-                        Text(ch).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+/// A round photo over the name and part. One that leads to the person's page
+/// comes forward under the pointer: the circle lifts and the photo moves in.
+private struct CastFace: View {
+    @Environment(AppState.self) private var state
+    let member: CastMember
+    let leads: Bool
+    @State private var hover = false
+
+    var body: some View {
+        VStack(spacing: 6) {
+            RemoteImage(url: state.api?.imageURL(member.profilePath, size: "w185"))
+                .overlay {
+                    if member.profilePath == nil {
+                        Text(initials).font(.heading(.title2)).foregroundStyle(hover ? Color.wrenCream : .secondary)
                     }
                 }
-                .frame(width: 112)
-                .contentShape(Rectangle())
-                .hoverLift()
+                .frame(width: 92, height: 92)
+                .scaleEffect(hover ? 1.08 : 1)
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(hover ? Color.wrenCream.opacity(0.6) : .white.opacity(0.1), lineWidth: hover ? 2 : 1))
+                .background { if hover { Circle().fill(.black).shadow(color: .black.opacity(0.6), radius: 12, y: 10).transition(.opacity) } }
+                .scaleEffect(hover ? 1.05 : 1)
+                .offset(y: hover ? -4 : 0)
+            Text(member.name).font(.callout.weight(.medium)).lineLimit(1)
+                .foregroundStyle(hover ? Color.wrenEmberText : .primary)
+            if let ch = member.character, !ch.isEmpty {
+                Text(ch).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .frame(width: 112)
+        .contentShape(Rectangle())
+        .animation(.wren(0.25), value: hover)
+        .cardHover { hover = $0 && leads }
     }
 
-    private func initials(_ name: String) -> String {
-        name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined()
+    private var initials: String {
+        member.name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined()
     }
 }
 
@@ -217,7 +228,6 @@ private struct PersonBody: View {
             }
             .padding(.bottom, 28)
         }
-        .navigationTitle(person?.name ?? route.name)
         .task(id: route.id) {
             do {
                 person = try await state.api?.person(route.id)
@@ -244,7 +254,7 @@ private struct PersonBody: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.12)))
             VStack(alignment: .leading, spacing: 10) {
                 if let k = person?.knownFor, !k.isEmpty {
-                    Text(k.uppercased()).font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
+                    Text(k.uppercased()).font(.system(size: 12, weight: .bold)).kerning(1).foregroundStyle(Color.wrenEmberText)
                 }
                 Text(person?.name ?? route.name).font(.heading(size: 40)).lineLimit(2)
                 let facts = (person?.facts ?? []).filter { !$0.hasPrefix("Known for") }
@@ -255,18 +265,18 @@ private struct PersonBody: View {
                     Text(bio).lineLimit(bioOpen ? nil : 6).foregroundStyle(.white.opacity(0.85)).frame(maxWidth: 720, alignment: .leading)
                         .textSelection(.enabled)
                     Button(bioOpen ? "Less" : "More") { withAnimation { bioOpen.toggle() } }
-                        .buttonStyle(.link)
+                        .buttonStyle(.link).handPointer()
                 }
                 HStack(spacing: 10) {
-                    if let imdb = person?.imdbId, let u = URL(string: "https://www.imdb.com/name/\(imdb)/") { Link("IMDb ↗", destination: u) }
-                    if let u = URL(string: "https://www.themoviedb.org/person/\(route.id)") { Link("TMDB ↗", destination: u) }
+                    if let imdb = person?.imdbId, let u = URL(string: "https://www.imdb.com/name/\(imdb)/") { Link("IMDb ↗", destination: u).handPointer() }
+                    if let u = URL(string: "https://www.themoviedb.org/person/\(route.id)") { Link("TMDB ↗", destination: u).handPointer() }
                 }
                 .font(.callout)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 28)
-        .padding(.top, 40)
+        .padding(.horizontal, pageGutter)
+        .underMenu()
     }
 }
 
@@ -291,22 +301,30 @@ struct SkeletonShelf: View {
 
 private struct HoverLift: ViewModifier {
     var cornerRadius: CGFloat
+    var hovering: ((Bool) -> Void)?
     @State private var hover = false
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(.white.opacity(hover ? 0.35 : 0), lineWidth: 1))
-            .brightness(hover ? 0.04 : 0)
-            .scaleEffect(hover ? 1.04 : 1)
-            .shadow(color: .black.opacity(hover ? 0.55 : 0), radius: hover ? 16 : 0, y: hover ? 10 : 0) // none at rest: a blur per card costs while scrolling
-            .animation(.spring(response: 0.3, dampingFraction: 0.75), value: hover)
-            .cardHover { hover = $0 }
+            .clipShape(shape)
+            .contentShape(shape) // clipped artwork still takes clicks past its edges
+            .overlay(shape.strokeBorder(hover ? Color.wrenCream.opacity(0.45) : .white.opacity(0.08), lineWidth: hover ? 1.5 : 1))
+            // Only while lifted: even an invisible shadow is a filter on every card.
+            .background { if hover { shape.fill(.black).shadow(color: .black.opacity(0.6), radius: 14, y: 14).transition(.opacity) } }
+            .scaleEffect(hover ? 1.025 : 1)
+            .offset(y: hover ? -4 : 0)
+            .animation(.wren(0.25), value: hover)
+            .cardHover { hover = $0; hovering?($0) }
     }
 }
 
 extension View {
-    /// Lifts a card toward the pointer on hover, like the TV app.
-    func hoverLift(cornerRadius: CGFloat = 10) -> some View { modifier(HoverLift(cornerRadius: cornerRadius)) }
+    /// Lifts a card toward the pointer, and says so: one listener for both,
+    /// as every one there is gets asked about each step of a scroll.
+    func hoverLift(cornerRadius: CGFloat = 10, hovering: ((Bool) -> Void)? = nil) -> some View {
+        modifier(HoverLift(cornerRadius: cornerRadius, hovering: hovering))
+    }
 }
 
 /// The studios behind a title, as logo tiles that open each studio's page.
@@ -316,8 +334,8 @@ struct StudioTiles: View {
     var body: some View {
         Shelf(title: "Production") {
             ForEach(studios) { s in
-                NavigationLink(value: StudioRoute(id: s.id, name: s.name)) { StudioLogo(studio: s, width: 180) }
-                    .buttonStyle(.plain)
+                NavigationLink(value: StudioRoute(id: s.id, name: s.name)) { StudioLogo(studio: s, width: 180).hoverLift() }
+                    .buttonStyle(.plain).handPointer()
             }
         }
     }
@@ -381,7 +399,6 @@ private struct StudioBody: View {
             }
             .padding(.bottom, 28)
         }
-        .navigationTitle(company?.name ?? route.name)
         .task(id: route.id) {
             do {
                 if company == nil, let c = try await state.api?.company(route.id) {
@@ -400,7 +417,7 @@ private struct StudioBody: View {
         HStack(alignment: .top, spacing: 24) {
             StudioLogo(studio: Studio(id: route.id, name: company?.name ?? route.name, logoPath: company?.logoPath), width: 240)
             VStack(alignment: .leading, spacing: 10) {
-                Text("STUDIO").font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
+                Text("STUDIO").font(.system(size: 12, weight: .bold)).kerning(1).foregroundStyle(Color.wrenEmberText)
                 Text(company?.name ?? route.name).font(.heading(size: 40)).lineLimit(2)
                 let facts = [company?.headquarters, company?.originCountry].compactMap { $0 }.filter { !$0.isEmpty }
                 if !facts.isEmpty {
@@ -412,7 +429,7 @@ private struct StudioBody: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 28)
-        .padding(.top, 40)
+        .padding(.horizontal, pageGutter)
+        .underMenu()
     }
 }

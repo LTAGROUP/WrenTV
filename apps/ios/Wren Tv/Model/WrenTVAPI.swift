@@ -261,6 +261,22 @@ struct WrenTVAPI: Sendable {
 
     func versions(_ id: String) async throws -> VersionsResponse { try await get("/api/items/\(id)/versions") }
 
+    /// Looks for new versions of a streamed movie or episode (a show means
+    /// its next episode). `versions` says when it's over.
+    func findVersions(_ id: String) async throws -> VersionsResponse { try await post("/api/items/\(id)/find-versions") }
+
+    /// Has the server find subtitles in a language that fit what's playing.
+    /// track is the file's own one to try first; wrong asks for another.
+    func startAutoSubtitles(_ id: String, session: String, language: String, track: Int?, wrong: Bool) async throws -> AutoSubtitles {
+        struct B: Encodable { var sessionId, language: String; var track: Int?; var wrong: Bool? }
+        return try await post("/api/items/\(id)/subtitles/auto",
+                              B(sessionId: session, language: language, track: track, wrong: wrong ? true : nil))
+    }
+
+    func autoSubtitles(_ id: String, session: String, language: String) async throws -> AutoSubtitles {
+        try await get("/api/items/\(id)/subtitles/auto", query: [.init(name: "sid", value: session), .init(name: "lang", value: language)])
+    }
+
     /// Searches the subtitle sites for an item, in the languages given (en,fr)
     /// or else the viewer's.
     func searchOnlineSubtitles(_ id: String, languages: String? = nil) async throws -> OnlineSubtitleSearch {
@@ -344,6 +360,10 @@ struct WrenTVAPI: Sendable {
     func setWatched(_ id: String, _ watched: Bool) async throws {
         try await send("POST", "/api/items/\(id)/watched", body: ["watched": watched])
     }
+
+    /// Takes a movie, or an episode's show, off Continue Watching until it's
+    /// watched again. Where it was left is kept.
+    func hideFromContinue(_ id: String) async throws { try await send("DELETE", "/api/items/\(id)/continue") }
 
     // TV sign-in: a TV shows a code (and a QR of it); approving signs it in as this user.
     func pairInfo(_ code: String) async throws -> PairInfo { try await get("/api/pair/\(code)") }

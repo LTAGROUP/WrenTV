@@ -12,7 +12,6 @@ struct HomeView: View {
 
 struct LibraryHomeView: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     @State private var home: HomeResponse?
     @State private var error: String?
     @State private var trending: TrendingResponse?
@@ -22,13 +21,13 @@ struct LibraryHomeView: View {
             LazyVStack(alignment: .leading, spacing: 30) {
                 if let home {
                     let picks = featured(home)
-                    if !picks.isEmpty { FeatureHero(items: picks, play: play) } else { Color.clear.frame(height: 40) }
+                    if !picks.isEmpty { HomeHero(slides: picks.map(\.heroEntry)) } else { Color.clear.frame(height: TopMenu.height + 40) }
                     if !home.continueWatching.isEmpty {
                         Shelf(title: "Continue Watching") {
                             ForEach(home.continueWatching) { item in
-                                Button { play(item) } label: { LandscapeCard(item: item) }
-                                    .buttonStyle(.plain)
-                                    .contextMenu { ItemContextMenu(item: item) }
+                                Button { state.play(item) } label: { LandscapeCard(item: item) }
+                                    .buttonStyle(.plain).handPointer()
+                                    .rightClickMenu { ItemContextMenu(item: item, continuing: true) }
                             }
                         }
                     }
@@ -49,8 +48,8 @@ struct LibraryHomeView: View {
                         Shelf(title: "Recently Added in \(shelf.library.name)") {
                             ForEach(shelf.items) { item in
                                 NavigationLink(value: item) { PosterCard(item: item) }
-                                    .buttonStyle(.plain)
-                                    .contextMenu { ItemContextMenu(item: item) }
+                                    .buttonStyle(.plain).handPointer()
+                                    .rightClickMenu { ItemContextMenu(item: item) }
                             }
                         }
                     }
@@ -74,9 +73,7 @@ struct LibraryHomeView: View {
             }
             .padding(.bottom, 24)
         }
-        .ignoresSafeArea(edges: .top)
-        .ambientBackdrop()
-        .navigationTitle("Home")
+        .pageScroll(artwork: true)
         .task(id: state.refreshTick) { await load() }
         .task { trending = (try? await state.api?.trending()) ?? TrendingResponse(enabled: false, items: []) }
     }
@@ -85,8 +82,8 @@ struct LibraryHomeView: View {
         Shelf(title: title) {
             ForEach(items) { item in
                 NavigationLink(value: item) { PosterCard(item: item) }
-                    .buttonStyle(.plain)
-                    .contextMenu { ItemContextMenu(item: item) }
+                    .buttonStyle(.plain).handPointer()
+                    .rightClickMenu { ItemContextMenu(item: item) }
             }
         }
     }
@@ -106,37 +103,70 @@ struct LibraryHomeView: View {
     private func load() async {
         do { home = try await state.api?.home() } catch { self.error = error.localizedDescription }
     }
-
-    private func play(_ item: Item) {
-        openWindow(id: "player", value: PlayTarget(itemId: item.id, title: item.showTitle ?? item.title,
-                                                   subtitle: item.kind == "episode" ? "\(item.episodeLabel) — \(item.title)" : nil))
-    }
 }
 
+/// What a right click offers on any movie, show or episode.
 struct ItemContextMenu: View {
     @Environment(AppState.self) private var state
+    @Environment(\.menus) private var menus
     let item: Item
     /// Opened from the watchlist, so the menu can take it off.
     var onWatchlist = false
+    /// Opened from Continue Watching, so the menu can take it off there.
+    var continuing = false
+    /// On its own page, which needs no link to itself.
+    var isOpen = false
+    /// Whether it's on the watchlist, once the server has said.
+    @State private var listed: Bool?
 
     var body: some View {
-        if item.isPlayable || item.kind == "show" || item.kind == "season" {
-            if !item.isWatched {
-                Button("Mark as watched") { set(true) }
+        MenuTitle(title: item.title, detail: item.kind == "episode" ? [item.showTitle, item.episodeLabel].compactMap { $0 }.joined(separator: " · ") : nil)
+            .task(id: item.id) {
+                guard !onWatchlist, item.kind == "movie" || item.kind == "show" else { return }
+                listed = try? await state.api?.item(item.id).onWatchlist
             }
-            // Part way through counts too: unwatching clears where it left off.
-            if item.isWatched || item.inProgress {
-                Button("Mark as unwatched") { set(false) }
+        if item.isPlayable {
+            MenuRow(resume.map { "Resume from \(formatClock($0))" } ?? "Play", symbol: "play.fill") { state.play(item) }
+            if resume != nil { MenuRow("Start over", symbol: "arrow.counterclockwise") { state.play(item, fromStart: true) } }
+            MenuDivider()
+        }
+        if !isOpen { MenuRow("Open details", symbol: "info.circle") { menus?.go(item) } }
+        if item.kind == "episode" {
+            if let show = item.showId { MenuRow("Go to show", symbol: "tv") { menus?.go(ItemIDRoute(id: show)) } }
+            if let season = item.parentId { MenuRow("Go to season", symbol: "square.stack") { menus?.go(ItemIDRoute(id: season)) } }
+        }
+        if !isOpen || item.kind == "episode" { MenuDivider() }
+        if !item.isWatched { MenuRow("Mark as watched", symbol: "checkmark.circle") { set(true) } }
+        // Part way through counts too: unwatching clears where it left off.
+        if item.isWatched || item.inProgress { MenuRow("Mark as unwatched", symbol: "circle") { set(false) } }
+        if item.kind == "movie" || item.kind == "show" {
+            let on = listed ?? onWatchlist
+            MenuRow(on ? "Remove from watchlist" : "Add to watchlist", symbol: on ? "bookmark.slash" : "bookmark") { watchlist(!on) }
+            if state.isAdmin { MenuRow("Add to collection…", symbol: "plus") { state.collecting = item } }
+        }
+        if item.isPlayable, state.limits?.canDownload == true {
+            if let x = state.downloads.item(item.id) {
+                MenuRow("Remove download", symbol: "trash") { state.downloads.remove(x.id) }
+            } else {
+                MenuRow("Download", symbol: "arrow.down.circle") { state.download(item) }
             }
         }
-        if item.kind == "movie" || item.kind == "show" {
-            Button(onWatchlist ? "Remove from watchlist" : "Add to watchlist") { watchlist(!onWatchlist) }
+        if state.canStream, item.kind != "season" {
+            MenuDivider()
+            MenuRow(item.kind == "show" ? "Look for new episodes and versions" : "Look for new versions", symbol: "arrow.clockwise") { state.findVersions(item) }
+        }
+        if continuing {
+            MenuDivider()
+            MenuRow("Remove from Continue Watching", symbol: "xmark.circle", destructive: true) { state.stopContinuing(item) }
         }
     }
+
+    private var resume: Double? { item.inProgress ? item.progress?.position : nil }
 
     private func watchlist(_ on: Bool) {
         Task {
             try? await state.api?.setWatchlist(item.id, on)
+            state.say(on ? "Added to your watchlist" : "Removed from your watchlist")
             state.refreshTick += 1
         }
     }
@@ -144,7 +174,33 @@ struct ItemContextMenu: View {
     private func set(_ w: Bool) {
         Task {
             try? await state.api?.setWatched(item.id, w)
+            state.say(w ? "Marked as watched" : "Marked as unwatched")
             state.refreshTick += 1
+        }
+    }
+}
+
+/// The same for a title the server doesn't have yet, which streaming adds.
+struct TitleContextMenu: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.menus) private var menus
+    let title: TitleView
+
+    var body: some View {
+        MenuTitle(title: title.title)
+        MenuRow("Open details", symbol: "info.circle") {
+            menus?.go(StreamTitleRoute(tmdbId: title.tmdbId, mediaType: title.mediaType, title: title.title))
+        }
+        MenuRow("Add to watchlist", symbol: "bookmark") {
+            Task {
+                do {
+                    guard let api = state.api else { return }
+                    let item = try await api.addStreamTitle(tmdbId: title.tmdbId, mediaType: title.mediaType)
+                    try await api.setWatchlist(item.id, true)
+                    state.say("Added to your watchlist")
+                    state.refreshTick += 1
+                } catch { state.say("Couldn’t add it: \(error.localizedDescription)") }
+            }
         }
     }
 }
@@ -174,13 +230,14 @@ struct LibraryView: View {
                 Chip("Genres", selected: tab == "genres") { tab = "genres" }
                 if tab == "titles" {
                     Divider().frame(height: 18).padding(.horizontal, 4)
-                    ChipMenu(symbol: "tag", options: [(String?.none, "All genres")] + genres.map { (Optional($0.genre), "\($0.genre)  (\($0.count))") }, selection: $genre)
+                    PickChip(id: "genre", symbol: "tag", options: [(String?.none, "All genres")] + genres.map { (Optional($0.genre), "\($0.genre)  (\($0.count))") }, selection: $genre, on: genre != nil)
                     Chip("Hide watched", selected: unwatched) { unwatched.toggle() }
                     SortMenu(sort: $sort)
                     TextField("Filter", text: $filter).wrenField().frame(width: 160)
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, pageGutter)
+            .underMenu()
             .padding(.bottom, 8)
             switch tab {
             case "collections": CollectionsView(libraryId: library.id, embedded: true)
@@ -188,8 +245,7 @@ struct LibraryView: View {
             default: titles
             }
         }
-        .ambientBackdrop()
-        .navigationTitle(library.name)
+        .background { HeaderArt(path: items.first { $0.backdropPath != nil }?.backdropPath) }
         .task(id: library.id) {
             genres = (try? await state.api?.genres(library: library.id)) ?? []
         }
@@ -202,19 +258,19 @@ struct LibraryView: View {
             if showRows {
                 VStack(alignment: .leading, spacing: 30) {
                     ForEach(rows, id: \.collection.id) { CollectionShelfView(row: $0) }
-                    Text("All \(library.type == "shows" ? "Shows" : "Movies")").font(.heading(.title3)).padding(.horizontal, 28)
+                    Text("All \(library.type == "shows" ? "Shows" : "Movies")").font(.heading(.title3)).padding(.horizontal, pageGutter)
                 }
                 .padding(.top, 24)
             }
             LazyVGrid(columns: PosterSize.columns, alignment: .leading, spacing: 26) {
                 ForEach(shown) { item in
                     NavigationLink(value: item) { PosterCard(item: item) }
-                        .buttonStyle(.plain)
-                        .contextMenu { ItemContextMenu(item: item) }
+                        .buttonStyle(.plain).handPointer()
+                        .rightClickMenu { ItemContextMenu(item: item) }
                         .id(item.id)
                 }
             }
-            .padding(28)
+            .padding(.horizontal, pageGutter).padding(.vertical, 28)
             .padding(.top, showRows ? -14 : 0)
             .padding(.trailing, sort == "title" ? 14 : 0)
             if loaded && items.isEmpty {
@@ -285,13 +341,13 @@ private struct LetterBar: View {
                         .foregroundStyle(f[l] == nil ? Color.secondary.opacity(0.35) : (hover == l ? Color.white : Color.secondary))
                         .background(hover == l && f[l] != nil ? Color.white.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 4))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).handPointer()
                 .disabled(f[l] == nil)
                 .onHover { hover = $0 ? l : (hover == l ? nil : hover) }
             }
         }
         .padding(.vertical, 6)
-        .background(.ultraThinMaterial.opacity(0.6), in: Capsule())
+        .background(Color.wrenRaised.opacity(0.7), in: Capsule())
     }
 }
 
@@ -304,21 +360,11 @@ struct CollectionShelfView: View {
             Shelf(title: row.collection.name, subtitle: row.collection.description.isEmpty ? nil : row.collection.description) {
                 ForEach(row.items) { item in
                     NavigationLink(value: item) { PosterCard(item: item) }
-                        .buttonStyle(.plain)
-                        .contextMenu { ItemContextMenu(item: item) }
+                        .buttonStyle(.plain).handPointer()
+                        .rightClickMenu { ItemContextMenu(item: item) }
                 }
                 ForEach(row.missing ?? []) { TitleCard(title: $0) }
-                NavigationLink(value: row.collection) {
-                    VStack(spacing: 8) {
-                        Image(systemName: "chevron.right.circle").font(.largeTitle)
-                        Text("See All").font(.callout)
-                    }
-                    .foregroundStyle(.secondary)
-                    .frame(width: 120, height: 225)
-                    .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-                    .hoverLift()
-                }
-                .buttonStyle(.plain)
+                MoreCard(label: "View all", value: row.collection)
             }
         }
     }
@@ -340,36 +386,38 @@ struct SearchView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                PageHeader(searched == query && results.isEmpty && more.isEmpty && collections.isEmpty && query.count >= 2
+                           ? "Nothing found for “\(query)”" : "Results for “\(query)”").underMenu()
                 if !collections.isEmpty {
-                    Text("Collections").font(.heading(.title3))
+                    Text("Collections").font(.heading(size: 18))
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 16) {
                             ForEach(collections) { c in
-                                NavigationLink(value: c) { CollectionTile(collection: c) }.buttonStyle(.plain)
+                                NavigationLink(value: c) { CollectionTile(collection: c) }.buttonStyle(.plain).handPointer()
                             }
                         }
-                        .padding(.horizontal, 28)
+                        .padding(.horizontal, pageGutter)
                         .padding(.vertical, 8)
                     }
-                    .padding(.horizontal, -28)
+                    .padding(.horizontal, -pageGutter)
                     .padding(.vertical, -8)
-                    if !results.isEmpty || !more.isEmpty { Text("Titles").font(.heading(.title3)).padding(.top, 10) }
+                    if !results.isEmpty || !more.isEmpty { Text("Titles").font(.heading(size: 18)).padding(.top, 10) }
                 }
                 if !results.isEmpty {
-                    if !more.isEmpty && !state.canStream { Text("On this server").font(.heading(.title3)) }
+                    if !more.isEmpty && !state.canStream { Text("On this server").font(.heading(size: 18)) }
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 26) {
                         ForEach(results) { item in
                             NavigationLink(value: item) {
                                 if item.kind == "episode" { LandscapeCard(item: item, width: 170) } else { PosterCard(item: item) }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.plain).handPointer()
                         }
                     }
                 }
                 if !more.isEmpty {
                     // When streaming everything plays, so it's one list.
                     if !state.canStream {
-                        Text("Not on this server").font(.heading(.title3))
+                        Text("Not on this server").font(.heading(size: 18))
                             .padding(.top, results.isEmpty ? 0 : 10)
                     }
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 26) {
@@ -377,12 +425,10 @@ struct SearchView: View {
                     }
                 }
             }
-            .padding(28)
-            if !query.isEmpty && searched == query && results.isEmpty && more.isEmpty && collections.isEmpty {
-                ContentUnavailableView.search(text: query)
-            }
+            .padding(.horizontal, pageGutter).padding(.bottom, 40)
         }
-        .navigationTitle("Search")
+        .pageScroll()
+        .background { HeaderArt(path: (results.first { $0.backdropPath != nil }?.backdropPath) ?? more.first { $0.backdropPath != nil }?.backdropPath) }
         .task(id: query) {
             guard query.count >= 2 else { results = []; more = []; collections = []; return }
             try? await Task.sleep(for: .milliseconds(300))
@@ -402,118 +448,4 @@ struct SearchView: View {
             searched = query
         }
     }
-}
-
-/// The large backdrop at the top of Home: a few titles that take turns,
-/// edge to edge under the toolbar.
-private struct FeatureHero: View {
-    @Environment(AppState.self) private var state
-    let items: [Item]
-    let play: (Item) -> Void
-    @State private var index = 0
-    @State private var hovering = false
-
-    private var item: Item { items[min(index, items.count - 1)] }
-
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            ZStack {
-                ForEach(Array(items.enumerated()), id: \.element.id) { i, it in
-                    RemoteImage(url: state.api?.imageURL(it.backdropPath, size: "w1280"))
-                        .opacity(i == index ? 1 : 0)
-                }
-            }
-            .frame(height: 560)
-            .frame(maxWidth: .infinity)
-            .clipped()
-            .overlay(LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.55), location: 0.75),
-                                            .init(color: .wrenBackground, location: 1)],
-                                    startPoint: .top, endPoint: .bottom))
-            .overlay(LinearGradient(stops: [.init(color: .black.opacity(0.58), location: 0), .init(color: .black.opacity(0.24), location: 0.28),
-                                            .init(color: .clear, location: 0.48)], startPoint: .leading, endPoint: .trailing))
-
-            VStack(alignment: .leading, spacing: 12) {
-                if let logo = item.logoPath {
-                    RemoteImage(url: state.api?.imageURL(logo, size: "w500"), contentMode: .fit)
-                        .frame(maxWidth: 330, maxHeight: 106, alignment: .bottomLeading)
-                        .id(item.id)
-                } else {
-                    Text(item.title).font(.heading(size: 44)).id(item.id)
-                }
-                HStack(spacing: 8) {
-                    if let c = item.contentRating, !c.isEmpty { Badge(text: c) }
-                    Text(metaLine).foregroundStyle(.white.opacity(0.75))
-                }
-                .font(.callout)
-                if let o = item.overview {
-                    Text(o).font(.subheadline).lineLimit(2).foregroundStyle(.white.opacity(0.85)).frame(maxWidth: 520, alignment: .leading)
-                        .shadow(color: .black.opacity(0.45), radius: 8)
-                }
-                HStack(spacing: 10) {
-                    if item.isPlayable {
-                        Button { play(item) } label: {
-                            Label(item.inProgress ? "Resume" : "Play", systemImage: "play.fill")
-                        }
-                        .buttonStyle(.primaryCapsule)
-                    }
-                    NavigationLink(value: item) {
-                        if item.isPlayable {
-                            Label("Details", systemImage: "info.circle")
-                        } else {
-                            Label("Watch Now", systemImage: "play.fill")
-                        }
-                    }
-                    .buttonStyle(item.isPlayable ? AnyButtonStyle(.glassCapsule) : AnyButtonStyle(.primaryCapsule))
-                }
-                .padding(.top, 4)
-                if items.count > 1 { dots }
-            }
-            .animation(.easeInOut(duration: 0.35), value: index)
-            .padding(.horizontal, 28)
-            .padding(.bottom, 6)
-        }
-        .cardHover { hovering = $0 }
-        .task(id: items.map(\.id)) {
-            // Take turns every few seconds, pausing while the pointer is over it.
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(8))
-                if !hovering, items.count > 1 {
-                    withAnimation(.easeInOut(duration: 0.8)) { index = (index + 1) % items.count }
-                }
-            }
-        }
-    }
-
-    private var metaLine: String {
-        var parts: [String] = []
-        if let y = item.year { parts.append(String(y)) }
-        if let g = item.genres?.first { parts.append(g) }
-        if let r = item.runtimeMin, r > 0 { parts.append(formatDuration(Double(r * 60))) }
-        if let p = item.progress, let left = timeLeft(p) { parts.append(left) }
-        return parts.joined(separator: " · ")
-    }
-
-    private var dots: some View {
-        HStack(spacing: 7) {
-            ForEach(items.indices, id: \.self) { i in
-                Button {
-                    withAnimation(.easeInOut(duration: 0.6)) { index = i }
-                } label: {
-                    Capsule()
-                        .fill(.white.opacity(i == index ? 0.95 : 0.35))
-                        .frame(width: i == index ? 18 : 7, height: 7)
-                }
-                .buttonStyle(.plain)
-                .help(items[i].title)
-            }
-        }
-        .padding(.top, 10)
-    }
-}
-
-/// Picks a button style at run time.
-struct AnyButtonStyle: ButtonStyle {
-    private let make: (Configuration) -> AnyView
-    init<S: ButtonStyle>(_ style: S) { make = { AnyView(style.makeBody(configuration: $0)) } }
-    func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }

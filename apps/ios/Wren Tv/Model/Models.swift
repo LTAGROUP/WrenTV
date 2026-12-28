@@ -189,6 +189,8 @@ struct WrenCollection: Codable, Hashable, Identifiable {
     var active: Bool?
     /// The shelf it sits on: Collections, Franchises, Lists, Charts or Smart Collections.
     var group: String?
+    /// Its first few titles' posters, from servers that list them.
+    var posters: [String]? = nil
 
     var kindLabel: String {
         switch kind {
@@ -589,6 +591,10 @@ struct TitleView: Codable, Hashable, Identifiable {
     var role: String?
     /// Marked watched on Simkl while the server doesn't have it.
     var watched: Bool?
+    /// A film that isn't out to watch at home, and the day it's expected
+    /// ("" or nil when that isn't known).
+    var comingSoon: Bool?
+    var availableOn: String?
 
     var id: String { "\(mediaType):\(tmdbId)" }
     var tmdbURL: URL { URL(string: "https://www.themoviedb.org/\(mediaType == "show" ? "tv" : "movie")/\(tmdbId)")! }
@@ -779,6 +785,25 @@ struct ItemDetail: Codable {
     var canDownload: Bool?
     /// Movies and shows only; nil on servers from before the watchlist.
     var onWatchlist: Bool?
+    /// A film that isn't out to watch at home, and the day it's expected.
+    var comingSoon: Bool?
+    var availableOn: String?
+    /// New versions are being looked for right now.
+    var looking: Bool?
+    /// A streamed season's episodes that haven't aired.
+    var upcoming: [UpcomingEpisode]?
+}
+
+/// An episode that hasn't aired yet.
+struct UpcomingEpisode: Codable, Hashable, Identifiable {
+    var seasonNumber: Int
+    var episodeNumber: Int
+    var title: String
+    var overview: String?
+    var stillPath: String?
+    var airDate: String
+
+    var id: String { "\(seasonNumber)x\(episodeNumber)" }
 }
 
 /// A device download link: the original file (or stream) for this device.
@@ -879,6 +904,19 @@ struct PlayResponse: Codable {
     var versions: [MediaVersion]?
     /// The server can search subtitle sites for this title.
     var onlineSubtitles: Bool?
+    /// The viewer's subtitle language, when the file has none in it and the
+    /// server can find some (see `AutoSubtitles`).
+    var autoSubtitles: String?
+}
+
+/// How the server's search for fitting subtitles is going.
+struct AutoSubtitles: Codable, Hashable {
+    /// loading, searching, checking, retrying, own, on or none.
+    var state: String
+    var message: String?
+    /// The subtitle to show, once there is one.
+    var track: SubtitleTrack?
+    var done: Bool
 }
 
 /// A subtitle found on a subtitle site, not yet downloaded.

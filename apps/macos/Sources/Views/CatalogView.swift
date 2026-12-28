@@ -4,7 +4,8 @@ import SwiftUI
 /// more as you scroll. Titles the server has open their item; the rest stream.
 struct CatalogView: View {
     @Environment(AppState.self) private var state
-    let type: String // "movie" or "show"
+    let route: CatalogRoute
+    private var type: String { route.type }
     @AppStorage("catalogSort") private var sort = "popular"
     @State private var genre: Int?
     @State private var genres: [CatalogPage.Genre] = []
@@ -19,18 +20,19 @@ struct CatalogView: View {
 
     var body: some View {
         ScrollView {
-            PageHeader(label) {
-                ChipMenu(symbol: "tag", options: [(Int?.none, "All genres")] + genres.map { (Optional($0.id), $0.name) }, selection: $genre)
-                ChipMenu(symbol: "arrow.up.arrow.down", options: [("popular", "Popular"), ("top_rated", "Top rated"), ("new", "Newest")], selection: $sort)
+            PageHeader("All \(label)") {
+                PickChip(id: "genre", symbol: "tag", options: [(Int?.none, "All genres")] + genres.map { (Optional($0.id), $0.name) }, selection: $genre, on: genre != nil)
+                PickChip(id: "sort", symbol: "arrow.up.arrow.down", options: [("popular", "Popular"), ("top_rated", "Top rated"), ("new", "Newest")], selection: $sort)
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, pageGutter)
+            .underMenu()
             LazyVGrid(columns: PosterSize.columns, alignment: .leading, spacing: 26) {
                 ForEach(titles) { v in
                     TitleCard(title: v)
                         .onAppear { if v.id == titles.last?.id { Task { await loadMore() } } }
                 }
             }
-            .padding(28)
+            .padding(.horizontal, pageGutter).padding(.vertical, 28)
             if loading {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, titles.isEmpty ? 200 : 24)
             } else if !enabled {
@@ -44,8 +46,8 @@ struct CatalogView: View {
                 ContentUnavailableView("Nothing matches", systemImage: "film.stack").padding(.top, 120)
             }
         }
-        .ambientBackdrop()
-        .navigationTitle(label)
+        .pageScroll()
+        .background { HeaderArt(path: titles.first { $0.backdropPath != nil }?.backdropPath) }
         .task(id: "\(type)|\(sort)|\(genre ?? 0)") { await reload() }
     }
 

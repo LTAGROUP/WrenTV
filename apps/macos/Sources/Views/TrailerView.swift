@@ -17,26 +17,27 @@ struct TrailerSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.headline)
+                    Text(title).font(.heading(size: 18)).lineLimit(1)
                     if !trailer.name.isEmpty {
-                        Text(trailer.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(trailer.name).font(.system(size: 12.5)).foregroundStyle(Color.wrenMuted).lineLimit(1)
                     }
                 }
                 Spacer()
                 Button { openURL(trailer.url) } label: { Label("Open on YouTube", systemImage: "arrow.up.right.square") }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(.softCapsule)
                 Button("Done") { dismiss() }
+                    .buttonStyle(PrimaryCapsuleStyle(height: 36))
                     .keyboardShortcut(.cancelAction)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
             YouTubePlayer(key: trailer.youtubeKey, origin: state.api?.baseURL)
-                .aspectRatio(16 / 9, contentMode: .fit)
+                .frame(width: 880, height: 495)
                 .background(.black)
         }
-        .frame(minWidth: 720, idealWidth: 1040, minHeight: 460)
-        .background(Color.wrenInk)
+        .fixedSize()
+        .background(Color.wrenPanel)
+        .foregroundStyle(Color.wrenCream)
     }
 }
 

@@ -1,180 +1,226 @@
 import SwiftUI
 
-/// Settings in the main window: the account, then the viewer's own choices.
+/// Settings: a list of its parts down the side, and each of them as cards.
 struct SettingsPage: View {
     @Environment(AppState.self) private var state
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                PageHeader("Settings").padding(.horizontal, 20)
-                PreferencesView(page: true)
-            }
-            .frame(maxWidth: 720)
-            .padding(.horizontal, 8)
-            .padding(.bottom, 28)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .navigationTitle("Settings")
-    }
-}
-
-/// The signed-in user's own settings. They're stored on the server, so they
-/// follow the user to every device and the web app.
-struct PreferencesView: View {
-    @Environment(AppState.self) private var state
     @Environment(\.openURL) private var openURL
-    /// Shown as a page of the main window, with the account and page layouts.
-    var page = false
-    @State private var audioLanguage = "en"
-    @State private var subtitleLanguage = ""
-    @State private var forcedSubtitles = true
-    @State private var foreignAudioSubtitles = true
-    @State private var watchedPercent = 90
-    @State private var continueAfter = 30
+    /// In a window of its own rather than the main one.
+    var ownWindow = false
+
+    @State private var prefs = UserPrefs(audioLanguage: "en", subtitleLanguage: "", forcedSubtitles: true, foreignAudioSubtitles: true,
+                                         watchedPercent: 90, continueAfter: 30)
     @State private var loaded = false
-    @State private var status: String?
     @State private var links = TrackerLinks()
+    @State private var part = "account"
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
+    @State private var samples: [String] = []
 
-    /// ISO 639-1 codes the server understands, shown in the user's language.
-    private static let languages = ["en", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "hi", "ru", "ar", "nl", "sv", "no", "da", "fi",
-                                    "pl", "tr", "el", "he", "th", "vi", "id", "cs", "hu", "ro", "uk", "ta", "te", "tl", "fa"]
-
-    private var options: [(String, String)] {
-        Self.languages
-            .map { ($0, Locale.current.localizedString(forLanguageCode: $0) ?? $0) }
-            .sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
-    }
+    private static let parts = [("account", "Account", "person"), ("playback", "Playback", "play"), ("watching", "Watching", "eye"),
+                                ("browsing", "Browsing", "square.grid.2x2"), ("tv", "Sign in a TV", "tv")]
 
     var body: some View {
-        Form {
-            if page { account }
-            Section {
-                Picker("Preferred audio language", selection: $audioLanguage) {
-                    Text("File's default track").tag("")
-                    Divider()
-                    ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
-                }
-                .disabled(!loaded || state.api == nil)
-                Picker("Subtitles", selection: $subtitleLanguage) {
-                    Text("Off").tag("")
-                    Divider()
-                    ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
-                }
-                .disabled(!loaded || state.api == nil)
-                Toggle("Forced subtitles", isOn: $forcedSubtitles)
-                    .disabled(!loaded || state.api == nil)
-                Toggle("Subtitles with foreign audio", isOn: $foreignAudioSubtitles)
-                    .disabled(!loaded || state.api == nil)
-            } header: {
-                Text("Playback")
-            } footer: {
-                Text(status ?? "Movies and episodes start with audio and subtitles in these languages when they have them. Forced subtitles cover only foreign-language lines and signs, and show even with subtitles off. With foreign audio, subtitles in your audio language turn on. Saved to your account, so it applies on every device.")
-                    .foregroundStyle(.secondary)
-            }
-            Section {
-                Picker("Counts as watched at", selection: $watchedPercent) {
-                    ForEach(UserPrefs.watchedPercents, id: \.self) { Text("\($0)%").tag($0) }
-                }
-                .disabled(!loaded || state.api == nil)
-                Picker("Add to Continue Watching after", selection: $continueAfter) {
-                    ForEach(UserPrefs.continueAfters, id: \.0) { Text($0.1).tag($0.0) }
-                    if !UserPrefs.continueAfters.contains(where: { $0.0 == continueAfter }) {
-                        Text("\(continueAfter) seconds").tag(continueAfter)
+        VStack(alignment: .leading, spacing: 26) {
+            PageHeader("Settings").padding(.horizontal, pageGutter).padding(.top, ownWindow ? 60 : 104)
+            ScrollViewReader { proxy in
+                HStack(alignment: .top, spacing: 36) {
+                    VStack(spacing: 2) {
+                        ForEach(Self.parts, id: \.0) { p in
+                            SettingsTab(title: p.1, symbol: p.2, on: part == p.0) {
+                                part = p.0
+                                withAnimation(.wren(0.4)) { proxy.scrollTo(p.0, anchor: .top) }
+                            }
+                        }
+                    }
+                    .frame(width: 190)
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 34) {
+                            account.id("account")
+                            playback.id("playback")
+                            watching.id("watching")
+                            browsing.id("browsing")
+                            LinkTVSection().id("tv")
+                        }
+                        .padding(.bottom, 60)
                     }
                 }
-                .disabled(!loaded || state.api == nil)
-            } header: {
-                Text("Watching")
-            } footer: {
-                Text("How far in a movie or episode counts as watched, and how long you watch before it's on Continue Watching.")
-                    .foregroundStyle(.secondary)
+                .frame(maxWidth: 1040, alignment: .leading)
+                .padding(.horizontal, pageGutter)
             }
-            Section {
-                Picker("Poster size", selection: $posterSize) {
-                    ForEach(PosterSize.allCases) { Text($0.label).tag($0.rawValue) }
-                }
-                if page {
-                    NavigationLink(value: LayoutsRoute()) { Text("Page layouts") }
-                }
-            } header: {
-                Text("Browsing")
-            } footer: {
-                Text("How big posters and tiles are. Saved to your account, so every app you sign in to uses it.").foregroundStyle(.secondary)
-            }
-            ForEach(Tracker.allCases) { TrackerSection(tracker: $0, links: links) }
-            LinkTVSection()
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(page ? .hidden : .automatic)
-        .scrollDisabled(page)
-        .frame(width: page ? nil : 460)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .disabled(state.api == nil)
         .task(id: "\(state.user?.id ?? "") \(links.tick)") { await links.watch(state.api) }
         .task(id: state.user?.id) {
             guard let api = state.api else { return }
             if let p = try? await api.prefs() {
-                audioLanguage = p.audioLanguage
-                subtitleLanguage = p.subtitleLanguage ?? ""
-                forcedSubtitles = p.forcedSubtitles ?? true
-                foreignAudioSubtitles = p.foreignAudioSubtitles ?? true
-                watchedPercent = p.watchedPercent ?? 90
-                continueAfter = p.continueAfter ?? 30
+                prefs = p
                 if let size = p.posterSize, PosterSize(rawValue: size) != nil { posterSize = size }
+                loaded = true
             }
-            loaded = true
-        }
-        .onChange(of: audioLanguage) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: subtitleLanguage) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: forcedSubtitles) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: foreignAudioSubtitles) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: watchedPercent) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: continueAfter) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: posterSize) { old, new in
-            if old != new { save() }
-        }
-    }
-
-    @ViewBuilder
-    private var account: some View {
-        Section("Account") {
-            LabeledContent("Signed in as", value: state.accountEmail ?? state.user?.displayName ?? "")
-            LabeledContent("Server", value: state.server?.name ?? "")
-            HStack(spacing: 10) {
-                if state.account != nil { Button("Switch Server") { state.switchServer() } }
-                if state.isAdmin, let url = state.api?.baseURL { Button("Manage Server") { openURL(url) } }
-                Spacer()
-                Button("Sign Out", role: .destructive) { state.signOut() }
+            // Real posters to show the sizes with.
+            if let page = try? await api.layout("home", limit: 6) {
+                samples = Array(Set(page.rows.flatMap { ($0.titles ?? []).compactMap(\.posterPath) + ($0.items ?? []).compactMap(\.posterPath) }).sorted().prefix(8))
             }
         }
     }
 
-    private func save() {
-        guard loaded, let api = state.api else { return }
-        let prefs = UserPrefs(audioLanguage: audioLanguage, subtitleLanguage: subtitleLanguage,
-                              forcedSubtitles: forcedSubtitles, foreignAudioSubtitles: foreignAudioSubtitles,
-                              watchedPercent: watchedPercent, continueAfter: continueAfter, posterSize: posterSize)
+    /// A choice, saved to the account as it's made.
+    private func bind<V: Equatable>(_ key: WritableKeyPath<UserPrefs, V?>, _ usual: V) -> Binding<V> {
+        Binding(get: { prefs[keyPath: key] ?? usual }, set: { v in save { $0[keyPath: key] = v } })
+    }
+
+    private func save(_ change: (inout UserPrefs) -> Void) {
+        guard loaded, let api = state.api else { return state.say("Your settings haven’t loaded yet") }
+        let before = prefs
+        change(&prefs)
+        let next = prefs
         Task {
-            do {
-                _ = try await api.setPrefs(prefs)
-                status = "Saved."
-            } catch {
-                status = "Couldn't save: \(error.localizedDescription)"
+            do { _ = try await api.setPrefs(next) } catch {
+                prefs = before
+                state.say("Couldn’t save: \(error.localizedDescription)")
             }
         }
+    }
+
+    // MARK: Parts
+
+    private var account: some View {
+        VStack(alignment: .leading, spacing: 34) {
+            CardSection("Account") {
+                HStack(spacing: 16) {
+                    Avatar(name: state.user?.displayName ?? "", size: 52)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(state.user?.displayName ?? "").font(.heading(size: 18))
+                        Text(state.accountEmail ?? state.user?.username ?? "").font(.system(size: 12.5)).foregroundStyle(Color.wrenMuted)
+                    }
+                    Spacer()
+                    Button("Sign out") { state.signOut() }.buttonStyle(.softCapsule)
+                }
+                SettingRow("Server", detail: state.server?.name) {
+                    HStack(spacing: 8) {
+                        if state.account != nil { Button("Switch server") { state.switchServer() }.buttonStyle(.softCapsule) }
+                        if state.isAdmin, let url = state.api?.baseURL { Button("Manage server") { openURL(url) }.buttonStyle(.softCapsule) }
+                    }
+                }
+            }
+            ForEach(Tracker.allCases) { TrackerSection(tracker: $0, links: links) }
+        }
+    }
+
+    private var playback: some View {
+        CardSection("Playback", footer: "Saved to your account, so it applies on every device.") {
+            SettingRow("Audio language", detail: "Movies and episodes start in it when they have it") {
+                PickField(id: "audio", options: [("", "The file’s own")] + Languages.all,
+                          selection: Binding(get: { prefs.audioLanguage }, set: { v in save { $0.audioLanguage = v } }))
+            }
+            SettingRow("Subtitles", detail: "Found online when a file has none that fit") {
+                PickField(id: "subtitles", options: [("", "Off")] + Languages.all, selection: bind(\.subtitleLanguage, ""))
+            }
+            SettingToggle("Forced subtitles", detail: "Foreign-language lines and signs, even with subtitles off", isOn: bind(\.forcedSubtitles, true))
+            SettingToggle("Subtitles with foreign audio", detail: "In your audio language, when a title plays in another", isOn: bind(\.foreignAudioSubtitles, true))
+        }
+    }
+
+    private var watching: some View {
+        let after = prefs.continueAfter ?? 30
+        let known = UserPrefs.continueAfters
+        return CardSection("Watching") {
+            SettingRow("Counts as watched at", detail: "How far in a movie or episode is done") {
+                PickField(id: "watched", options: UserPrefs.watchedPercents.map { ($0, "\($0)%") }, selection: bind(\.watchedPercent, 90))
+            }
+            SettingRow("Add to Continue Watching after", detail: "How long you watch before it’s there") {
+                PickField(id: "after", options: known + (known.contains { $0.0 == after } ? [] : [(after, "\(after) seconds")]), selection: bind(\.continueAfter, 30))
+            }
+        }
+    }
+
+    private var browsing: some View {
+        CardSection("Browsing", footer: "The poster size is saved to your account, so every app you sign in to uses it.") {
+            VStack(alignment: .leading, spacing: 16) {
+                SettingRow("Poster size", detail: "How big posters and tiles are") {
+                    HStack(spacing: 0) {
+                        ForEach(PosterSize.allCases) { s in
+                            let on = posterSize == s.rawValue
+                            Button { withAnimation(.wren()) { posterSize = s.rawValue }; save { $0.posterSize = s.rawValue } } label: {
+                                Text(s.label).font(.system(size: 13, weight: on ? .semibold : .regular)).foregroundStyle(on ? Color.wrenCream : Color.wrenMuted)
+                                    .padding(.horizontal, 14).padding(.vertical, 6)
+                                    .background(Color.wrenCream.opacity(on ? 0.17 : 0), in: RoundedRectangle(cornerRadius: 8))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).handPointer()
+                            .accessibilityAddTraits(on ? .isSelected : [])
+                        }
+                    }
+                    .padding(3)
+                    .background(Color.wrenCream.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                }
+                let w = PosterSize.width(150) * 0.56
+                Color.clear.frame(height: w * 1.5)
+                    .overlay(alignment: .leading) {
+                        HStack(spacing: 10) {
+                            ForEach(samples, id: \.self) { p in
+                                RemoteImage(url: state.api?.imageURL(p)).frame(width: w, height: w * 1.5).clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                        .fixedSize()
+                    }
+                    .clipped()
+                    .padding(.bottom, 6)
+                    .accessibilityHidden(true)
+            }
+            if !ownWindow {
+                SettingRow("Page layouts", detail: "Choose the rows on Home, Movies and TV Shows, and their order") {
+                    NavigationLink(value: LayoutsRoute()) { Text("Edit") }.buttonStyle(.softCapsule)
+                }
+            }
+        }
+    }
+}
+
+private struct SettingsTab: View {
+    let title: String
+    let symbol: String
+    let on: Bool
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 11) {
+                Image(systemName: symbol).frame(width: 18)
+                Text(title)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 14, weight: on ? .semibold : .regular))
+            .foregroundStyle(Color.wrenCream.opacity(on ? 1 : 0.72))
+            .padding(.horizontal, 12).frame(height: 38)
+            .background(Color.wrenCream.opacity(on ? 0.11 : hover ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).handPointer()
+        .onHover { hover = $0 }
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// ⌘, opens the same settings in a window of their own.
+struct SettingsWindow: View {
+    @Environment(AppState.self) private var state
+    @State private var menus = MenuHost()
+
+    var body: some View {
+        Group {
+            if state.user == nil {
+                ContentUnavailableView("Sign in first", systemImage: "gearshape", description: Text("Your settings are saved to your account."))
+            } else {
+                SettingsPage(ownWindow: true)
+            }
+        }
+        .frame(width: 900, height: 660)
+        .background(Color.wrenBackground)
+        .foregroundStyle(Color.wrenCream)
+        .overlay { ToastLayer() }
+        .menuHost(menus)
     }
 }
 
@@ -212,37 +258,39 @@ struct TrackerSection: View {
 
     var body: some View {
         if let s = links.status[tracker], s.available || s.linked {
-            Section {
-                rows(s)
-            } header: {
-                Text(tracker.name)
-            } footer: {
-                Text(error ?? footer(s)).foregroundStyle(error == nil ? Color.secondary : Color.red)
-            }
+            CardSection(tracker.name, footer: error ?? footer(s)) { rows(s) }
         }
     }
 
     @ViewBuilder private func rows(_ s: TrackerStatus) -> some View {
         if s.linked, let a = s.account {
-            LabeledContent("Linked to", value: a.username ?? tracker.name)
-            Toggle("Send what I watch to \(tracker.name)", isOn: Binding(get: { a.scrobble }, set: { on in act { try await $0.trackerScrobble(tracker, on) } }))
-            Button("Import history again") { act { try await $0.trackerImport(tracker) } }
-                .disabled(s.importing == true || a.importStatus == "running")
-            Button("Disconnect", role: .destructive) { act { try await $0.trackerUnlink(tracker) } }
-        } else if let p = s.pending, (p.error ?? "").isEmpty {
-            LabeledContent("Code", value: p.userCode)
-                .font(.title3.monospaced())
-                .textSelection(.enabled)
-            Button("Open \(p.url.replacingOccurrences(of: "https://", with: ""))") {
-                if let u = URL(string: p.urlComplete ?? p.url) { openURL(u) }
-            }
-            Button("Cancel") { act { try await $0.trackerCancelLink(tracker) } }
-        } else {
-            Button("Connect \(tracker.name)") {
-                act { api in
-                    try await api.trackerLink(tracker)
-                    if let p = try? await api.tracker(tracker).pending, let u = URL(string: p.urlComplete ?? p.url) { openURL(u) }
+            SettingRow("Linked to \(a.username ?? tracker.name)") {
+                HStack(spacing: 8) {
+                    Button("Import history again") { act { try await $0.trackerImport(tracker) } }
+                        .buttonStyle(.softCapsule)
+                        .disabled(s.importing == true || a.importStatus == "running")
+                    Button("Disconnect") { act { try await $0.trackerUnlink(tracker) } }.buttonStyle(.softCapsule)
                 }
+            }
+            SettingToggle("Send what I watch to \(tracker.name)",
+                          isOn: Binding(get: { a.scrobble }, set: { on in act { try await $0.trackerScrobble(tracker, on) } }))
+        } else if let p = s.pending, (p.error ?? "").isEmpty {
+            SettingRow("Enter this code", detail: p.url.replacingOccurrences(of: "https://", with: "")) {
+                HStack(spacing: 8) {
+                    Text(p.userCode).font(.system(size: 18, weight: .semibold, design: .monospaced)).textSelection(.enabled).padding(.trailing, 8)
+                    Button("Open") { if let u = URL(string: p.urlComplete ?? p.url) { openURL(u) } }.buttonStyle(.softCapsule)
+                    Button("Cancel") { act { try await $0.trackerCancelLink(tracker) } }.buttonStyle(.softCapsule)
+                }
+            }
+        } else {
+            SettingRow("Not linked") {
+                Button("Connect") {
+                    act { api in
+                        try await api.trackerLink(tracker)
+                        if let p = try? await api.tracker(tracker).pending, let u = URL(string: p.urlComplete ?? p.url) { openURL(u) }
+                    }
+                }
+                .buttonStyle(.softCapsule)
             }
         }
     }
@@ -289,25 +337,31 @@ struct LinkTVSection: View {
     @State private var busy = false
 
     var body: some View {
-        Section {
+        CardSection("Sign in a TV", footer: error) {
             if let linked {
-                Label("\(linked) is signed in as \(state.user?.displayName ?? "you").", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                Button("Sign In Another TV") { self.linked = nil; code = "" }
-            } else {
-                HStack {
-                    TextField("Code", text: $code, prompt: Text("ABCD-EFGH"))
-                        .font(.body.monospaced())
-                        .onSubmit { lookUp() }
-                    Button("Continue") { lookUp() }
-                        .disabled(Self.normalize(code).count != 8 || busy || state.api == nil)
+                SettingRow("\(linked) is signed in as \(state.user?.displayName ?? "you")") {
+                    Button("Sign in another") { self.linked = nil; code = "" }.buttonStyle(.softCapsule)
                 }
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Type the code on your TV").font(.system(size: 14, weight: .medium))
+                        Text("On the TV, choose Sign in with your phone").font(.system(size: 12.5)).foregroundStyle(Color.wrenMuted)
+                    }
+                    HStack(spacing: 10) {
+                        TextField("Code", text: $code, prompt: Text("ABCD-EFGH").foregroundStyle(Color.wrenFaint))
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 17, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 15).frame(width: 200, height: 44)
+                            .background(Color.wrenBackground, in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.14)))
+                            .onSubmit { lookUp() }
+                        Button("Continue") { lookUp() }.buttonStyle(.primaryCapsule)
+                            .disabled(Self.normalize(code).count != 8 || busy || state.api == nil)
+                    }
+                }
+                .padding(.vertical, 4)
             }
-        } header: {
-            Text("Sign in a TV")
-        } footer: {
-            Text(error ?? "On the TV, choose Sign in with your phone, then type the code it shows.")
-                .foregroundStyle(error == nil ? Color.secondary : Color.red)
         }
         .alert("Sign in this TV?", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }), presenting: pending) { p in
             Button("Sign In") { approve(p) }

@@ -12,7 +12,7 @@ struct CalendarView: View {
     private var gutter: CGFloat { compact ? 16 : 28 }
     #else
     private let compact = false
-    private let gutter: CGFloat = 28
+    private let gutter = pageGutter
     #endif
     @AppStorage("calendarView") private var saved = ""
     @State private var types = "all"
@@ -45,7 +45,7 @@ struct CalendarView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     #if os(macOS)
-                    Text("Calendar").font(.heading(size: 30)).foregroundStyle(Color.wrenText).padding(.horizontal, gutter)
+                    Text("Calendar").font(.heading(size: 34)).foregroundStyle(Color.wrenText).padding(.horizontal, gutter).underMenu()
                     #endif
                     choices
                     range(span)
@@ -68,12 +68,26 @@ struct CalendarView: View {
                 .padding(.bottom, 32)
             }
             .refreshable { await load(span) }
+            #if os(macOS)
+            .pageScroll()
+            #endif
             if !compact {
                 UpNext(entries: Array(kept(soon).filter { !$0.watched }.prefix(14)))
+                    #if os(macOS)
+                    .frame(width: 320)
+                    #else
                     .frame(width: 290)
+                    #endif
+                    #if os(macOS)
+                    .underMenu()
+                    #else
                     .padding(.leading, 16)
+                    #endif
             }
         }
+        #if os(macOS)
+        .background { HeaderArt(path: soon.first { $0.art != nil }?.art) }
+        #endif
         .navigationTitle("Calendar")
         .task(id: "\(span[0])|\(span.count)|\(types)|\(state.refreshTick)") { await load(span) }
         .task(id: "\(compact)|\(types)|\(state.refreshTick)") {
@@ -122,7 +136,7 @@ struct CalendarView: View {
         } label: {
             Image(systemName: symbol).font(.body.weight(.semibold)).frame(width: 36, height: 36).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).handPointer()
         .accessibilityLabel(label)
     }
 
@@ -171,7 +185,7 @@ private struct EntryLink<Label: View>: View {
                 label
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).handPointer()
         .opacity(entry.watched ? 0.55 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(entry.name), \(entry.detail), \(entry.stateLabel)")
@@ -254,6 +268,7 @@ private struct Agenda: View {
 
 /// Six weeks of days. A phone shows dots; with room, a day shows names.
 private struct MonthGrid: View {
+    @Environment(AppState.self) private var state
     let span: [String]
     @Binding var at: String
     let days: [String: [CalendarEntry]]
@@ -305,9 +320,13 @@ private struct MonthGrid: View {
                     .background(d == at ? Color.wrenEmber.opacity(0.28) : Color.wrenPanel, in: box)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).handPointer()
                 .accessibilityLabel("\(CalendarEntry.dayName(d)), \(list.count) release\(list.count == 1 ? "" : "s")")
             } else {
+                #if os(macOS)
+                wide(d, list, number: AnyView(number))
+                    .popover(isPresented: Binding(get: { more == d }, set: { if !$0 { more = nil } })) { everything(d, list) }
+                #else
                 VStack(alignment: .leading, spacing: 3) {
                     number
                     let show = list.count > 3 ? 2 : list.count
@@ -325,7 +344,7 @@ private struct MonthGrid: View {
                     }
                     if list.count > show {
                         Button("+\(list.count - show) more") { more = d }
-                            .font(.caption).foregroundStyle(Color.wrenMuted).buttonStyle(.plain).padding(.leading, 6)
+                            .font(.caption).foregroundStyle(Color.wrenMuted).buttonStyle(.plain).handPointer().padding(.leading, 6)
                             .popover(isPresented: Binding(get: { more == d }, set: { if !$0 { more = nil } })) {
                                 ScrollView {
                                     VStack(alignment: .leading, spacing: 8) {
@@ -342,11 +361,59 @@ private struct MonthGrid: View {
                 .padding(6)
                 .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
                 .background(Color.wrenPanel, in: box)
+                #endif
             }
         }
         .overlay(box.strokeBorder(today ? Color.wrenEmber : .clear))
         .opacity(inMonth ? 1 : 0.45)
     }
+
+    #if os(macOS)
+    /// A day on the Mac: the first release's art, with everything out over it.
+    private func wide(_ d: String, _ list: [CalendarEntry], number: AnyView) -> some View {
+        let show = list.count > 3 ? 2 : list.count
+        return VStack(alignment: .leading, spacing: 3) {
+            number.shadow(color: .black, radius: 3)
+            Spacer(minLength: 24)
+            ForEach(list.prefix(show)) { e in
+                EntryLink(entry: e) {
+                    HStack(spacing: 6) {
+                        Dot(entry: e, size: 7)
+                        Text(e.name).font(.system(size: 12)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+            }
+            if list.count > show {
+                Button("+\(list.count - show) more") { more = d }
+                    .font(.system(size: 11)).foregroundStyle(Color.wrenMuted).buttonStyle(.plain).handPointer().padding(.leading, 13)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .background {
+            Color.wrenCream.opacity(0.04).overlay {
+                if let art = list.first(where: { $0.art != nil })?.art {
+                    RemoteImage(url: state.api?.imageURL(art, size: "w300")).opacity(0.55)
+                    LinearGradient(colors: [.wrenBackground.opacity(0.25), .wrenBackground.opacity(0.95)], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.75))
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func everything(_ d: String, _ list: [CalendarEntry]) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                DayHeader(date: d)
+                ForEach(list) { EntryRow(entry: $0) }
+            }
+            .padding(16)
+        }
+        .frame(width: 400, height: 420)
+    }
+    #endif
 }
 
 /// A column a day.
@@ -422,7 +489,11 @@ private struct UpNext: View {
                 }
                 if entries.isEmpty { Text("Nothing in the next two weeks.").font(.callout).foregroundStyle(Color.wrenMuted) }
             }
+            #if os(macOS)
+            .padding(.trailing, pageGutter).padding(.bottom, 32)
+            #else
             .padding(.trailing, 28).padding(.top, 14).padding(.bottom, 32)
+            #endif
         }
     }
 }

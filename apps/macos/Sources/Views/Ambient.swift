@@ -8,6 +8,11 @@ import SwiftUI
     var path: String?
     /// The hovered title's details, for pages with a hero.
     var entry: HeroEntry?
+
+    func show(_ backdrop: String?, _ make: (() -> HeroEntry)?) {
+        if let backdrop, !backdrop.isEmpty, path != backdrop { path = backdrop }
+        if let e = make?(), entry != e { entry = e }
+    }
 }
 
 extension EnvironmentValues {
@@ -31,12 +36,7 @@ private struct AmbientSource: ViewModifier {
 
     func body(content: Content) -> some View {
         content.cardHover { inside in
-            guard inside else { return }
-            if let backdrop, !backdrop.isEmpty { ambient?.path = backdrop }
-            if let entry, let ambient {
-                let e = entry()
-                if ambient.entry != e { ambient.entry = e }
-            }
+            if inside { ambient?.show(backdrop, entry) }
         }
     }
 }

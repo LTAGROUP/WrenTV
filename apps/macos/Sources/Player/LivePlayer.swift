@@ -6,7 +6,7 @@ import SwiftUI
 
 /// Plays a live channel through libmpv, which reads both the HLS and the
 /// plain MPEG-TS streams IPTV providers send. One mpv instance lives as long
-/// as the window; changing channel loads the new stream into it.
+/// as the player is open; changing channel loads the new stream into it.
 @MainActor
 @Observable
 final class LivePlayerModel {
@@ -20,6 +20,7 @@ final class LivePlayerModel {
     var buffering = false
     var paused = false
     var muted = false
+    private(set) var volume = 1.0
     let mpv = MPVController()
 
     @ObservationIgnored private var layer: MPVLayer?
@@ -113,6 +114,12 @@ final class LivePlayerModel {
         mpv.set("mute", muted ? "yes" : "no")
     }
 
+    func setVolume(_ v: Double) {
+        volume = min(max(v, 0), 1)
+        mpv.set("volume", String(Int(volume * 100)))
+        if muted, v > 0 { toggleMute() }
+    }
+
     func stop() {
         guard !stopped else { return }
         stopped = true
@@ -124,42 +131,41 @@ final class LivePlayerModel {
     }
 }
 
-struct LivePlayerWindow: View {
+/// A live channel, filling the window like the player does.
+struct LivePlayerView: View {
     @Environment(AppState.self) private var state
-    @Environment(\.dismiss) private var dismiss
     let target: LiveTarget
+    let close: () -> Void
 
     @State private var model: LivePlayerModel?
-    @State private var controlsVisible = true
-    @State private var showList = false
-    @State private var hideTask: Task<Void, Never>?
+    @State private var up = true
+    @State private var list = false
+    @State private var hide: Task<Void, Never>?
     @State private var now = Date()
 
     var body: some View {
         ZStack {
             Color.black
-            if let model {
-                content(model)
-            } else {
-                ProgressView().controlSize(.large)
-            }
+            if let model { content(model) } else { WrenSpinner() }
+            KeyCatcher(handle: key).frame(width: 0, height: 0)
         }
+        .foregroundStyle(Color.wrenCream)
         .ignoresSafeArea()
-        .navigationTitle(model.map { [$0.channel.number, $0.channel.name].compactMap { $0 }.joined(separator: "  ") } ?? "Live TV")
+        .preferredColorScheme(.dark)
         .task {
             guard model == nil, let api = state.api else { return }
             var channels = state.liveChannels
             if channels.isEmpty { channels = (try? await api.liveChannels()) ?? [] }
             state.liveChannels = channels
-            guard let ch = channels.first(where: { $0.id == target.channelId }) else { return }
+            guard let ch = channels.first(where: { $0.id == target.channelId }) else { return close() }
             // Up and down follow the guide as it was filtered.
-            let list = target.channelIds.map { ids in
+            let picked = target.channelIds.map { ids in
                 // By id, not a search per channel: a big provider's guide has thousands.
                 let byId = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 return ids.compactMap { byId[$0] }
             }
                 ?? target.group.map { g in channels.filter { $0.group == g } } ?? channels
-            let m = LivePlayerModel(api: api, channel: ch, channels: list)
+            let m = LivePlayerModel(api: api, channel: ch, channels: picked)
             model = m
             m.tune(ch)
             poke()
@@ -170,189 +176,188 @@ struct LivePlayerWindow: View {
                 now = Date()
             }
         }
-        .onDisappear { model?.stop() }
-        .onContinuousHover { _ in poke() }
-        .focusable()
-        .focusEffectDisabled()
-        .onKeyPress(.space) { model?.togglePause(); poke(); return .handled }
-        .onKeyPress(.upArrow) { model?.step(-1); poke(); return .handled }
-        .onKeyPress(.downArrow) { model?.step(1); poke(); return .handled }
-        .onKeyPress("m") { model?.toggleMute(); poke(); return .handled }
-        .onKeyPress("f") { NSApp.keyWindow?.toggleFullScreen(nil); return .handled }
-        .onKeyPress("l") { withAnimation { showList.toggle() }; poke(); return .handled }
-        .onKeyPress(.escape) {
-            if showList { withAnimation { showList = false }; return .handled }
-            if NSApp.keyWindow?.styleMask.contains(.fullScreen) == true { NSApp.keyWindow?.toggleFullScreen(nil); return .handled }
-            return .ignored
+        .onDisappear {
+            hide?.cancel()
+            NSCursor.setHiddenUntilMouseMoves(false)
+            model?.stop()
+        }
+        .onContinuousHover { if case .active = $0 { poke() } }
+        .onChange(of: holding) { poke() }
+    }
+
+    private var holding: Bool { list || model?.paused == true || model?.phase != .playing }
+
+    private func poke() {
+        if !up { withAnimation(.easeOut(duration: 0.2)) { up = true } }
+        hide?.cancel()
+        guard !holding else { return }
+        hide = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, !holding else { return }
+            withAnimation(.easeOut(duration: 0.3)) { up = false }
+            // The pointer goes with the controls; moving it brings both back.
+            if NSApp.isActive { NSCursor.setHiddenUntilMouseMoves(true) }
         }
     }
 
-    @ViewBuilder
+    private func toggleList() { withAnimation(.wren(0.3)) { list.toggle() } }
+
+    private func key(_ e: NSEvent) -> Bool {
+        guard let m = model else {
+            guard e.keyCode == Key.escape else { return false }
+            close()
+            return true
+        }
+        defer { poke() }
+        switch e.keyCode {
+        case Key.escape: list ? toggleList() : close(); return true
+        case Key.space: m.togglePause(); return true
+        case Key.up: m.step(-1); return true
+        case Key.down: m.step(1); return true
+        default: break
+        }
+        switch e.charactersIgnoringModifiers?.lowercased() {
+        case "m": m.toggleMute()
+        case "f": NSApp.keyWindow?.toggleFullScreen(nil)
+        case "l": toggleList()
+        default: return false
+        }
+        return true
+    }
+
     private func content(_ model: LivePlayerModel) -> some View {
         ZStack {
             MPVVideoView(controller: model.mpv) { model.attach($0) }
+            Color.clear
+                .contentShape(Rectangle())
+                .pointerStyle(.default)
                 .onTapGesture(count: 2) { NSApp.keyWindow?.toggleFullScreen(nil) }
-                .onTapGesture { model.togglePause() }
+                .onTapGesture { list ? toggleList() : model.togglePause() }
+            if up { PlayerScrims().transition(.opacity) }
             switch model.phase {
             case .loading:
-                VStack(spacing: 12) {
-                    ProgressView().controlSize(.large)
-                    Text("Tuning to \(model.channel.name)…").foregroundStyle(.secondary)
+                VStack(spacing: 18) {
+                    WrenSpinner()
+                    Text("Tuning to \(model.channel.name)…").font(.system(size: 15)).foregroundStyle(Color.wrenMuted)
                 }
-            case .error(let msg):
+            case .error(let why):
                 VStack(spacing: 14) {
-                    Image(systemName: "exclamationmark.triangle").font(.system(size: 40)).foregroundStyle(Color.wrenEmber)
-                    Text("Can't play \(model.channel.name)").font(.heading(.title2))
-                    Text(msg).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 480)
-                    HStack {
-                        Button("Try Again") { model.retry() }
-                        if model.channels.count > 1 { Button("Next Channel") { model.step(1) } }
-                        Button("Close") { dismiss() }
+                    Text("Can’t play \(model.channel.name)").font(.heading(size: 26))
+                    Text(why).font(.system(size: 15)).foregroundStyle(Color.wrenMuted).multilineTextAlignment(.center).frame(maxWidth: 480)
+                    HStack(spacing: 10) {
+                        Button { model.retry() } label: { Label("Try again", systemImage: "arrow.clockwise") }.buttonStyle(.primaryCapsule)
+                        if model.channels.count > 1 { Button("Next channel") { model.step(1) }.buttonStyle(.glassCapsule) }
                     }
+                    .padding(.top, 8)
                 }
                 .padding(30)
-                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 16))
             case .playing:
-                if model.buffering { ProgressView().controlSize(.large) }
+                if model.buffering { WrenSpinner() }
             }
-            if controlsVisible || model.phase != .playing {
-                VStack {
-                    topBar(model)
-                    Spacer()
-                    bottomBar(model)
+            if up {
+                VStack(spacing: 0) {
+                    PlayerTopBar(title: airing(model.channel)?.title ?? model.channel.name,
+                                 subtitle: [model.channel.number.map { "Channel \($0)" }, model.channel.name].compactMap { $0 }.joined(separator: " · "), close: close) {
+                        Text("LIVE").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(Color.wrenLive, in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    Spacer(minLength: 0)
+                    bar(model)
                 }
                 .transition(.opacity)
             }
-            if showList {
-                HStack {
-                    Spacer()
-                    ChannelList(model: model, now: now) { withAnimation { showList = false } }
-                        .frame(width: 340)
-                        .transition(.move(edge: .trailing))
-                }
-            }
         }
     }
 
-    private func topBar(_ model: LivePlayerModel) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            ChannelLogo(url: state.api?.liveLogoURL(model.channel.logo), name: model.channel.name)
-                .frame(width: 72, height: 46)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    if let n = model.channel.number { Text(n).font(.headline.monospacedDigit()).foregroundStyle(.secondary) }
-                    Text(model.channel.name).font(.headline)
-                    Text("LIVE").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.wrenEmber, in: RoundedRectangle(cornerRadius: 4))
-                }
-                if let p = airing(model.channel) {
-                    Text(p.title).font(.heading(.title3))
-                    HStack(spacing: 8) {
-                        Text(p.timeRange).font(.caption).foregroundStyle(.secondary)
-                        ProgressView(value: p.progress(at: now)).frame(width: 140).tint(.white)
+    private func bar(_ model: LivePlayerModel) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let p = airing(model.channel) {
+                HStack(spacing: 12) {
+                    Text(p.startDate.formatted(date: .omitted, time: .shortened))
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.wrenCream.opacity(0.25))
+                            Capsule().fill(Color.wrenEmber).frame(width: g.size.width * p.progress(at: now))
+                        }
                     }
+                    .frame(height: 4)
+                    Text(p.endDate.formatted(date: .omitted, time: .shortened))
                 }
+                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(Color.wrenCream.opacity(0.75))
+                .frame(height: 22)
+            }
+            HStack(spacing: 10) {
+                Button { model.togglePause() } label: {
+                    Image(systemName: model.paused ? "play.fill" : "pause.fill").font(.system(size: 21)).contentTransition(.symbolEffect(.replace))
+                }
+                .buttonStyle(PlayButtonStyle())
+                .tip(model.paused ? "Play" : "Pause")
+                if model.channels.count > 1 {
+                    RoundButton("chevron.up", "Previous channel", filled: false) { model.step(-1) }
+                    RoundButton("chevron.down", "Next channel", filled: false) { model.step(1) }
+                }
+                VolumeControl(volume: model.volume, muted: model.muted, set: model.setVolume, mute: model.toggleMute)
                 if let n = model.channel.next {
                     Text("Next: \(n.title) at \(n.startDate.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.system(size: 13.5)).foregroundStyle(Color.wrenCream.opacity(0.7)).lineLimit(1).padding(.leading, 6)
                 }
+                Spacer(minLength: 0)
+                RoundButton("rectangle.stack", "Channels", on: list, filled: false, action: toggleList)
             }
-            Spacer()
+            .padding(.top, 6)
+            if list {
+                ChannelShelf(model: model, now: now)
+                    .padding(.top, 14)
+                    .transition(.opacity.combined(with: .offset(y: 40)))
+            }
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 40)
-        .padding(.bottom, 30)
-        .background(LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom))
-    }
-
-    private func bottomBar(_ model: LivePlayerModel) -> some View {
-        HStack(spacing: 22) {
-            Button { model.step(-1) } label: { Image(systemName: "chevron.up") }
-                .help("Previous channel (↑)")
-            Button { model.togglePause() } label: { Image(systemName: model.paused ? "play.fill" : "pause.fill") }
-                .help(model.paused ? "Play" : "Pause")
-            Button { model.step(1) } label: { Image(systemName: "chevron.down") }
-                .help("Next channel (↓)")
-            Spacer()
-            Button { model.toggleMute() } label: { Image(systemName: model.muted ? "speaker.slash.fill" : "speaker.wave.2.fill") }
-                .help(model.muted ? "Unmute (M)" : "Mute (M)")
-            Button { withAnimation { showList.toggle() } } label: { Image(systemName: "list.bullet") }
-                .help("Channels (L)")
-            Button { NSApp.keyWindow?.toggleFullScreen(nil) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                .help("Full Screen (F)")
-        }
-        .font(.title2)
-        .buttonStyle(.plain)
-        .padding(.horizontal, 28)
-        .padding(.top, 40)
-        .padding(.bottom, 22)
-        .background(LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+        .padding(.horizontal, 28).padding(.bottom, 22)
     }
 
     private func airing(_ ch: LiveChannel) -> LiveProgram? {
         [ch.now, ch.next].compactMap { $0 }.first { $0.startDate <= now && now < $0.endDate }
     }
-
-    private func poke() {
-        controlsVisible = true
-        hideTask?.cancel()
-        hideTask = Task {
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled, !showList else { return }
-            withAnimation(.easeOut(duration: 0.3)) { controlsVisible = false }
-            // The pointer goes with the controls; moving it brings both back.
-            if NSApp.isActive { NSCursor.setHiddenUntilMouseMoves(true) }
-        }
-    }
 }
 
-/// The channels beside the picture, for flipping without leaving it.
-private struct ChannelList: View {
+/// The channels under the controls, for flipping without leaving the picture.
+private struct ChannelShelf: View {
     @Environment(AppState.self) private var state
     let model: LivePlayerModel
     let now: Date
-    let close: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Channels").font(.headline)
-                Spacer()
-                Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain)
-            }
-            .padding(14)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(model.channels) { ch in
-                            Button { model.tune(ch) } label: {
-                                HStack(spacing: 10) {
-                                    ChannelLogo(url: state.api?.liveLogoURL(ch.logo), name: ch.name)
-                                        .frame(width: 44, height: 28)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text([ch.number, ch.name].compactMap { $0 }.joined(separator: "  "))
-                                            .font(.callout.weight(.semibold)).lineLimit(1)
-                                        if let p = ch.now, p.endDate > now {
-                                            Text(p.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                        }
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 12).padding(.vertical, 7)
-                                .background(ch.id == model.channel.id ? Color.white.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .id(ch.id)
-                        }
-                    }
-                    .padding(.horizontal, 8)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(model.channels) { ch in card(ch).id(ch.id) }
                 }
-                .onAppear { proxy.scrollTo(model.channel.id, anchor: .center) }
+                .padding(.vertical, 6)
             }
+            .frame(height: 142)
+            .task { proxy.scrollTo(model.channel.id, anchor: .center) }
         }
-        .padding(.top, 28)
-        .background(.ultraThinMaterial)
+    }
+
+    private func card(_ ch: LiveChannel) -> some View {
+        let on = ch.id == model.channel.id
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return Button { if !on { model.tune(ch) } } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                ChannelLogo(url: state.api?.liveLogoURL(ch.logo), name: ch.name)
+                    .frame(width: 78, height: 44, alignment: .leading)
+                Spacer(minLength: 6)
+                Text([ch.number, ch.name].compactMap { $0 }.joined(separator: "  ")).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Text(ch.now.flatMap { $0.endDate > now ? $0.title : nil } ?? " ").font(.system(size: 12)).foregroundStyle(Color.wrenMuted).lineLimit(1)
+            }
+            .padding(12)
+            .frame(width: 190, height: 126, alignment: .leading)
+            .background(Color.wrenRaised.opacity(0.85), in: shape)
+            .overlay(shape.strokeBorder(on ? Color.wrenEmber : .white.opacity(0.09), lineWidth: on ? 2 : 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(PlainPress())
     }
 }
 

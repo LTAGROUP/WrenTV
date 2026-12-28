@@ -6,12 +6,30 @@ extension View {
     /// Room around a chip's words: more where it's touched.
     func chipPadding() -> some View {
         #if os(macOS)
-        padding(.horizontal, 12).padding(.vertical, 5)
+        padding(.horizontal, 14).padding(.vertical, 8)
         #else
         padding(.horizontal, 14).padding(.vertical, 8)
         #endif
     }
 }
+
+extension View {
+    /// The pointing hand over something that can be clicked, on a Mac.
+    func handPointer() -> some View {
+        #if os(macOS)
+        modifier(HandPointer())
+        #else
+        self
+        #endif
+    }
+}
+
+#if os(macOS)
+private struct HandPointer: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    func body(content: Content) -> some View { content.pointerStyle(enabled ? .link : nil) }
+}
+#endif
 
 /// A choice: cream when it's on, faint otherwise.
 struct Chip: View {
@@ -26,6 +44,9 @@ struct Chip: View {
     }
 
     var body: some View {
+        #if os(macOS)
+        Button(title, action: action).buttonStyle(ChipStyle(on: selected)).accessibilityAddTraits(selected ? .isSelected : [])
+        #else
         Button(action: action) {
             Text(title).font(.callout)
                 .chipPadding()
@@ -33,7 +54,8 @@ struct Chip: View {
                 .background(selected ? AnyShapeStyle(Color.wrenText) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).handPointer()
+        #endif
     }
 }
 
@@ -66,6 +88,9 @@ struct ChipMenu<Value: Hashable>: View {
     @Binding var selection: Value
 
     var body: some View {
+        #if os(macOS)
+        PickChip(id: symbol, symbol: symbol, options: options, selection: $selection)
+        #else
         Menu {
             Picker("", selection: $selection) {
                 ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
@@ -83,12 +108,9 @@ struct ChipMenu<Value: Hashable>: View {
             .background(.white.opacity(0.08), in: Capsule())
             .contentShape(Capsule())
         }
-        #if os(macOS)
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        #endif
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).handPointer()
         .fixedSize()
+        #endif
     }
 }
 
@@ -99,6 +121,12 @@ struct LiveViewSwitch: View {
     @Binding var view: String
 
     var body: some View {
+        #if os(macOS)
+        HStack(spacing: 8) {
+            Chip("Overview", selected: view == "overview") { view = "overview" }
+            Chip("Guide", selected: view == "guide") { view = "guide" }
+        }
+        #else
         HStack(spacing: 4) {
             part("overview", "Overview", "square.grid.2x2")
             part("guide", "Guide", "list.bullet.rectangle")
@@ -106,8 +134,10 @@ struct LiveViewSwitch: View {
         .padding(4)
         .background(Color.wrenRaised, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.wrenLineStrong))
+        #endif
     }
 
+    #if !os(macOS)
     private func part(_ id: String, _ title: String, _ symbol: String) -> some View {
         let on = view == id
         return Button { withAnimation(.easeOut(duration: 0.15)) { view = id } } label: {
@@ -117,15 +147,12 @@ struct LiveViewSwitch: View {
             }
             .font(.body.weight(.semibold))
             .foregroundStyle(on ? Color.white : Color.wrenMuted)
-            #if os(macOS)
-            .frame(width: 128, height: 34)
-            #else
             .frame(maxWidth: 170, minHeight: 42)
-            #endif
             .background(on ? Color.wrenEmber : .clear, in: Capsule())
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).handPointer()
         .accessibilityAddTraits(on ? .isSelected : [])
     }
+    #endif
 }
