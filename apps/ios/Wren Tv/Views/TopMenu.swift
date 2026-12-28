@@ -188,3 +188,42 @@ private extension View {
         if #available(iOS 26, *) { containerCornerOffset(.leading, sizeToFit: true) } else { self }
     }
 }
+
+extension View {
+    /// Starts the stack's own bars, with Back and the title in them, under the
+    /// menu. The system's bar ignores `safeAreaInset`, which moves only the pages.
+    func barsBelowMenu() -> some View { modifier(BarsBelowMenu()) }
+}
+
+private struct BarsBelowMenu: ViewModifier {
+    @Environment(\.topMenu) private var topMenu
+
+    func body(content: Content) -> some View {
+        content.background { StackInset(top: topMenu ? TopMenu.height : 0) }
+    }
+}
+
+/// Insets the navigation controller the page is in.
+private struct StackInset: UIViewControllerRepresentable {
+    let top: CGFloat
+
+    func makeUIViewController(context: Context) -> Finder { Finder() }
+    func updateUIViewController(_ finder: Finder, context: Context) {
+        finder.top = top
+        finder.apply()
+    }
+
+    final class Finder: UIViewController {
+        var top: CGFloat = 0
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            apply()
+        }
+
+        func apply() {
+            guard let stack = navigationController, stack.additionalSafeAreaInsets.top != top else { return }
+            stack.additionalSafeAreaInsets.top = top
+        }
+    }
+}

@@ -64,8 +64,6 @@ struct MainView: View {
             }
         }
         .id(tab)
-        // The pages' own bars, with Back in them, start under the menu.
-        .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: TopMenu.height) }
         .overlay(alignment: .top) {
             TopMenu(items: items, tab: tab, searching: !search.isEmpty, search: $search, open: go)
         }
@@ -167,7 +165,7 @@ struct TabStack<Root: View>: View {
 
     var body: some View {
         NavigationStack(path: $path.path) {
-            root.wrenPage().wrenDestinations { path.opened($0) }
+            root.wrenPage().barsBelowMenu().wrenDestinations { path.opened($0) }
         }
     }
 }
@@ -251,7 +249,7 @@ extension View {
     private func page<Value: Hashable>(_ type: Value.Type, _ opened: @escaping (AnyHashable) -> Void,
                                        @ViewBuilder _ content: @escaping (Value) -> some View) -> some View {
         navigationDestination(for: type) { value in
-            content(value).wrenPage().onAppear { opened(AnyHashable(value)) }
+            content(value).wrenPage().barsBelowMenu().onAppear { opened(AnyHashable(value)) }
         }
     }
 }
