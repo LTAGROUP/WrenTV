@@ -288,8 +288,14 @@ private struct RightClickMenu<M: View>: ViewModifier {
     @Environment(\.menus) private var menus
     @ViewBuilder let menu: () -> M
     @State private var id = UUID()
+    @State private var latest = Latest()
+
+    /// The menu as it was last drawn: what's registered below is only set up
+    /// when a card appears, and the card's title can change after that.
+    private final class Latest { var panel: () -> AnyView = { AnyView(EmptyView()) } }
 
     func body(content: Content) -> some View {
+        let _ = latest.panel = panel
         if M.self == EmptyView.self {
             content
         } else {
@@ -297,7 +303,7 @@ private struct RightClickMenu<M: View>: ViewModifier {
                 .background {
                     GeometryReader { g in
                         Color.clear
-                            .onAppear { menus?.targets[id] = ({ g.frame(in: .named(menuSpace)) }, panel) }
+                            .onAppear { menus?.targets[id] = ({ g.frame(in: .named(menuSpace)) }, { [latest] in latest.panel() }) }
                             .onDisappear { menus?.targets[id] = nil }
                     }
                 }
@@ -328,8 +334,14 @@ private struct RightClicks: NSViewRepresentable {
             super.viewDidMoveToWindow()
             stop()
             guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .rightMouseUp, .leftMouseDown, .leftMouseUp, .scrollWheel]) { [weak self] e in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .rightMouseUp, .leftMouseDown, .leftMouseUp, .scrollWheel, .keyDown]) { [weak self] e in
                 guard let self, let host, e.window === window else { return e }
+                if e.type == .keyDown {
+                    // Keys typed in a field skip the page's own, so Escape would miss the menu.
+                    guard e.keyCode == Key.escape, host.open != nil, window?.firstResponder is NSText else { return e }
+                    host.close()
+                    return nil
+                }
                 let at = convert(e.locationInWindow, from: nil)
                 if e.type == .scrollWheel {
                     // The page would slide away from under a menu on it.
@@ -514,21 +526,23 @@ struct MenuRow: View {
                     }
                 }
                 .frame(width: 17, height: 16)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 13.5, weight: selected == true ? .semibold : .medium)).lineLimit(1)
-                        .foregroundStyle(destructive ? Color.menuRed : Color.wrenCream)
-                    if let detail, !detail.isEmpty {
-                        Text(detail).font(.system(size: 12)).foregroundStyle(Color.wrenMuted).lineLimit(1)
+                AtMost(width: 380) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(title).font(.system(size: 13.5, weight: selected == true ? .semibold : .medium)).lineLimit(1)
+                            .foregroundStyle(destructive ? Color.menuRed : Color.wrenCream)
+                        if let detail, !detail.isEmpty {
+                            Text(detail).font(.system(size: 12)).foregroundStyle(Color.wrenMuted).lineLimit(1)
+                        }
                     }
                 }
-                .frame(maxWidth: 380, alignment: .leading)
-                .fixedSize(horizontal: true, vertical: false)
+                // Ahead of the space after it, but never wider than the menu.
+                .layoutPriority(1)
                 Spacer(minLength: 14)
                 if isNew {
-                    Text("New").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
+                    Text("New").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white).fixedSize()
                         .padding(.horizontal, 6).padding(.vertical, 2).background(Color.wrenEmber, in: Capsule())
                 }
-                if let trailing { Text(trailing).font(.system(size: 12).monospacedDigit()).foregroundStyle(Color.wrenMuted) }
+                if let trailing { Text(trailing).font(.system(size: 12).monospacedDigit()).foregroundStyle(Color.wrenMuted).fixedSize() }
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -586,10 +600,22 @@ struct MenuDivider: View {
 
 struct MenuHeading: View {
     let text: String
-    init(_ text: String) { self.text = text }
+    /// Said at the other end of the line.
+    var note: String?
+    init(_ text: String, note: String? = nil) {
+        self.text = text
+        self.note = note
+    }
     var body: some View {
-        Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.wrenMuted)
-            .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 3)
+        HStack(spacing: 14) {
+            Text(text).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            if let note {
+                Spacer(minLength: 0)
+                Text(note).font(.system(size: 12)).opacity(0.8).lineLimit(1)
+            }
+        }
+        .foregroundStyle(Color.wrenMuted)
+        .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 3)
     }
 }
 
@@ -836,4 +862,38 @@ struct KeyCatcher: NSViewRepresentable {
 enum Key {
     static let left: UInt16 = 123, right: UInt16 = 124, down: UInt16 = 125, up: UInt16 = 126
     static let space: UInt16 = 49, escape: UInt16 = 53
+}
+
+/// A few choices side by side, one of them on.
+struct Segments<Value: Hashable>: View {
+    let options: [(Value, String)]
+    /// What each is called in full, where it's shortened.
+    var names: [String]?
+    @Binding var selection: Value
+
+    init(_ options: [(Value, String)], names: [String]? = nil, selection: Binding<Value>) {
+        self.options = options
+        self.names = names
+        self._selection = selection
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(options.enumerated()), id: \.element.0) { i, o in
+                let on = selection == o.0
+                Button { withAnimation(.wren()) { selection = o.0 } } label: {
+                    Text(o.1).font(.system(size: 13, weight: on ? .semibold : .regular)).foregroundStyle(on ? Color.wrenCream : Color.wrenMuted)
+                        .lineLimit(1).fixedSize()
+                        .padding(.horizontal, 14).padding(.vertical, 6)
+                        .background(Color.wrenCream.opacity(on ? 0.17 : 0), in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).handPointer()
+                .accessibilityLabel(names?[i] ?? o.1)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Color.wrenCream.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+    }
 }

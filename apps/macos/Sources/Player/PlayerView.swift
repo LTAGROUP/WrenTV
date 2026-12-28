@@ -54,7 +54,7 @@ struct PlayerView: View {
     /// Something that keeps the controls up for as long as it lasts.
     private var holding: Bool {
         guard let m = model else { return false }
-        return menus.open != nil || m.paused || m.shelfOpen || m.searchOpen || scrubbing || m.phase != .playing
+        return menus.open != nil || m.paused || m.shelfOpen || scrubbing || m.phase != .playing
     }
 
     private func poke() {
@@ -76,12 +76,10 @@ struct PlayerView: View {
         switch e.keyCode {
         case Key.escape:
             if menus.open != nil { menus.close() }
-            else if m.searchOpen { m.searchOpen = false }
             else if m.statsOpen { m.statsOpen = false }
             else if m.shelfOpen { m.shelfOpen = false }
             else { close() }
             return true
-        case _ where m.searchOpen: return false
         case Key.space: m.togglePause(); return true
         case Key.left: m.seek(by: -10); return true
         case Key.right: m.seek(by: 10); return true
@@ -122,6 +120,8 @@ private struct PlayerContent: View {
     let up: Bool
     @Binding var scrubbing: Bool
     let close: () -> Void
+    private let look = SubtitleLook.shared
+    @State private var height: CGFloat = 800
 
     var body: some View {
         ZStack {
@@ -144,16 +144,19 @@ private struct PlayerContent: View {
                     .padding(.top, 88).padding(.trailing, 28)
                     .transition(.opacity)
             }
-            if model.searchOpen {
-                OnlineSubtitlesSheet(model: model).transition(.opacity)
-            }
         }
         .animation(.wren(0.25), value: model.statsOpen)
-        .animation(.wren(0.25), value: model.searchOpen)
         .foregroundStyle(Color.wrenCream)
     }
 
     private var isPlaying: Bool { model.phase == .playing || model.phase == .ended }
+
+    /// The line to draw; mpv draws its own.
+    private var shownCue: AttributedString? {
+        if let c = model.cue { return c }
+        let mpvHas = model.mpvTracks.contains { $0.type == "sub" && $0.selected }
+        return model.stylingSubtitles && !mpvHas ? "This is how subtitles will look" : nil
+    }
 
     private var playing: some View {
         ZStack {
@@ -166,8 +169,9 @@ private struct PlayerContent: View {
                 .onTapGesture { model.shelfOpen ? (model.shelfOpen = false) : model.togglePause() }
             if up { PlayerScrims().transition(.opacity) }
             if model.buffering || model.seekTarget != nil && !model.paused { WrenSpinner() }
-            if let cue = model.sideCue {
-                CueText(text: cue).padding(.bottom, cueRoom)
+            if let cue = shownCue {
+                CueText(cue, style: look.style, height: height)
+                    .padding(.bottom, cueRoom + look.style.raised * height)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .allowsHitTesting(false)
             }
@@ -179,6 +183,8 @@ private struct PlayerContent: View {
             }
             offers
         }
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+        .onChange(of: look.style) { model.applySubtitleStyle() }
         .animation(.wren(0.32), value: model.shelfOpen)
         .animation(.wren(0.3), value: model.skip)
     }
@@ -219,7 +225,7 @@ private struct PlayerContent: View {
             .background(Color.wrenRaised.opacity(0.94), in: Capsule())
             .overlay(Capsule().strokeBorder(.white.opacity(0.1)))
             .frame(maxHeight: .infinity, alignment: .bottom)
-            .padding(.bottom, model.sideCue == nil ? (model.shelfOpen ? 372 : up ? 138 : 56) : cueRoom + 74)
+            .padding(.bottom, model.cue == nil ? (model.shelfOpen ? 372 : up ? 138 : 56) : cueRoom + 74)
             .allowsHitTesting(false)
             .transition(.opacity)
             .accessibilityAddTraits(.updatesFrequently)
@@ -377,7 +383,8 @@ private struct PlayerBar: View {
                     RoundButton("rectangle.on.rectangle", "Episodes", on: model.shelfOpen, filled: false) { model.shelfOpen.toggle() }
                 }
                 if !model.chapters.isEmpty { ChaptersButton(model: model) }
-                if hasTracks { TracksButton(model: model) }
+                if hasAudio { AudioButton(model: model) }
+                if hasSubtitles { SubtitlesButton(model: model) }
                 if !model.isOffline { VersionsButton(model: model) }
                 RoundButton("info.circle", "Stats", on: model.statsOpen, filled: false) { model.statsOpen.toggle() }
             }
@@ -391,8 +398,12 @@ private struct PlayerBar: View {
         .padding(.horizontal, 28).padding(.bottom, 22)
     }
 
-    private var hasTracks: Bool {
-        model.engine == "mpv" || model.audioStreams.count > 1 || !model.avSubtitles.isEmpty || model.onlineSubtitles || !model.sideTracks.isEmpty
+    private var hasAudio: Bool {
+        model.engine == "mpv" ? model.mpvTracks.contains { $0.type == "audio" } : !model.audioStreams.isEmpty
+    }
+
+    private var hasSubtitles: Bool {
+        model.engine == "mpv" || !model.avSubtitles.isEmpty || model.onlineSubtitles || !model.sideTracks.isEmpty
     }
 }
 
@@ -604,20 +615,62 @@ private struct VersionsMenu: View {
     }
 }
 
-private struct TracksButton: View {
+private struct AudioButton: View {
     let model: PlayerModel
 
     var body: some View {
-        MenuButton(id: "tracks", above: true, minWidth: 264, style: barButton) { TracksMenu(model: model) } label: {
-            Image(systemName: "captions.bubble")
+        MenuButton(id: "audio", above: true, minWidth: 230, style: barButton) { AudioMenu(model: model) } label: {
+            Image(systemName: "waveform")
         }
-        .tip("Audio and subtitles")
+        .tip("Audio")
     }
 }
 
-/// Subtitles in the viewer's language first, then the rest; audio beside them.
-private struct TracksMenu: View {
+private struct AudioMenu: View {
     let model: PlayerModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MenuHeading("Audio")
+            if model.engine == "mpv" {
+                ForEach(model.mpvTracks.filter { $0.type == "audio" }) { t in
+                    MenuRow(plainName(t.title), detail: t.codec?.uppercased(), selected: t.selected) { model.selectMPVTrack(t) }
+                }
+            } else {
+                ForEach(model.audioStreams, id: \.typeIndex) { a in
+                    MenuRow(plainName(a.label), selected: model.audioStreams.count == 1 || model.audioIndex == a.typeIndex) { model.selectAudio(a.typeIndex) }
+                }
+            }
+        }
+    }
+}
+
+private struct SubtitlesButton: View {
+    let model: PlayerModel
+
+    var body: some View {
+        MenuButton(id: "subtitles", above: true, minWidth: 264, style: barButton) { SubtitlesMenu(model: model) } label: {
+            Image(systemName: "captions.bubble")
+        }
+        .tip("Subtitles")
+    }
+}
+
+/// A track's name without what it says twice: files often name a track for its
+/// language, which gives "English · English (SDH)".
+private func plainName(_ name: String) -> String {
+    let parts = name.components(separatedBy: " · ")
+    return parts.enumerated().filter { i, p in
+        !parts[(i + 1)...].contains { $0.caseInsensitiveCompare(p) == .orderedSame || $0.lowercased().hasPrefix(p.lowercased() + " ") }
+    }.map(\.element).joined(separator: " · ")
+}
+
+/// Subtitles in the viewer's language first, then the rest.
+private struct SubtitlesMenu: View {
+    let model: PlayerModel
+    @State private var page = Page.list
+
+    private enum Page { case list, style, languages }
 
     private struct Sub: Identifiable {
         var id: String
@@ -629,55 +682,71 @@ private struct TracksMenu: View {
     }
 
     var body: some View {
-        let mine = viewerLanguage
-        let all = subs
-        let first = all.filter { sameLanguage($0.lang, mine) }
-        let rest = all.filter { !sameLanguage($0.lang, mine) }
-        let finding = model.autoLanguage != nil && model.subtitleNote?.busy == true
-        HStack(alignment: .top, spacing: 0) {
+        switch page {
+        case .list: list
+        case .style:
             VStack(alignment: .leading, spacing: 0) {
-                MenuHeading("Subtitles")
-                ForEach(first) { row($0) }
-                if first.isEmpty, model.onlineSubtitles {
-                    MenuRow(languageName(mine), detail: finding ? "Finding the best match…" : "Finds the best match online", selected: false, spinning: finding) {
-                        model.findSubtitles(mine)
+                MenuRow("Subtitle style", symbol: "chevron.left", keepsOpen: true) { page = .list }
+                MenuDivider()
+                VStack(alignment: .leading, spacing: 6) {
+                    if model.picturesOn {
+                        Text("The subtitles on now are pictures, so only size and height change them.")
+                            .font(.system(size: 12)).foregroundStyle(Color.wrenMuted).fixedSize(horizontal: false, vertical: true)
                     }
+                    SubtitleStyleRows(compact: true)
                 }
-                MenuRow("Off", selected: !all.contains(where: \.on)) {
-                    model.engine == "mpv" ? model.chooseMPVSubtitle(nil) : model.selectAVSubtitle(nil)
-                }
-                if model.onlineSubtitles {
-                    MenuRow("Search online…", symbol: "magnifyingglass") { model.searchOpen = true }
-                }
-                if model.canSwapSubtitles {
-                    MenuRow("Wrong subtitles? Try another", symbol: "arrow.triangle.2.circlepath") { model.wrongSubtitles() }
-                }
-                if !rest.isEmpty {
-                    MenuDivider()
-                    ForEach(rest) { row($0) }
-                }
+                .padding(.horizontal, 10).padding(.vertical, 4)
             }
-            .frame(width: 290)
-            Rectangle().fill(.white.opacity(0.09)).frame(width: 1).padding(.horizontal, 6).padding(.vertical, 6)
+            .frame(width: 330)
+            .onAppear { model.stylingSubtitles = true }
+            .onDisappear { model.stylingSubtitles = false }
+        case .languages:
             VStack(alignment: .leading, spacing: 0) {
-                MenuHeading("Audio")
-                if model.engine == "mpv" {
-                    ForEach(model.mpvTracks.filter { $0.type == "audio" }) { t in
-                        MenuRow(t.title, detail: t.codec?.uppercased(), selected: t.selected) { model.selectMPVTrack(t) }
-                    }
-                } else if model.audioStreams.isEmpty {
-                    MenuRow("Default", selected: true) {}
-                } else {
-                    ForEach(model.audioStreams, id: \.typeIndex) { a in
-                        MenuRow(a.label, selected: model.audioStreams.count == 1 || model.audioIndex == a.typeIndex) { model.selectAudio(a.typeIndex) }
-                    }
-                }
+                MenuRow("More languages", symbol: "chevron.left", keepsOpen: true) { page = .list }
+                MenuDivider()
+                ForEach(others) { row($0) }
             }
-            .frame(width: 230)
         }
     }
 
-    private func row(_ s: Sub) -> some View { MenuRow(s.title, detail: s.detail, selected: s.on, action: s.pick) }
+    private var others: [Sub] {
+        let mine = viewerLanguage
+        return subs.filter { !sameLanguage($0.lang, mine) }
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        let mine = viewerLanguage
+        let all = subs
+        let first = all.filter { sameLanguage($0.lang, mine) }
+        let rest = others
+        let finding = model.autoLanguage != nil && model.subtitleNote?.busy == true
+        VStack(alignment: .leading, spacing: 0) {
+            // Why these come first.
+            MenuHeading("Subtitles", note: "Default: \(languageName(mine))")
+            ForEach(first) { row($0) }
+            if first.isEmpty, model.onlineSubtitles {
+                MenuRow(languageName(mine), detail: finding ? "Finding the best match…" : "Finds the best match online", selected: false, spinning: finding) {
+                    model.findSubtitles(mine)
+                }
+            }
+            // One in another language is here too while it's on.
+            ForEach(rest.filter(\.on)) { row($0) }
+            MenuRow("Off", selected: !all.contains(where: \.on)) {
+                model.engine == "mpv" ? model.chooseMPVSubtitle(nil) : model.selectAVSubtitle(nil)
+            }
+            MenuDivider()
+            if model.canSwapSubtitles {
+                MenuRow("Wrong subtitles? Try another", symbol: "arrow.triangle.2.circlepath") { model.wrongSubtitles() }
+            }
+            MenuRow("Subtitle style", symbol: "textformat.size", trailing: "›", keepsOpen: true) { page = .style }
+            if !rest.isEmpty {
+                MenuRow("More languages", symbol: "globe", trailing: "\(rest.count)  ›", keepsOpen: true) { page = .languages }
+            }
+        }
+    }
+
+    private func row(_ s: Sub) -> some View { MenuRow(plainName(s.title), detail: s.detail, selected: s.on, action: s.pick) }
 
     private var viewerLanguage: String {
         if let l = model.prefs?.subtitleLanguage, !l.isEmpty { return l }
@@ -688,7 +757,7 @@ private struct TracksMenu: View {
         var out: [Sub] = []
         if model.engine == "mpv" {
             for t in model.mpvTracks where t.type == "sub" {
-                out.append(Sub(id: "m\(t.id)", title: t.title, detail: t.external ? "Found online" : "In this file", lang: t.lang, on: t.selected) {
+                out.append(Sub(id: "m\(t.id)", title: t.title, detail: t.external ? "Found online" : PlayerModel.isPicture(t.codec) ? "In this file, as pictures" : "In this file", lang: t.lang, on: t.selected) {
                     model.chooseMPVSubtitle(t)
                 })
             }
@@ -701,7 +770,8 @@ private struct TracksMenu: View {
                 let t = model.subtitles.first { $0.index < 10000 && (o.displayName.hasSuffix("(\($0.index + 1))") || o.displayName.contains("(\($0.index + 1)) - ")) }
                 let lang = t?.language ?? o.locale?.language.languageCode?.identifier(.alpha2)
                 let on = model.sideSubtitle == nil && model.avSubtitle == o
-                out.append(Sub(id: "a\(o.displayName)", title: t?.label ?? o.displayName, detail: "In this file", lang: lang, on: on) { model.selectAVSubtitle(o) })
+                out.append(Sub(id: "a\(o.displayName)", title: t?.label ?? o.displayName, detail: "In this file",
+                               lang: lang, on: on) { model.selectAVSubtitle(o) })
             }
             for t in model.sideTracks { out.append(side(t, on: model.sideOn == t.index)) }
         }
@@ -832,101 +902,28 @@ private struct StatsPanel: View {
     }
 }
 
-/// Searches the subtitle sites for this title and shows the one picked.
-private struct OnlineSubtitlesSheet: View {
-    let model: PlayerModel
-    @State private var results: [OnlineSubtitle]?
-    @State private var error: String?
-    @State private var adding: OnlineSubtitle?
-
-    var body: some View {
-        ZStack {
-            Color(red: 0.03, green: 0.027, blue: 0.04).opacity(0.5)
-                .contentShape(Rectangle())
-                .onTapGesture { model.searchOpen = false }
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Online subtitles").font(.heading(size: 20))
-                    Spacer()
-                    Button { model.searchOpen = false } label: { Image(systemName: "xmark") }
-                        .buttonStyle(RoundStyle(size: 32))
-                        .accessibilityLabel("Close")
-                }
-                if let error { Text(error).font(.system(size: 13)).foregroundStyle(Color.wrenBad) }
-                if let results {
-                    if results.isEmpty {
-                        Text("No subtitles were found for this title.").foregroundStyle(Color.wrenMuted).padding(.vertical, 40).frame(maxWidth: .infinity)
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 2) {
-                                ForEach(results) { r in
-                                    MenuRow(r.name.isEmpty ? r.provider : r.name, detail: r.detail, spinning: adding == r, keepsOpen: true) { add(r) }
-                                        .disabled(adding != nil)
-                                }
-                            }
-                        }
-                        .frame(maxHeight: 380)
-                    }
-                } else if error == nil {
-                    HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Searching…").foregroundStyle(Color.wrenMuted) }
-                        .padding(.vertical, 40).frame(maxWidth: .infinity)
-                }
-            }
-            .padding(20)
-            .frame(width: 480)
-            .background(Color(red: 0.106, green: 0.094, blue: 0.125), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.09)))
-            .shadow(color: .black.opacity(0.5), radius: 30, y: 12)
-        }
-        .task {
-            do { results = try await model.searchOnlineSubtitles() } catch { self.error = error.localizedDescription }
-        }
-    }
-
-    private func add(_ r: OnlineSubtitle) {
-        adding = r
-        error = nil
-        Task {
-            do {
-                try await model.addOnlineSubtitle(r)
-                model.searchOpen = false
-            } catch {
-                self.error = error.localizedDescription
-            }
-            adding = nil
-        }
-    }
-}
-
-/// A downloaded subtitle's current line, drawn over the native player.
-private struct CueText: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 26, weight: .semibold))
-            .multilineTextAlignment(.center)
-            .foregroundStyle(.white)
-            .shadow(color: .black, radius: 1).shadow(color: .black.opacity(0.9), radius: 4, y: 1)
-            .padding(.horizontal, 60)
-    }
-}
-
+/// The picture alone. AVPlayerView puts a loading circle of its own over it
+/// when it waits, under ours, even with its controls off.
 struct AVPlayerViewRep: NSViewRepresentable {
     let player: AVPlayer
 
-    func makeNSView(context: Context) -> AVPlayerView {
-        let v = AVPlayerView()
-        v.player = player
-        // PlayerBar draws the controls, the same for both players.
-        v.controlsStyle = .none
-        v.videoGravity = .resizeAspect
-        // Reading a paused picture's words would put its own button over ours.
-        v.allowsVideoFrameAnalysis = false
-        return v
+    func makeNSView(context: Context) -> Picture { Picture(player) }
+
+    func updateNSView(_ v: Picture, context: Context) {
+        if v.playerLayer.player !== player { v.playerLayer.player = player }
     }
 
-    func updateNSView(_ v: AVPlayerView, context: Context) {
-        if v.player !== player { v.player = player }
+    final class Picture: NSView {
+        let playerLayer = AVPlayerLayer()
+
+        init(_ player: AVPlayer) {
+            super.init(frame: .zero)
+            playerLayer.player = player
+            playerLayer.videoGravity = .resizeAspect
+            layer = playerLayer
+            wantsLayer = true
+        }
+
+        required init?(coder: NSCoder) { fatalError("not used") }
     }
 }

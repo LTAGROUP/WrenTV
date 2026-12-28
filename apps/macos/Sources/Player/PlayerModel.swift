@@ -116,11 +116,9 @@ final class PlayerModel {
     /// The item's versions, and the one playing.
     var versions: [MediaVersion] = []
     var fileId: String?
-    /// The episode row under the controls, the stats panel and the subtitle
-    /// search; the first and last keep the controls up too.
+    /// The episode row under the controls, which keeps them up, and the stats panel.
     var shelfOpen = false
     var statsOpen = false
-    var searchOpen = false
 
     var chapters: [Chapter] = []
     var markers = Markers()
@@ -153,6 +151,12 @@ final class PlayerModel {
     /// them as its own tracks), and the line showing now.
     private(set) var sideSubtitle: SideSubtitle?
     private(set) var sideCue: String?
+    /// What the stream's own subtitle says now; the app draws that too.
+    private(set) var avCue: AttributedString?
+    var cue: AttributedString? { sideCue.map { AttributedString($0) } ?? avCue }
+    @ObservationIgnored private var cueReader: CueReader?
+    /// The style is being chosen, so there should be a line to see it on.
+    var stylingSubtitles = false
     /// The last play response, for the stats panel.
     @ObservationIgnored private var response: PlayResponse?
 
@@ -323,8 +327,13 @@ final class PlayerModel {
         guard !subtitlesByHand, sideSubtitle == nil else { return }
         if let lang = resp.autoSubtitles, !lang.isEmpty {
             startAuto(lang)
-        } else if let i = resp.subtitleIndex, i >= 0, let lang = subtitles.first(where: { $0.index == i })?.language, !lang.isEmpty {
-            startAuto(lang, track: i)
+        } else if let i = resp.subtitleIndex, i >= 0, let t = subtitles.first(where: { $0.index == i }), let lang = t.language, !lang.isEmpty {
+            if Self.isPicture(t.codec) {
+                // Only mpv can show it; it stays until a text one is found to fit.
+                startAuto(lang, standIn: engine == "mpv")
+            } else {
+                startAuto(lang, track: i)
+            }
         }
     }
 
@@ -391,6 +400,8 @@ final class PlayerModel {
         if let cueObserver { avPlayer?.removeTimeObserver(cueObserver) }
         cueObserver = nil
         avPlayer = nil
+        cueReader = nil
+        avCue = nil
         avSubtitles = []
         avSubtitle = nil
         avSubtitleGroup = nil
@@ -410,6 +421,9 @@ final class PlayerModel {
         if start > 1 {
             player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .positiveInfinity)
         }
+        let reader = CueReader { [weak self] c in MainActor.assumeIsolated { self?.avCue = c } }
+        item.add(reader.output)
+        cueReader = reader
         avPlayer = player
         applyVolume()
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] t in
@@ -439,29 +453,33 @@ final class PlayerModel {
         keptSubtitle = nil
         Task { [weak self] in
             guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) else { return }
+            // macOS adds a transcription of its own to some files, written as it
+            // listens. Only some files get it and it ignores the style: never offered.
+            let options = group.options.filter { !$0.hasMediaCharacteristic(AVMediaCharacteristic(rawValue: "public.machine-generated")) }
             let pick: AVMediaSelectionOption?
             if self?.sideSubtitle != nil {
                 pick = nil
             } else if let kept {
-                pick = group.options.first { $0.displayName == kept }
+                pick = options.first { $0.displayName == kept }
             } else if let subtitle {
                 if direct {
                     // A file played directly lists its subtitle tracks in order.
-                    let subs = group.options.filter { $0.mediaType != .closedCaption }
+                    let subs = options.filter { $0.mediaType != .closedCaption }
                     pick = subtitle < subs.count ? subs[subtitle] : nil
                 } else {
                     // Streams name track index 2 "English (3)"; AVFoundation may add
                     // the language after it ("English (3) - English").
                     let tag = "(\(subtitle + 1))"
-                    pick = group.options.first { $0.displayName.hasSuffix(tag) || $0.displayName.contains(tag + " - ") }
+                    pick = options.first { $0.displayName.hasSuffix(tag) || $0.displayName.contains(tag + " - ") }
                 }
             } else {
                 pick = nil
             }
             guard let self, self.avPlayer?.currentItem === item else { return }
+            self.avCue = nil
             item.select(pick, in: group)
             self.avSubtitleGroup = group
-            self.avSubtitles = group.options
+            self.avSubtitles = options
             self.avSubtitle = pick
         }
     }
@@ -533,6 +551,7 @@ final class PlayerModel {
         if let audioTrack { c.set("aid", String(audioTrack)) }
         c.set("sid", subtitleTrack.map(String.init) ?? "no")
         mpv = c
+        applySubtitleStyle()
         applyVolume()
         pendingMPVLoad = (url, start)
     }
@@ -684,11 +703,20 @@ final class PlayerModel {
         }
     }
 
+    /// Pictures of text (Blu-ray, DVD, broadcast): they can't be restyled.
+    static func isPicture(_ codec: String?) -> Bool {
+        ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"].contains(codec ?? "")
+    }
+
+    /// The subtitles on now are pictures.
+    var picturesOn: Bool { mpvTracks.contains { $0.type == "sub" && $0.selected && Self.isPicture($0.codec) } }
+
     /// The viewer turned on one of the file's own tracks, or subtitles off.
     func selectAVSubtitle(_ o: AVMediaSelectionOption?) {
         byHand()
         clearSideSubtitle()
         guard let item = avPlayer?.currentItem, let avSubtitleGroup else { return }
+        avCue = nil
         item.select(o, in: avSubtitleGroup)
         avSubtitle = o
         // Streams name track 2 "English (3)": watch that it loads.
@@ -710,11 +738,17 @@ final class PlayerModel {
         subtitleNote = nil
     }
 
+    func applySubtitleStyle() {
+        for (k, v) in SubtitleLook.shared.style.mpv { mpv?.set(k, v) }
+    }
+
     // MARK: Automatic subtitles
 
     /// Has the server find subtitles that fit, and shows what it's doing.
     /// The video never waits for it.
-    private func startAuto(_ lang: String, track: Int? = nil, wrong: Bool = false) {
+    /// standIn: the file's own is showing and right, but as pictures, so a
+    /// text one takes over only once it's known to fit, and nothing is said.
+    private func startAuto(_ lang: String, track: Int? = nil, wrong: Bool = false, standIn: Bool = false) {
         guard onlineSubtitles, let sid = sessionId else { return }
         autoTask?.cancel()
         autoLanguage = lang
@@ -735,6 +769,8 @@ final class PlayerModel {
             while let a = got {
                 guard let self, !Task.isCancelled, sid == self.sessionId else { return }
                 switch a.state {
+                case _ where standIn && a.state != "on":
+                    break
                 case "loading":
                     self.subtitleNote = SubtitleNote(text: "Loading \(name) subtitles…")
                 case "searching":
@@ -1130,19 +1166,6 @@ final class PlayerModel {
     }
 
     // MARK: Subtitle sites
-
-    /// Searches the subtitle sites for this title; throws when the search fails.
-    func searchOnlineSubtitles(languages: String? = nil) async throws -> [OnlineSubtitle] {
-        try await api.searchOnlineSubtitles(itemId, languages: languages).results ?? []
-    }
-
-    /// Downloads a subtitle the search found and shows it.
-    func addOnlineSubtitle(_ sub: OnlineSubtitle) async throws {
-        let track = try await api.fetchOnlineSubtitle(itemId, sub, sessionId: sessionId)
-        sideTracks.removeAll { $0.index == track.index }
-        sideTracks.append(track)
-        try await showSideSubtitle(track)
-    }
 
     /// The download that's on, by its track number.
     private(set) var sideOn: Int?

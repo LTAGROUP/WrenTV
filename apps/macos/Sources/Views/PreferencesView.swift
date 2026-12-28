@@ -15,7 +15,7 @@ struct SettingsPage: View {
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
     @State private var samples: [String] = []
 
-    private static let parts = [("account", "Account", "person"), ("playback", "Playback", "play"), ("watching", "Watching", "eye"),
+    private static let parts = [("account", "Account", "person"), ("playback", "Playback", "play"), ("subtitles", "Subtitles", "captions.bubble"), ("watching", "Watching", "eye"),
                                 ("browsing", "Browsing", "square.grid.2x2"), ("tv", "Sign in a TV", "tv")]
 
     var body: some View {
@@ -36,6 +36,7 @@ struct SettingsPage: View {
                         VStack(alignment: .leading, spacing: 34) {
                             account.id("account")
                             playback.id("playback")
+                            subtitleLook.id("subtitles")
                             watching.id("watching")
                             browsing.id("browsing")
                             LinkTVSection().id("tv")
@@ -121,6 +122,13 @@ struct SettingsPage: View {
         }
     }
 
+    private var subtitleLook: some View {
+        CardSection("Subtitle style", footer: "Kept on this Mac. Subtitles that are pictures (from Blu-rays and DVDs), and some with a design of their own, only change size and height.") {
+            SubtitlePreview()
+            SubtitleStyleRows()
+        }
+    }
+
     private var watching: some View {
         let after = prefs.continueAfter ?? 30
         let known = UserPrefs.continueAfters
@@ -138,21 +146,8 @@ struct SettingsPage: View {
         CardSection("Browsing", footer: "The poster size is saved to your account, so every app you sign in to uses it.") {
             VStack(alignment: .leading, spacing: 16) {
                 SettingRow("Poster size", detail: "How big posters and tiles are") {
-                    HStack(spacing: 0) {
-                        ForEach(PosterSize.allCases) { s in
-                            let on = posterSize == s.rawValue
-                            Button { withAnimation(.wren()) { posterSize = s.rawValue }; save { $0.posterSize = s.rawValue } } label: {
-                                Text(s.label).font(.system(size: 13, weight: on ? .semibold : .regular)).foregroundStyle(on ? Color.wrenCream : Color.wrenMuted)
-                                    .padding(.horizontal, 14).padding(.vertical, 6)
-                                    .background(Color.wrenCream.opacity(on ? 0.17 : 0), in: RoundedRectangle(cornerRadius: 8))
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).handPointer()
-                            .accessibilityAddTraits(on ? .isSelected : [])
-                        }
-                    }
-                    .padding(3)
-                    .background(Color.wrenCream.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    Segments(PosterSize.allCases.map { ($0.rawValue, $0.label) },
+                             selection: Binding(get: { posterSize }, set: { v in posterSize = v; save { $0.posterSize = v } }))
                 }
                 let w = PosterSize.width(150) * 0.56
                 Color.clear.frame(height: w * 1.5)

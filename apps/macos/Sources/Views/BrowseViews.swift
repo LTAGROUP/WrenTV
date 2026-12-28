@@ -138,7 +138,7 @@ struct ItemContextMenu: View {
         if !isOpen || item.kind == "episode" { MenuDivider() }
         if !item.isWatched { MenuRow("Mark as watched", symbol: "checkmark.circle") { set(true) } }
         // Part way through counts too: unwatching clears where it left off.
-        if item.isWatched || item.inProgress { MenuRow("Mark as unwatched", symbol: "circle") { set(false) } }
+        if item.isWatched || (item.progress?.position ?? 0) > 0 { MenuRow("Mark as unwatched", symbol: "circle") { set(false) } }
         if item.kind == "movie" || item.kind == "show" {
             let on = listed ?? onWatchlist
             MenuRow(on ? "Remove from watchlist" : "Add to watchlist", symbol: on ? "bookmark.slash" : "bookmark") { watchlist(!on) }
