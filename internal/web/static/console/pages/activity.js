@@ -21,6 +21,8 @@ const upper = (s) => (s || '').toUpperCase();
 // The server's reasons are written for a log; these say the same to an owner.
 const WHY = [
   [/^bitrate limit or forced transcode/, () => 'A quality or bandwidth limit applies, or this device is set to always convert.'],
+  [/^over the bitrate limit/, () => 'The file is over the quality or bandwidth limit, so it is converted.'],
+  [/^conversion asked for/, () => 'The player asked for a converted version, a resolution limit applies, or this device is set to always convert.'],
   [/^Dolby Vision profile 7/, () => 'This kind of Dolby Vision can\'t be shown here, so it plays as ordinary HDR.'],
   [/^native container and codecs/, () => 'The device plays the file as it is.'],
   [/^remux (\S+)/, (m) => `The device can't open ${upper(m[1])} files, so the file is repackaged. Picture and sound are not changed.`],

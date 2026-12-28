@@ -176,7 +176,7 @@ func without(list []string, v string) []string {
 }
 
 // deviceTrouble remembers a failure: at once when the player says it can't
-// decode the file, else when a direct play breaks almost at once, twice.
+// decode the picture, else when a direct play breaks almost at once, twice.
 func (s *Server) deviceTrouble(ctx context.Context, a *db.PlayAttempt, message string) {
 	f, err := s.DB.GetFile(ctx, a.FileID)
 	if err != nil || f.VideoCodec == "" || a.Device == "" {
@@ -185,7 +185,7 @@ func (s *Server) deviceTrouble(ctx context.Context, a *db.PlayAttempt, message s
 	what := f.VideoCodec + ":" + strconv.Itoa(heightClass(f))
 	quick := time.Since(time.Unix(a.StartedAt, 0)) < quickFailure+time.Duration(a.ReadyMs)*time.Millisecond
 	switch {
-	case decodeError(message):
+	case decodeError(message) && !soundError(message):
 		err = s.DB.DeviceFailed(ctx, a.Device, "video:"+what, deviceMemory)
 	case a.Method == string(media.MethodDirect) && quick:
 		var seen []db.DeviceFailure

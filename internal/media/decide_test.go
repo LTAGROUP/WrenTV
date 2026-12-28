@@ -85,3 +85,21 @@ func TestDecideHev1MP4(t *testing.T) {
 		t.Fatalf("hvc1: want direct play, got %+v", d)
 	}
 }
+
+// What an owner reads says which of the reasons to convert it was.
+func TestDecideConversionReason(t *testing.T) {
+	info := &Info{Container: "mkv", Bitrate: 20_000_000, Video: []Stream{{Codec: "hevc", BitDepth: 10}}, Audio: []Stream{{Codec: "aac"}}}
+	for _, c := range []struct {
+		want string
+		caps ClientCaps
+	}{
+		{"over the bitrate limit", ClientCaps{NativeVideo: []string{"hevc"}, MaxKbps: 8000}},
+		{"conversion asked for", ClientCaps{NativeVideo: []string{"hevc"}, ForceTranscode: true}},
+		{"no engine can play the original video: codec hevc", ClientCaps{NativeVideo: []string{"h264"}, ForceTranscode: true}},
+	} {
+		c.caps.Engines = []string{"avplayer"}
+		if d := Decide(info, c.caps, -1); d.Method != MethodTranscode || len(d.Reasons) != 1 || d.Reasons[0] != c.want {
+			t.Errorf("want %q, got %+v", c.want, d)
+		}
+	}
+}

@@ -95,7 +95,14 @@ func Decide(info *Info, caps ClientCaps, audioIdx int) Decision {
 		}
 		d.Method = MethodTranscode
 		d.AudioCodec = "aac"
-		d.Reasons = append(d.Reasons, "bitrate limit or forced transcode")
+		switch {
+		case overBudget:
+			d.Reasons = append(d.Reasons, "over the bitrate limit")
+		case video != nil && !slices.Contains(caps.NativeVideo, video.Codec):
+			d.Reasons = append(d.Reasons, "no engine can play the original video: codec "+video.Codec)
+		default:
+			d.Reasons = append(d.Reasons, "conversion asked for")
+		}
 		return d
 	}
 

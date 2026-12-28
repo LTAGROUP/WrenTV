@@ -373,6 +373,14 @@ func decodeError(msg string) bool {
 	return false
 }
 
+// soundError says a decoding failure was the sound's, which tells nothing about
+// the picture. Android names the part that failed: "MediaCodecAudioRenderer
+// error, ... audio/mp4a-latm".
+func soundError(msg string) bool {
+	m := strings.ToLower(msg)
+	return strings.Contains(m, "audio") && !strings.Contains(m, "video")
+}
+
 // attemptEnd closes the attempt of a session that has ended. reason is
 // "failed", "switched", or anything else for a plain stop. It returns the
 // attempt, or nil when there was nothing left to close.
