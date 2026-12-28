@@ -321,7 +321,7 @@ fun PlayerScreen(target: PlayTarget) {
         AnimatedVisibility(controls && playing && c.upNext == null, enter = fadeIn(), exit = fadeOut()) { Scrims(shelf) }
 
         // A line of subtitles, clear of what's under it.
-        val room = when { !controls -> if (credits) 236.dp else 40.dp; shelf -> 330.dp; else -> 136.dp }
+        val room = when { !controls -> if (credits) 236.dp else 40.dp; shelf -> 352.dp; else -> 136.dp }
         val look = SubtitleLook.style
         val line = c.cue?.let { text -> remember(text) { cueWords(text) } }
             ?: if (c.stylingSubtitles && !c.picturesOn) AnnotatedString("This is how subtitles will look") else null

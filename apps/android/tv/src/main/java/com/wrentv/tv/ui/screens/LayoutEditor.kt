@@ -83,7 +83,7 @@ fun LayoutsScreen() {
     EditorColumn("Page layouts") {
         FormSection("Pages", "Choose the rows each page shows, and their order. Saved to your account, so it applies on every device.") {
             pages.forEachIndexed { i, (scope, title) ->
-                ListRow(title, { nav.push(Route.LayoutEditor(scope, title)) }, Modifier.rememberFocus("layouts:$scope", default = i == 0))
+                ListRow(title, { nav.push(Route.LayoutEditor(scope, title)) }, Modifier.rememberFocus("layouts:$scope", default = i == 0), detail = if (scope.startsWith("library:")) "Library" else null)
             }
         }
     }

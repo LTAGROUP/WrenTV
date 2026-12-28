@@ -1,5 +1,9 @@
 package com.wrentv.tv.ui.screens
 
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.wrentv.tv.ui.LocalRouteKey
+import kotlinx.coroutines.android.awaitFrame
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -218,7 +222,7 @@ private fun DetailPage(item: Item, loaded: Loaded<ItemDetail>, extras: Extras?, 
                             Hero(item, detail, extras, versionId)
                             Actions(item, detail, extras, versionId, { versionId = it }, look, ::play, { menu.collect(it) }) { downloading = it }
                             val note = look.note ?: if (detail?.coming == true) "This isn’t out to watch at home yet. Add it to your watchlist to find it when it is." else null
-                            Box(Modifier.height(30.dp).padding(top = 8.dp)) { if (note != null) Words(note, 14.sp, color = Wren.secondary, lines = 1) }
+                            Box(Modifier.height(if (note != null) 54.dp else 30.dp).padding(top = 32.dp)) { if (note != null) Words(note, 14.sp, color = Wren.secondary, lines = 1) }
                         }
                     }
                 }
@@ -451,6 +455,9 @@ private fun Actions(
     val nav = LocalNavigator.current
     val acts = rememberActs()
     val soon = detail?.coming == true
+    // Coming back to the page, the remote returns to where it was instead.
+    val route = LocalRouteKey.current
+    val fresh = remember { nav.focus[route] == null }
     // Whoever may stream can have this looked for again.
     val canLook = state.canStream && detail?.streaming == true && item.isPlayable
     fun again() {
@@ -469,7 +476,7 @@ private fun Actions(
             if (next.inProgress) RoundButton(Icons.Rounded.Replay, "Start over", { play(next, true) }, Modifier.rememberFocus("act:restart"))
         }
         extras?.trailer?.let { t -> RoundButton(Icons.Rounded.Theaters, "Trailer", { nav.push(Route.Trailer(t.youtubeKey, item.title)) }, Modifier.rememberFocus("act:trailer")) }
-        if (detail?.onWatchlist != null) WatchlistButton(item, detail.onWatchlist == true)
+        if (detail?.onWatchlist != null) WatchlistButton(item, detail.onWatchlist == true, start = soon && fresh)
         if (!soon) {
             RoundButton(if (item.isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.Check, if (item.isWatched) "Watched" else "Mark as watched",
                 { acts.watched(item, !item.isWatched) }, Modifier.rememberFocus("act:watched"), on = item.isWatched)
@@ -484,7 +491,14 @@ private fun Actions(
 
 /** Flips at once; the server catches up behind it. */
 @Composable
-private fun WatchlistButton(item: Item, listed: Boolean) {
+private fun WatchlistButton(item: Item, listed: Boolean, start: Boolean = false) {
+    // A title that isn't out has nothing to play, so the remote starts here.
+    val here = remember { FocusRequester() }
+    LaunchedEffect(start) {
+        if (!start) return@LaunchedEffect
+        awaitFrame()
+        runCatching { here.requestFocus() }
+    }
     val state = LocalAppState.current
     val notices = LocalNotices.current
     var on by remember(item.id, listed) { mutableStateOf(listed) }
@@ -500,7 +514,7 @@ private fun WatchlistButton(item: Item, listed: Boolean) {
                 notices.show(e.message)
             }
         }
-    }, Modifier.rememberFocus("act:watchlist"), on = on)
+    }, Modifier.focusRequester(here).rememberFocus("act:watchlist"), on = on)
 }
 
 @Composable
