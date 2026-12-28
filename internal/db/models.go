@@ -454,7 +454,7 @@ type ItemQuery struct {
 	ParentID   string
 	ShowID     string
 	Search     string
-	Sort       string // "title" (default), "added", "year", "rating", "episode"
+	Sort       string // "title" (default), "added", "year", "rating", "episode", "match" (closest to Search first)
 	Limit      int
 	Offset     int
 	UserID     string // join watch state for this user
@@ -633,6 +633,17 @@ func (d *DB) QueryItems(ctx context.Context, q ItemQuery) ([]*Item, int, error) 
 		order = "RANDOM()"
 	case "episode":
 		order = "i.season_number, i.episode_number"
+	case "match":
+		// Movies and shows before episodes, whose sort titles are numbers and
+		// would otherwise come first. Closest names lead; episodes stay in order.
+		if q.Search != "" {
+			order = `i.kind='episode', CASE WHEN i.kind='episode' THEN 0
+				WHEN i.title LIKE ? OR i.original_title LIKE ? OR i.sort_title LIKE ? THEN 0
+				WHEN i.title LIKE ? OR i.original_title LIKE ? OR i.sort_title LIKE ? THEN 1
+				ELSE 2 END, i.sort_title, i.year`
+			bare := SortTitle(q.Search)
+			orderArgs = append(orderArgs, q.Search, q.Search, bare, q.Search+"%", q.Search+"%", bare+"%")
+		}
 	}
 	limit := q.Limit
 	if limit <= 0 || limit > 10000 {
