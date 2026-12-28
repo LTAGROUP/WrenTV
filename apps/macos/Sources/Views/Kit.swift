@@ -550,16 +550,33 @@ struct MenuTitle: View {
     var detail: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.system(size: 13.5, weight: .semibold)).lineLimit(2)
-            if let detail, !detail.isEmpty { Text(detail).font(.system(size: 12.5)).foregroundStyle(Color.wrenMuted).lineLimit(1) }
+        AtMost(width: 270) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13.5, weight: .semibold)).lineLimit(2)
+                if let detail, !detail.isEmpty { Text(detail).font(.system(size: 12.5)).foregroundStyle(Color.wrenMuted).lineLimit(1) }
+            }
         }
-        .frame(maxWidth: 270, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.09)).frame(height: 1).padding(.horizontal, 8) }
         .padding(.bottom, 5)
+    }
+}
+
+/// Holds what's in it to a width, and is as tall as that makes it. A frame's
+/// maxWidth isn't: asked for its ideal size, as a menu asks, it gives the
+/// height of text that never had to wrap.
+private struct AtMost: Layout {
+    let width: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let w = min(view.sizeThatFits(.unspecified).width, width, proposal.width ?? .infinity)
+        return view.sizeThatFits(.init(width: w, height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: .init(width: bounds.width, height: bounds.height))
     }
 }
 

@@ -360,23 +360,19 @@ private struct PlayerBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Timeline(model: model, scrubbing: $scrubbing)
-            HStack(spacing: 10) {
-                Button { model.togglePause() } label: {
-                    Image(systemName: model.paused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 21)).contentTransition(.symbolEffect(.replace))
-                }
-                .buttonStyle(PlayButtonStyle())
-                .tip(model.paused ? "Play" : "Pause")
-                RoundButton("gobackward.10", "Back 10 seconds", filled: false) { model.seek(by: -10) }
-                RoundButton("goforward.10", "Forward 10 seconds", filled: false) { model.seek(by: 10) }
-                VolumeControl(volume: Double(model.volume), muted: model.muted, set: { model.setVolume(Float($0)) }, mute: model.toggleMute)
+            PlayerControls {
                 HStack(spacing: 6) {
                     Text(formatClock(model.shown))
                     Text("−" + formatClock(max(0, model.duration - model.shown))).opacity(0.6)
                 }
                 .font(.system(size: 13.5, weight: .medium).monospacedDigit())
-                .padding(.leading, 6)
-                Spacer(minLength: 0)
+                .fixedSize()
+                VolumeControl(volume: Double(model.volume), muted: model.muted, set: { model.setVolume(Float($0)) }, mute: model.toggleMute)
+            } center: {
+                RoundButton("gobackward.10", "Back 10 seconds", filled: false) { model.seek(by: -10) }
+                PlayPauseButton(paused: model.paused) { model.togglePause() }
+                RoundButton("goforward.10", "Forward 10 seconds", filled: false) { model.seek(by: 10) }
+            } trailing: {
                 if model.episode != nil {
                     RoundButton("rectangle.on.rectangle", "Episodes", on: model.shelfOpen, filled: false) { model.shelfOpen.toggle() }
                 }
@@ -400,7 +396,37 @@ private struct PlayerBar: View {
     }
 }
 
-struct PlayButtonStyle: ButtonStyle {
+/// The row under the timeline: play stays in the middle of the picture,
+/// whatever is on either side of it.
+struct PlayerControls<Leading: View, Center: View, Trailing: View>: View {
+    @ViewBuilder let leading: Leading
+    @ViewBuilder let center: Center
+    @ViewBuilder let trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 10) { leading }.frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 14) { center }.fixedSize()
+            HStack(spacing: 10) { trailing }.frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+}
+
+struct PlayPauseButton: View {
+    let paused: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: paused ? "play.fill" : "pause.fill")
+                .font(.system(size: 21)).contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(PlayButtonStyle())
+        .tip(paused ? "Play" : "Pause")
+    }
+}
+
+private struct PlayButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(Color.wrenInk)

@@ -288,22 +288,21 @@ struct LivePlayerView: View {
                 .foregroundStyle(Color.wrenCream.opacity(0.75))
                 .frame(height: 22)
             }
-            HStack(spacing: 10) {
-                Button { model.togglePause() } label: {
-                    Image(systemName: model.paused ? "play.fill" : "pause.fill").font(.system(size: 21)).contentTransition(.symbolEffect(.replace))
-                }
-                .buttonStyle(PlayButtonStyle())
-                .tip(model.paused ? "Play" : "Pause")
-                if model.channels.count > 1 {
-                    RoundButton("chevron.up", "Previous channel", filled: false) { model.step(-1) }
-                    RoundButton("chevron.down", "Next channel", filled: false) { model.step(1) }
-                }
+            PlayerControls {
                 VolumeControl(volume: model.volume, muted: model.muted, set: model.setVolume, mute: model.toggleMute)
                 if let n = model.channel.next {
                     Text("Next: \(n.title) at \(n.startDate.formatted(date: .omitted, time: .shortened))")
-                        .font(.system(size: 13.5)).foregroundStyle(Color.wrenCream.opacity(0.7)).lineLimit(1).padding(.leading, 6)
+                        .font(.system(size: 13.5)).foregroundStyle(Color.wrenCream.opacity(0.7)).lineLimit(1)
                 }
-                Spacer(minLength: 0)
+            } center: {
+                if model.channels.count > 1 {
+                    RoundButton("chevron.up", "Previous channel", filled: false) { model.step(-1) }
+                }
+                PlayPauseButton(paused: model.paused) { model.togglePause() }
+                if model.channels.count > 1 {
+                    RoundButton("chevron.down", "Next channel", filled: false) { model.step(1) }
+                }
+            } trailing: {
                 RoundButton("rectangle.stack", "Channels", on: list, filled: false, action: toggleList)
             }
             .padding(.top, 6)
