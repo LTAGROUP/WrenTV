@@ -1,47 +1,45 @@
 // Full-screen web player: <video> + hls.js (native HLS on Safari), with its
 // own controls for chapters, skip recap/intro/credits and up next.
-import { api, abs, browserCaps, img, ApiError } from './api.js';
-import { esc, $, $$, el, toast, fmtDuration, pictureInPicture } from './ui.js';
+import { api, abs, browserCaps, img, state, ApiError } from './api.js';
+import { esc, $, el, fmtDuration, pictureInPicture } from './ui.js';
+import { ic, menu, menuOpen, closeMenu, paintRange } from './kit.js';
+import { Captions, parseVTT, styleRows, bindStyle, resetStyle, isUsual } from './subs.js';
 
 const qualities = [
   ['orig', 'Original quality', 0, 0],
-  ['20', '20 Mbps 1080p', 20000, 1920],
-  ['8', '8 Mbps 1080p', 8000, 1920],
-  ['4', '4 Mbps 720p', 4000, 1280],
-  ['2', '2 Mbps 720p', 2000, 1280],
+  ['20', '1080p, 20 Mbps', 20000, 1920],
+  ['8', '1080p, 8 Mbps', 8000, 1920],
+  ['4', '720p, 4 Mbps', 4000, 1280],
+  ['2', '720p, 2 Mbps', 2000, 1280],
 ];
 
 const lsGet = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
-
-const ico = {
-  play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 001.5.86l10.4-6.5a1 1 0 000-1.72L9.5 4.64A1 1 0 008 5.5z"/></svg>',
-  pause: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>',
-  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 103-6.7L3 8M3 3v5h5"/><text x="12" y="15.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="currentColor" stroke="none">10</text></svg>',
-  fwd: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5"/><text x="12" y="15.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="currentColor" stroke="none">10</text></svg>',
-  vol: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12"/></svg>',
-  mute: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M17 9l5 6M22 9l-5 6"/></svg>',
-  chapters: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h11M4 12h16M4 18h9"/><circle cx="19" cy="6" r="1.5" fill="currentColor"/><circle cx="17" cy="18" r="1.5" fill="currentColor"/></svg>',
-  episodes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="13" height="10" rx="2"/><path d="M7 19h13M20 9v10"/></svg>',
-  pip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor"/></svg>',
-  full: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
-};
+const langNames = (() => { try { return new Intl.DisplayNames([navigator.language], { type: 'language' }); } catch { return null; } })();
+const languageName = (c) => { try { return (c && c !== 'und' && langNames?.of(c)) || c || ''; } catch { return c || ''; } };
+// "eng" and "en" are the same language.
+const sameLang = (a, b) => !!a && !!b && languageName(a) === languageName(b);
 
 // UPNEXT_LEAD is how many seconds before an unmarked episode ends the
-// next-episode popup appears.
+// next-episode card appears.
 const UPNEXT_LEAD = 30;
+const ONLINE = 10000; // subtitles from this number up were found online
 
 let current = null;
 
 export async function openPlayer(itemId, opts = {}) {
-  current?.close(false);
+  const carry = current && document.fullscreenElement === $('#player-root');
+  current?.close(false, carry);
   const p = new Player(itemId, opts);
   current = p;
   await p.start();
 }
+export const closePlayer = () => current?.close(false);
 
 // Nothing answered, or a proxy in front did for a server that isn't there.
 const unreachable = (e) => !e.status || e.status === 502 || e.status === 504 || e.status >= 520;
+
+const pb = (name, icon, label, cls = '') => `<button type="button" class="pb ${cls}" data-b="${name}" data-tip="${label}" aria-label="${label}">${ic[icon]}</button>`;
 
 class Player {
   constructor(itemId, opts) {
@@ -59,154 +57,142 @@ class Player {
     this.closed = false;
     this.chapters = [];
     this.markers = {};
+    this.subs = null;            // the subtitle track showing
     this.dismissed = new Set(); // skip prompts the viewer closed
-    this.root = el(`<div class="player">
+    this.root = el(`<div class="player" role="dialog" aria-label="Player">
       <video playsinline autoplay crossorigin="anonymous"></video>
-      <div class="wait"><div><div class="spinner"></div><div class="msg muted">Starting…</div></div></div>
-      <div class="top">
-        <button class="btn ghost" data-close title="Back (Esc)">←</button>
-        <div class="ttl"><h2></h2><div class="sub small muted"></div></div>
-        <select data-version data-caption="Version" title="Version" hidden></select>
-        <select data-audio data-caption="Audio" title="Audio" hidden></select>
-        <select data-subs data-caption="Subtitles" title="Subtitles" hidden></select>
-        <select data-quality data-caption="Quality" title="Quality">${qualities.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
-        <button class="btn ghost small" data-info title="Stats for nerds (I)">ⓘ</button>
-      </div>
-      <div class="controls">
-        <div class="timeline" data-timeline><div class="track"><div class="buf"></div><div class="done"></div><div class="marks"></div></div>
-          <div class="knob"></div><div class="tip"></div></div>
-        <div class="bar-row">
-          <button class="cbtn" data-toggle title="Play (Space)">${ico.play}</button>
-          <button class="cbtn" data-back title="Back 10 s (←)">${ico.back}</button>
-          <button class="cbtn" data-fwd title="Forward 10 s (→)">${ico.fwd}</button>
-          <span class="time">0:00 / 0:00</span>
-          <span class="chap"></span>
-          <button class="cbtn" data-mute title="Mute (M)">${ico.vol}</button>
-          <input type="range" min="0" max="1" step="0.05" data-volume aria-label="Volume">
-          <button class="cbtn" data-episodes title="Episodes (E)" hidden>${ico.episodes}</button>
-          <button class="cbtn" data-chapters title="Chapters (C)" hidden>${ico.chapters}</button>
-          <button class="cbtn" data-pip title="Picture in picture (P)" hidden>${ico.pip}</button>
-          <button class="cbtn" data-full title="Full screen (F)">${ico.full}</button>
-        </div>
-      </div></div>`);
+      <div class="shade"></div>
+      <div class="p-wait"><div class="spinner"></div><div class="msg muted" role="status">Starting…</div></div>
+      <div class="p-top"><button type="button" class="rb" data-b="close" aria-label="Back" data-tip="Back (Esc)">${ic.back}</button><div class="ttl"><b></b><small></small></div>${pb('pip2', 'pip', 'Picture in picture', 'on-phone')}${pb('full2', 'full', 'Full screen', 'on-phone')}</div>
+      <div class="p-bot">
+        <div class="tl" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0"><div class="tr"><div class="buf"></div><div class="zones"></div><div class="done"></div><div class="gaps"></div></div><div class="knob"></div><div class="bub"></div></div>
+        <div class="p-row">
+          <div><span class="p-time"><b data-now>0:00</b> <span data-left></span></span><div class="vol">${pb('mute', 'vol', 'Mute (M)')}<input type="range" min="0" max="1" step="0.02" aria-label="Volume"></div></div>
+          <div class="mid">${pb('back', 'back10', 'Back 10 seconds')}${pb('toggle', 'pause', 'Pause (Space)', 'big')}${pb('fwd', 'fwd10', 'Forward 10 seconds')}</div>
+          <div class="end">${pb('episodes', 'episodes', 'Episodes (E)')}${pb('chapters', 'chapters', 'Chapters')}${pb('audio', 'audio', 'Audio')}${pb('subs', 'subs', 'Subtitles')}${pb('version', 'versions', 'Version and quality')}${pb('stats', 'info', 'Stats (I)')}${pb('pip', 'pip', 'Picture in picture (P)', 'off-phone')}${pb('full', 'full', 'Full screen (F)', 'off-phone')}</div>
+        </div></div></div>`);
     this.video = $('video', this.root);
-    $('[data-quality]', this.root).value = this.quality;
-    this.video.volume = Number(lsGet('wrentv.volume', '1'));
-    $('[data-volume]', this.root).value = this.video.volume;
+    this.video.volume = Math.min(1, Math.max(0, Number(lsGet('wrentv.volume', '1')) || 0));
+    for (const b of ['episodes', 'chapters', 'audio', 'subs']) this.b(b).hidden = true;
   }
+
+  b(name) { return $(`[data-b="${name}"]`, this.root); }
 
   async start() {
     $('#player-root').replaceChildren(this.root);
-    document.body.style.overflow = 'hidden';
-    const r = this.root;
-    const v = this.video;
-    $('[data-close]', r).onclick = () => this.close();
-    $('[data-info]', r).onclick = () => this.toggleStats();
-    $('[data-quality]', r).onchange = (e) => {
-      this.quality = e.target.value;
-      lsSet('wrentv.quality', this.quality);
-      if (!this.pinnedFile) this.fileId = undefined;
-      this.reload();
+    document.body.classList.add('locked');
+    const r = this.root, v = this.video;
+    this.caption = new Captions(v, r);
+    this.pip = pictureInPicture(v, this.b('pip'));
+    this.b('pip2').hidden = this.b('pip').hidden;
+    const does = {
+      close: () => this.close(), toggle: () => this.toggle(), back: () => this.seek(this.now() - 10), fwd: () => this.seek(this.now() + 10),
+      mute: () => { v.muted = !v.muted; }, full: () => this.toggleFullscreen(), full2: () => this.toggleFullscreen(), pip: () => this.pip.toggle(), pip2: () => this.pip.toggle(),
+      stats: () => this.toggleStats(), episodes: () => this.toggleEpisodes(), chapters: (b) => this.chaptersMenu(b), audio: (b) => this.audioMenu(b), subs: (b) => this.subsMenu(b), version: (b) => this.versionMenu(b),
     };
-    $('[data-audio]', r).onchange = (e) => { this.audioIndex = Number(e.target.value); this.reload(); };
-    $('[data-version]', r).onchange = (e) => {
-      this.fileId = e.target.value;
-      this.pinnedFile = true;
-      this.audioIndex = undefined; // track numbers differ between files
-      this.subsPicked = false;
-      this.reload();
-    };
-    $('[data-subs]', r).onchange = (e) => {
-      if (e.target.value === 'online') {
-        e.target.value = this.subsValue || '';
-        this.searchSubs();
-        return;
-      }
-      this.subsPicked = true;
-      this.selectSubs(e.target.value);
-    };
-    $('[data-toggle]', r).onclick = () => this.toggle();
-    $('[data-back]', r).onclick = () => this.seek(v.currentTime - 10);
-    $('[data-fwd]', r).onclick = () => this.seek(v.currentTime + 10);
-    $('[data-full]', r).onclick = () => this.toggleFullscreen();
-    this.pip = pictureInPicture(v, $('[data-pip]', r));
-    $('[data-pip]', r).onclick = () => this.pip.toggle();
-    $('[data-chapters]', r).onclick = () => this.toggleChapters();
-    $('[data-episodes]', r).onclick = () => this.toggleEpisodes();
-    $('[data-mute]', r).onclick = () => { v.muted = !v.muted; };
-    $('[data-volume]', r).oninput = (e) => { v.volume = Number(e.target.value); v.muted = v.volume === 0; lsSet('wrentv.volume', v.volume); };
+    r.addEventListener('click', (e) => { const b = e.target.closest('[data-b]'); if (!b) return; does[b.dataset.b]?.(b); if (e.detail) b.blur(); });
+    const vol = $('.vol input', r);
+    vol.oninput = () => { v.volume = Number(vol.value); v.muted = v.volume === 0; lsSet('wrentv.volume', v.volume); };
+    const loud = () => { vol.value = v.muted ? 0 : v.volume; paintRange(vol); const b = this.b('mute'); b.innerHTML = v.muted || !v.volume ? ic.mute : ic.vol; b.dataset.tip = v.muted ? 'Unmute (M)' : 'Mute (M)'; };
+    loud();
+    this.setVolume = (x) => { v.volume = Math.min(1, Math.max(0, x)); v.muted = v.volume === 0; lsSet('wrentv.volume', v.volume); };
     this.bindTimeline();
 
     this.onKey = (e) => {
-      if (e.target.closest?.('select, input, .dd-menu')) return;
-      const k = e.key;
+      if (menuOpen() || $('.modal-bg') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.target.closest?.('input:not([type=range])')) return;
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       if (k === 'Escape') {
-        if ($('.chapters', r)) return $('.chapters', r).remove();
-        if ($('.ep-shelf', r)) return this.closeEpisodes();
-        if (!document.fullscreenElement) this.close();
+        if ($('.p-stats', r)) this.toggleStats();
+        else if ($('.p-shelf', r)) this.closeEpisodes();
+        else if (!document.fullscreenElement) this.close();
       } else if (k === 'f') this.toggleFullscreen();
-      else if (k === 'p') this.pip.toggle();
-      else if (k === ' ' || k === 'k') { e.preventDefault(); this.toggle(); }
-      else if (k === 'ArrowRight') { e.preventDefault(); this.seek(v.currentTime + 10); }
-      else if (k === 'ArrowLeft') { e.preventDefault(); this.seek(v.currentTime - 10); }
+      else if (k === 'p') { if (!this.b('pip').hidden) this.pip.toggle(); }
+      else if (k === ' ' && e.target.closest?.('button') && e.target.matches(':focus-visible')) return;
+      else if (k === ' ' || k === 'k') this.toggle();
+      else if (k === 'ArrowRight') this.seek(this.now() + 10);
+      else if (k === 'ArrowLeft') this.seek(this.now() - 10);
+      else if (k === 'ArrowUp') this.setVolume((v.muted ? 0 : v.volume) + 0.1);
+      else if (k === 'ArrowDown') this.setVolume((v.muted ? 0 : v.volume) - 0.1);
       else if (k === 'm') v.muted = !v.muted;
-      else if (k === 'c' && this.chapters.length) this.toggleChapters();
-      else if (k === 'e' && this.item?.kind === 'episode') this.toggleEpisodes();
-      else if (k === 'ArrowDown' && this.item?.kind === 'episode' && !$('.ep-shelf', r)) { e.preventDefault(); this.toggleEpisodes(); }
-      else if (k === 'ArrowUp' && $('.ep-shelf', r)) { e.preventDefault(); this.closeEpisodes(); }
+      else if (k === 'e') { if (this.item?.kind !== 'episode') return; this.toggleEpisodes(); }
       else if (k === 'i') this.toggleStats();
       else if (k === 's') $('.skip', r)?.click();
       else return;
-      this.onMove();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      this.poke();
     };
-    document.addEventListener('keydown', this.onKey);
+    document.addEventListener('keydown', this.onKey, true);
     // Hide the controls while playing and idle.
-    let idle;
-    this.onMove = () => {
+    let idle = 0;
+    this.poke = () => {
       r.classList.remove('idle');
       clearTimeout(idle);
-      idle = setTimeout(() => !v.paused && !$('.chapters, .dd-menu, .ep-shelf', r) && r.classList.add('idle'), 2800);
+      idle = setTimeout(() => (this.holding() ? this.poke() : r.classList.add('idle')), 3000);
     };
-    r.addEventListener('mousemove', this.onMove);
+    // A tap on a phone brings the controls up, or puts them away; a mouse
+    // click plays and pauses.
+    let touch = 0;
+    r.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch') this.poke(); });
+    r.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') touch = performance.now(); }, true);
+    const surface = (e) => {
+      if (menuOpen()) return;
+      if (performance.now() - touch < 700) { if (r.classList.contains('idle')) this.poke(); else if (!this.holding()) r.classList.add('idle'); return; }
+      // Leaving room for a double click, which is for full screen.
+      clearTimeout(this.clicked);
+      if (e.detail === 1) this.clicked = setTimeout(() => this.toggle(), 210);
+      this.poke();
+    };
+    v.addEventListener('click', surface);
+    v.addEventListener('dblclick', () => { clearTimeout(this.clicked); if (performance.now() - touch > 700) this.toggleFullscreen(); });
+    this.onFull = () => { const on = !!document.fullscreenElement; for (const n of ['full', 'full2']) { this.b(n).innerHTML = on ? ic.unfull : ic.full; this.b(n).dataset.tip = on ? 'Exit full screen (F)' : 'Full screen (F)'; } closeMenu(); this.caption.draw(true); };
+    document.addEventListener('fullscreenchange', this.onFull);
+    this.onFull();
+
     v.addEventListener('timeupdate', () => { this.report(false); this.update(); });
     v.addEventListener('progress', () => this.update());
     v.addEventListener('durationchange', () => this.drawMarks());
-    v.addEventListener('play', () => this.update());
+    v.addEventListener('play', () => { this.update(); this.poke(); });
     v.addEventListener('pause', () => { r.classList.remove('idle'); this.report(true); this.update(); });
-    v.addEventListener('volumechange', () => {
-      $('[data-mute]', r).innerHTML = v.muted || v.volume === 0 ? ico.mute : ico.vol;
-      $('[data-volume]', r).value = v.muted ? 0 : v.volume;
-    });
+    v.addEventListener('volumechange', loud);
     let waiting = 0, sought = 0;
     v.addEventListener('seeking', () => { sought = performance.now(); });
+    // The spot asked for is held until the picture gets there.
+    v.addEventListener('seeked', () => { this.asked = null; this.update(); });
     v.addEventListener('playing', () => {
       if (!this.firstFrameMs) this.firstFrameMs = Math.round(performance.now() - this.pressedAt);
       if (waiting) this.stallMs += performance.now() - waiting;
       waiting = 0;
+      r.classList.remove('buffering');
     });
     v.addEventListener('waiting', () => {
+      r.classList.add('buffering');
       // Waiting after a seek is expected; only a picture that stops counts.
       if (!this.firstFrameMs || v.seeking || performance.now() - sought < 5000 || waiting) return;
       waiting = performance.now();
       this.stalls++;
     });
+    v.addEventListener('canplay', () => r.classList.remove('buffering'));
     v.addEventListener('ended', () => this.ended());
     v.addEventListener('error', () => this.mediaError());
-    v.addEventListener('click', () => this.toggle());
-    v.addEventListener('dblclick', () => this.toggleFullscreen());
 
     try {
       const d = await api('/api/items/' + this.itemId);
       this.item = d.item;
       this.show = d.show;
-      $('h2', r).textContent = this.item.kind === 'episode' ? this.show?.title || this.item.title : this.item.title;
-      $('.sub', r).textContent = this.item.kind === 'episode' ? `S${this.item.seasonNumber} · E${this.item.episodeNumber} — ${this.item.title}` : this.item.year || '';
-      $('[data-episodes]', r).hidden = this.item.kind !== 'episode';
+      const ep = this.item.kind === 'episode';
+      $('.ttl b', r).textContent = ep ? this.show?.title || this.item.title : this.item.title;
+      $('.ttl small', r).textContent = ep ? `S${this.item.seasonNumber} · E${this.item.episodeNumber} · ${this.item.title}` : this.item.year || '';
+      this.b('episodes').hidden = !ep;
       const bg = this.item.backdropPath || this.show?.backdropPath;
       if (bg) v.poster = img(bg, 'w1280');
     } catch {}
-    await this.play(this.opts.start);
+    if (!this.closed) await this.play(this.opts.start);
   }
+
+  // Something that keeps the controls up for as long as it lasts.
+  holding() { return this.video.paused || this.dragging || menuOpen() || !!$('.p-shelf, .p-err', this.root) || !$('.p-wait', this.root).hidden; }
 
   caps() {
     const c = browserCaps();
@@ -226,6 +212,7 @@ class Player {
     // version that broke is skipped; only the first ask says so.
     let retry = this.failed ? { retry: true, failedFileId: this.failed } : {};
     this.failed = undefined;
+    this.noteAuto(null);
     let busy = 0, away = 0;
     for (;;) {
       if (this.closed) return;
@@ -240,7 +227,7 @@ class Player {
           await new Promise((ok) => setTimeout(ok, 5000));
           continue;
         }
-        if (!this.closed) this.setWait(e.message, true);
+        if (!this.closed) this.fail(e.message);
         return;
       }
       retry = {};
@@ -256,12 +243,13 @@ class Player {
     this.duration = res.duration;
     this.chapters = res.chapters || res.info?.chapters || [];
     this.markers = res.markers || {};
-    $('[data-chapters]', this.root).hidden = !this.chapters.length;
     if (startAt === undefined) startAt = this.opts.resume ? res.resumePosition || 0 : 0;
-    this.fillTracks();
+    this.pickTracks();
     this.attach(abs(res.url), startAt);
     this.drawMarks();
+    this.buttons();
     this.watchVersions();
+    this.startSubs();
   }
 
   // A streamed title's lookup goes on after play starts: pick up versions it
@@ -280,19 +268,11 @@ class Player {
     try {
       const d = await api(`/api/items/${this.itemId}/versions`);
       if (this.closed || !this.res) return false;
+      const had = new Set((this.res.versions || []).map((v) => v.id));
+      for (const v of d.versions || []) if (had.size && !had.has(v.id)) (this.fresh ||= new Set()).add(v.id);
       this.res.versions = d.versions || [];
-      this.fillVersions();
       return d.looking;
     } catch { return false; }
-  }
-
-  fillVersions() {
-    const vs = this.res.versions || [];
-    const ver = $('[data-version]', this.root);
-    if (ver.matches(':focus')) return; // don't redraw an open picker
-    ver.innerHTML = vs.map((v) => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
-    ver.value = this.res.fileId || '';
-    ver.hidden = vs.length < 2;
   }
 
   attach(url, startAt) {
@@ -300,7 +280,6 @@ class Player {
     this.hls?.destroy();
     this.hls = null;
     v.removeAttribute('src');
-    for (const t of [...v.querySelectorAll('track')]) t.remove();
     const hlsUrl = url.endsWith('.m3u8');
     const nativeHls = v.canPlayType('application/vnd.apple.mpegurl') && /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
     if (hlsUrl && !nativeHls && window.Hls?.isSupported()) {
@@ -321,7 +300,7 @@ class Player {
             else v.addEventListener('canplay', () => this.setWait(null), { once: true });
           });
           const blame = () => {
-            if (!this.recover()) this.setWait('Playback failed: ' + (data.details || data.type), true);
+            if (!this.recover()) this.fail('Playback failed: ' + (data.details || data.type));
           };
           if (unreachable({ status: code })) carryOn();
           // 503 is a server stopping, or one too busy for this segment.
@@ -338,8 +317,8 @@ class Player {
     v.addEventListener('playing', () => { this.place = 0; this.setWait(null); }, { once: true });
     v.addEventListener('canplay', () => this.setWait(null), { once: true });
     v.play().catch(() => this.setWait(null));
-    this.selectSubs($('[data-subs]', this.root).value);
-    this.onMove();
+    this.showSubs(this.subs);
+    this.poke();
   }
 
   // ---------- controls
@@ -348,6 +327,8 @@ class Player {
     const d = this.video.duration;
     return d && isFinite(d) ? d : this.duration || 0;
   }
+  // Where it is, or is on the way to.
+  now() { return this.asked ?? (this.video.currentTime || 0); }
 
   toggle() {
     const v = this.video;
@@ -355,8 +336,11 @@ class Player {
   }
 
   seek(t) {
-    this.video.currentTime = Math.max(0, Math.min(this.dur() - 0.5, t));
+    t = Math.max(0, Math.min(this.dur() - 0.5, t));
+    this.asked = t;
+    this.video.currentTime = t;
     this.update();
+    if (this.subs) this.nearSubs();
   }
 
   chapterAt(t) {
@@ -365,83 +349,148 @@ class Player {
     return c;
   }
 
-  // drawMarks places chapter ticks and shades the recap/intro/credits on the timeline.
+  // drawMarks cuts the line at each chapter and tints the recap, intro and credits.
   drawMarks() {
     const d = this.dur();
-    const marks = $('.marks', this.root);
-    if (!d || !marks) return;
+    if (!d) return;
     const pct = (t) => `${Math.min(100, Math.max(0, (t / d) * 100)).toFixed(3)}%`;
-    let html = this.chapters.filter((c) => c.start > 0.5).map((c) => `<i class="tick" style="left:${pct(c.start)}"></i>`).join('');
-    for (const k of ['recap', 'intro', 'credits']) {
-      const m = this.markers[k];
-      if (m) html += `<i class="zone" title="${k}" style="left:${pct(m.start)};width:${pct(m.end - m.start)}"></i>`;
-    }
-    marks.innerHTML = html;
+    $('.gaps', this.root).innerHTML = this.chapters.filter((c) => c.start > 0.5).map((c) => `<i class="gap" style="left:${pct(c.start)}"></i>`).join('');
+    $('.zones', this.root).innerHTML = ['recap', 'intro', 'credits'].map((k) => this.markers[k]).filter(Boolean).map((m) => `<i class="zone" style="left:${pct(m.start)};width:${pct(m.end - m.start)}"></i>`).join('');
   }
 
   bindTimeline() {
-    const tl = $('[data-timeline]', this.root);
-    const tip = $('.tip', tl);
-    const at = (e) => {
-      const r = tl.getBoundingClientRect();
-      return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * this.dur();
+    const tl = $('.tl', this.root), bub = $('.bub', tl);
+    const at = (e) => { const r = tl.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * this.dur(); };
+    const tell = (t) => {
+      const ch = this.chapterAt(t), w = tl.clientWidth;
+      bub.innerHTML = `${fmtDuration(t)}${ch?.title ? `<em>${esc(ch.title)}</em>` : ''}`;
+      const half = bub.offsetWidth / 2;
+      bub.style.left = `${Math.max(half, Math.min(w - half, (t / (this.dur() || 1)) * w))}px`;
     };
-    tl.addEventListener('pointermove', (e) => {
-      const t = at(e);
-      const ch = this.chapterAt(t);
-      tip.innerHTML = `${ch?.title ? `<b>${esc(ch.title)}</b>` : ''}${fmtDuration(t)}`;
-      tip.style.left = `${(t / (this.dur() || 1)) * 100}%`;
-      if (this.dragging) this.paint(t);
-    });
+    tl.addEventListener('pointermove', (e) => { const t = at(e); tell(t); if (this.dragging) this.paint(t); });
     tl.addEventListener('pointerdown', (e) => {
+      if (e.button) return;
       this.dragging = true;
       tl.classList.add('drag');
       tl.setPointerCapture(e.pointerId);
+      tell(at(e));
       this.paint(at(e));
     });
-    tl.addEventListener('pointerup', (e) => {
+    const drop = (e) => {
       if (!this.dragging) return;
       this.dragging = false;
       tl.classList.remove('drag');
-      this.seek(at(e));
-    });
+      if (e.type === 'pointerup') this.seek(at(e)); else this.update();
+      this.poke();
+    };
+    tl.addEventListener('pointerup', drop);
+    tl.addEventListener('pointercancel', drop);
   }
 
   paint(t) {
-    const d = this.dur() || 1;
-    const p = `${Math.min(100, (t / d) * 100)}%`;
+    const d = this.dur() || 1, p = `${Math.min(100, (t / d) * 100)}%`;
     $('.done', this.root).style.width = p;
     $('.knob', this.root).style.left = p;
+    $('[data-now]', this.root).textContent = fmtDuration(t);
+    $('[data-left]', this.root).textContent = this.dur() ? `−${fmtDuration(Math.max(0, d - t))}` : '';
   }
 
   update() {
-    const v = this.video;
-    const r = this.root;
-    const t = v.currentTime || 0;
-    const d = this.dur();
+    const v = this.video, r = this.root, t = this.now(), d = this.dur();
     if (!this.dragging) this.paint(t);
     let buf = 0;
     for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= t + 1) buf = Math.max(buf, v.buffered.end(i));
     $('.buf', r).style.width = `${d ? Math.min(100, (buf / d) * 100) : 0}%`;
-    $('.time', r).textContent = `${fmtDuration(t)} / ${fmtDuration(d)}`;
-    $('.chap', r).textContent = this.chapterAt(t)?.title || '';
-    $('[data-toggle]', r).innerHTML = v.paused ? ico.play : ico.pause;
+    const tl = $('.tl', r);
+    tl.setAttribute('aria-valuemax', Math.round(d));
+    tl.setAttribute('aria-valuenow', Math.round(t));
+    tl.setAttribute('aria-valuetext', fmtDuration(t));
+    const b = this.b('toggle');
+    if (b.dataset.paused !== String(v.paused)) { b.dataset.paused = v.paused; b.innerHTML = v.paused ? ic.play : ic.pause; b.dataset.tip = v.paused ? 'Play (Space)' : 'Pause (Space)'; b.setAttribute('aria-label', v.paused ? 'Play' : 'Pause'); }
     this.updateSkip(t);
   }
 
-  // updateSkip shows "Skip Recap" or "Skip Intro" inside those, and at the
-  // credits either the next-episode popup or "Skip Credits". An episode
-  // with no credits marker gets the popup over its last seconds instead.
+  // What the title has decides which buttons there are.
+  buttons() {
+    this.b('chapters').hidden = !this.chapters.length;
+    this.b('audio').hidden = !(this.res.info?.audio?.length > 1);
+    this.b('subs').hidden = !(this.res.subtitles?.length || this.res.onlineSubtitles);
+  }
+
+  // Menus open over the bar, and the controls stay up under them.
+  open(b, items, opts = {}) { return menu(b, items, { align: 'right', width: 264, onClose: () => this.poke(), ...opts }); }
+
+  chaptersMenu(b) {
+    const cur = this.chapterAt(this.now());
+    this.open(b, this.chapters.map((c, i) => ({ label: c.title || `Chapter ${i + 1}`, on: c === cur, trail: fmtDuration(c.start), run: () => this.seek(c.start) })), { title: 'Chapters' });
+  }
+
+  audioMenu(b) {
+    const on = this.res.decision?.audioIndex ?? this.res.info.audio[0]?.typeIndex;
+    this.open(b, this.res.info.audio.map((s) => ({ label: languageName(s.language) || s.title || `Track ${s.typeIndex + 1}`, detail: trackDetail(s), on: s.typeIndex === on, run: () => { if (s.typeIndex === on) return; this.audioIndex = s.typeIndex; this.reload(); } })), { title: 'Audio' });
+  }
+
+  versionMenu(b) {
+    const vs = this.res?.versions || [], q = qualities.find(([k]) => k === this.quality) || qualities[0];
+    const pick = (id) => { this.fileId = id; this.pinnedFile = !!id; this.audioIndex = undefined; this.subsPicked = undefined; this.reload(); };
+    this.open(b, [
+      { label: 'Quality', icon: 'gauge', trail: q[1], sub: () => qualities.map(([k, l]) => ({ label: l, on: k === this.quality, run: () => {
+        this.quality = k;
+        lsSet('wrentv.quality', k);
+        if (!this.pinnedFile) this.fileId = undefined;
+        this.reload();
+      } })) },
+      ...(vs.length ? ['-', { head: 'Version' }] : []), ...vs.map((v) => ({ label: v.label || 'Version', on: v.id === this.res.fileId, badge: this.fresh?.has(v.id) ? 'New' : '', run: () => { if (v.id !== this.res.fileId) pick(v.id); } })),
+      ...(this.canLook() ? ['-', { label: this.looking ? 'Looking for new versions…' : 'Look for new versions', detail: 'If none of these is right, or won’t play', icon: 'refresh', disabled: this.looking, run: () => this.lookForVersions() }] : []),
+    ], { width: 290 });
+  }
+  canLook() { return !!(state.server?.streaming && state.limits?.canStream); }
+
+  async lookForVersions(say = (t, ms) => this.note(t, ms)) {
+    if (this.looking) return;
+    this.looking = true;
+    const before = new Set((this.res?.versions || []).map((v) => v.id));
+    say('Looking for new versions…', 0);
+    try {
+      await api(`/api/items/${this.itemId}/find-versions`, { method: 'POST' });
+      let found = [], misses = 0;
+      while (!this.closed && misses < 6) {
+        await new Promise((ok) => setTimeout(ok, 2000));
+        const d = await api(`/api/items/${this.itemId}/versions`).catch(() => null);
+        if (!d) { misses++; continue; }
+        misses = 0;
+        found = (d.versions || []).filter((v) => !before.has(v.id));
+        if (this.res) this.res.versions = d.versions || [];
+        this.fresh = new Set(found.map((v) => v.id));
+        if (!d.looking) break;
+      }
+      say(found.length ? `Found ${found.length} new version${found.length === 1 ? '' : 's'}.` : 'Nothing new was found. You have the best there is right now.', 8000);
+    } catch (e) { say(e.status === 404 || e.status === 405 ? 'This server needs an update to look for new versions.' : e.message, 5000); }
+    this.looking = false;
+  }
+
+  // note says something at the top of the picture for a while, 0 until the next.
+  note(text, ms = 3000, busy = false) {
+    clearTimeout(this.noteTimer);
+    $('.p-note', this.root)?.remove();
+    if (!text) return;
+    this.root.append(el(`<div class="p-note" role="status">${busy ? '<span class="spinner tiny"></span>' : ''}${esc(text)}</div>`));
+    if (ms) this.noteTimer = setTimeout(() => $('.p-note', this.root)?.remove(), ms);
+  }
+
+  // updateSkip shows "Skip recap" or "Skip intro" inside those, and at the
+  // credits either the next-episode card or "Skip credits". An episode with
+  // no credits marker gets the card over its last seconds instead.
   updateSkip(t) {
     const credits = this.markers.credits || this.closingStretch();
     const inCredits = credits && t >= credits.start && t < credits.end - 1 && !this.dismissed.has('credits');
-    let btn = $('.skip', this.root);
-    for (const [kind, label] of [['recap', 'Skip Recap'], ['intro', 'Skip Intro']]) {
+    const btn = $('.skip', this.root);
+    for (const [kind, label] of [['recap', 'Skip recap'], ['intro', 'Skip intro']]) {
       const m = this.markers[kind];
-      if (m && t >= m.start && t < m.end - 1 && !this.dismissed.has(kind)) {
-        if (!btn || btn.dataset.kind !== kind) {
+      if (m && t >= m.start && t < m.end - 1) {
+        if (btn?.dataset.kind !== kind) {
           btn?.remove();
-          const b = el(`<button class="skip" data-kind="${kind}" title="S">${label}</button>`);
+          const b = el(`<button type="button" class="btn primary skip" data-kind="${kind}" title="S">${label}</button>`);
           b.onclick = () => { this.seek(m.end); b.remove(); };
           this.root.append(b);
         }
@@ -451,7 +500,10 @@ class Player {
     if (btn?.dataset.kind === 'recap' || btn?.dataset.kind === 'intro') btn.remove();
     if (!inCredits) {
       if (btn?.dataset.kind === 'credits') btn.remove();
-      if (credits && t < credits.start) this.creditsShown = false; // seeked back: offer again
+      if (credits && t < credits.start) { // seeked back: offer again
+        this.creditsShown = false;
+        if (!this.ended_) $('.next-card', this.root)?.remove();
+      }
       return;
     }
     if (this.creditsShown) return;
@@ -461,13 +513,11 @@ class Player {
         if (next) this.showUpNext(next, { atCredits: !credits.guessed });
         else if (!credits.guessed) this.showSkipCredits();
       });
-    } else {
-      this.showSkipCredits();
-    }
+    } else this.showSkipCredits();
   }
 
   // closingStretch stands in for unmarked credits on an episode: the last
-  // stretch, when the next-episode popup is offered.
+  // stretch, when the next-episode card is offered.
   closingStretch() {
     const d = this.dur();
     if (this.item?.kind !== 'episode' || d < 300) return null;
@@ -476,103 +526,181 @@ class Player {
 
   showSkipCredits() {
     if ($('.skip', this.root) || this.closed) return;
-    const btn = el('<button class="skip" data-kind="credits" title="S">Skip Credits</button>');
+    const btn = el('<button type="button" class="btn primary skip" data-kind="credits" title="S">Skip credits</button>');
     btn.onclick = async () => {
       btn.remove();
       this.dismissed.add('credits');
-      // Skipping the credits finishes the title.
-      const d = this.dur();
-      await api(`/api/items/${this.itemId}/progress`, { method: 'POST', body: { position: d, duration: d } }).catch(() => {});
+      await this.finish(); // skipping the credits finishes the title
       this.close();
     };
     this.root.append(btn);
   }
-
-  toggleChapters(force) {
-    const r = this.root;
-    const open = $('.chapters', r);
-    open?.remove();
-    if (open?.dataset.panel === 'chapters' || force === false) return;
-    const t = this.video.currentTime;
-    const cur = this.chapterAt(t);
-    const menu = el(`<div class="chapters" data-panel="chapters"><h3>Chapters</h3>${this.chapters.map((c, i) => `<button data-i="${i}" class="${c === cur ? 'cur' : ''}">
-      <span class="ts">${fmtDuration(c.start)}</span><span class="t">${esc(c.title || `Chapter ${i + 1}`)}</span></button>`).join('')}</div>`);
-    for (const b of $$('button', menu)) b.onclick = () => { this.seek(this.chapters[Number(b.dataset.i)].start); menu.remove(); };
-    r.append(menu);
-    $('.cur', menu)?.scrollIntoView({ block: 'center' });
+  finish() {
+    const d = this.dur();
+    return api(`/api/items/${this.itemId}/progress`, { method: 'POST', body: { position: d, duration: d } }).catch(() => {});
   }
 
-  // ---------- tracks
+  // ---------- subtitles
 
-  fillTracks() {
-    const info = this.res.info || {};
-    this.fillVersions();
-    const a = $('[data-audio]', this.root);
-    const audio = info.audio || [];
-    a.innerHTML = audio.map((s) => `<option value="${s.typeIndex}">${esc(trackLabel(s))}</option>`).join('');
-    a.value = String(this.res.decision?.audioIndex ?? audio[0]?.typeIndex ?? '');
-    a.hidden = audio.length < 2;
+  // pickTracks keeps the viewer's choice across reloads (a change of quality);
+  // otherwise it's the track the server picked from their settings.
+  pickTracks() {
     const subs = this.res.subtitles || [];
-    const sel = $('[data-subs]', this.root);
-    const prev = sel.value;
-    const text = subs.filter((s) => s.url);
-    sel.innerHTML = `<option value="">Subtitles off</option>` + subs.map((s) => s.url
-      ? `<option value="${s.index}">${esc(trackLabel(s))}</option>`
-      : `<option value="${s.index}" disabled>${esc(trackLabel(s))} (picture, app only)</option>`).join('')
-      + (this.res.onlineSubtitles ? '<option value="online">Search online…</option>' : '');
-    // Keep the viewer's choice across reloads (quality changes); otherwise use
-    // the track the server picked from their subtitle language setting.
-    const pick = this.subsPicked ? prev : String(this.res.subtitleIndex ?? -1);
-    sel.value = text.some((s) => String(s.index) === pick) ? pick : '';
-    sel.hidden = !subs.length && !this.res.onlineSubtitles;
+    const want = this.subsPicked !== undefined ? this.subsPicked : this.res.subtitleIndex ?? -1;
+    this.subs = subs.find((s) => s.index === want && s.url) || null;
   }
 
-  selectSubs(index) {
-    this.subsValue = index;
+  // startSubs has the server find or check what's to be on, once it's playing.
+  startSubs() {
+    if (this.subsPicked !== undefined || !this.res.onlineSubtitles) return;
+    const own = (this.res.subtitles || []).find((s) => s.index === this.res.subtitleIndex);
+    // A browser can't show subtitles that are pictures, so text ones are found.
+    const lang = this.res.autoSubtitles || (own && !own.url && !own.forced ? own.language : '');
+    if (lang) this.findSubs(lang, own?.url && !own.forced && own.index < ONLINE ? { track: own.index } : {});
+  }
+
+  noteAuto(text, { busy = true, ms = 0 } = {}) {
+    if (text === this.autoNote) return;
+    this.autoNote = text;
+    if (text || $('.p-note', this.root)) this.note(text, ms, busy);
+  }
+
+  // findSubs has the server find subtitles that fit, and says what it's doing.
+  // The video never waits for it.
+  async findSubs(lang, { track, wrong = false } = {}) {
+    const sid = this.sid, gen = (this.autoGen = (this.autoGen || 0) + 1);
+    if (!sid) return;
+    const stale = () => this.closed || gen !== this.autoGen || sid !== this.sid;
+    const url = `/api/items/${this.itemId}/subtitles/auto`, name = languageName(lang);
+    const say = (t, o) => this.noteAuto(t, o);
+    this.autoLang = lang;
+    this.finding = true;
+    if (wrong) say('Finding a better match…');
+    let tried = wrong, misses = 0, a = null;
+    try { a = await api(url, { method: 'POST', body: { sessionId: sid, language: lang, track, wrong } }); } catch {
+      // A server from before this: whatever shows stays.
+      if (stale()) return;
+      this.finding = false;
+      return wrong ? say('Another match couldn’t be looked for.', { busy: false, ms: 4000 }) : say(null);
+    }
+    const show = (t) => {
+      if (!t || (this.subs?.index === t.index && this.autoOn)) return;
+      const list = (this.res.subtitles ||= []), i = list.findIndex((s) => s.index === t.index);
+      if (i < 0) list.push(t); else list[i] = t;
+      if (!t.url) return;
+      this.autoOn = true;
+      this.showSubs(t);
+      this.buttons();
+    };
+    const drop = () => { if (this.subs && (this.autoOn || this.subs.index >= ONLINE)) this.showSubs(null); this.autoOn = false; };
+    while (!stale()) {
+      if (a.state === 'loading') say(`Loading ${name} subtitles…`);
+      else if (a.state === 'searching') { if (!tried) say(track == null ? `Finding ${name} subtitles…` : 'Those didn’t load. Finding the best match online…'); }
+      else if (a.state === 'checking') { show(a.track); say('Checking they fit this version…'); }
+      else if (a.state === 'retrying') { drop(); if (!wrong) say('Those don’t line up. Trying another…'); tried = true; }
+      else if (a.state === 'on') { show(a.track); say(`${name} subtitles are on`, { busy: false, ms: 2200 }); }
+      else if (a.state === 'none') { drop(); say(a.message || 'No subtitles were found.', { busy: false, ms: 5000 }); }
+      else say(null);
+      if (a.done) break;
+      await new Promise((ok) => setTimeout(ok, 1000));
+      if (stale()) return;
+      const n = await api(`${url}?${new URLSearchParams({ sid, lang })}`).catch(() => null);
+      misses = n ? 0 : misses + 1;
+      if (misses > 10) { say(null); break; }
+      a = n || a;
+    }
+    if (!stale()) this.finding = false;
+  }
+
+  // The viewer turned a track on, or subtitles off.
+  chooseSubs(t) {
+    this.autoGen = (this.autoGen || 0) + 1;
+    this.finding = this.autoOn = false;
+    this.autoLang = null;
+    this.noteAuto(null);
+    this.subsPicked = t ? t.index : -1;
+    this.showSubs(t);
+    if (t && t.index < ONLINE && t.language && !t.forced && this.res.onlineSubtitles) this.findSubs(t.language, { track: t.index });
+  }
+
+  wrongSubs() {
+    const lang = this.autoLang || this.subs?.language || state.prefs?.subtitleLanguage || 'en';
+    this.showSubs(null);
+    this.autoOn = false;
+    this.subsPicked = undefined;
+    this.findSubs(lang, { wrong: true });
+  }
+
+  subsMenu(b) {
+    const mine = state.prefs?.subtitleLanguage || navigator.language.split('-')[0] || 'en';
+    const all = this.res.subtitles || [], isOn = (s) => this.subs?.index === s.index, online = (s) => s.index >= ONLINE;
+    const own = all.filter((s) => !online(s) && !s.forced && s.url);
+    // The file's own switch to one from online by themselves when they don't
+    // work, so those are only listed for a language the file lacks, or while on.
+    const listed = all.filter((s) => !online(s) || isOn(s) || !own.some((o) => sameLang(o.language, s.language)));
+    const row = (s) => ({ label: `${languageName(s.language) || s.title || 'Subtitles'}${s.forced ? ' (forced)' : ''}`,
+      detail: online(s) ? ['Found online', s.title].filter(Boolean).join(' · ') : s.url ? ['In this file', s.title].filter(Boolean).join(' · ') : 'In this file, as pictures, which browsers can’t show',
+      on: isOn(s), disabled: !s.url, run: () => this.chooseSubs(s) });
+    const first = listed.filter((s) => sameLang(s.language, mine)), rest = listed.filter((s) => !sameLang(s.language, mine));
+    const usable = first.some((s) => s.url && !s.forced);
+    this.open(b, [
+      { head: `Subtitles · Default: ${languageName(mine)}` }, ...first.map(row),
+      !usable && this.res.onlineSubtitles && { label: languageName(mine), detail: this.finding ? 'Finding the best match…' : 'Finds the best match online', on: false, run: () => { this.subsPicked = undefined; this.findSubs(mine); } },
+      ...rest.filter(isOn).map(row), { label: 'Off', on: !this.subs, run: () => this.chooseSubs(null) }, '-',
+      this.subs && this.res.onlineSubtitles && { label: 'Wrong subtitles? Try another', icon: 'switch', run: () => this.wrongSubs() },
+      { label: 'Subtitle style', icon: 'subs', trail: ' ', sub: () => [{ html: '<div class="style-in"></div>', bind: (n) => this.styleMenu(n) }] },
+      rest.length && { label: 'More languages', icon: 'tag', trail: String(rest.length), sub: () => rest.map(row) },
+    ].filter(Boolean), { width: 290 });
+  }
+
+  styleMenu(n) {
+    const draw = () => {
+      n.innerHTML = `<div class="style-in">${styleRows(true)}${isUsual() ? '' : '<div class="ln"><span></span><button type="button" class="btn small" data-reset>Reset</button></div>'}</div>`;
+      bindStyle(n);
+      const reset = $('[data-reset]', n);
+      if (reset) reset.onclick = (e) => { e.stopPropagation(); resetStyle(); draw(); };
+    };
+    draw();
+    // A line to look at while there's nothing being said.
+    this.caption.sample = 'This is how subtitles will look';
+    this.caption.draw(true);
+    const t = setInterval(() => { if (n.isConnected) return; clearInterval(t); this.caption.sample = ''; this.caption.draw(true); }, 200);
+  }
+
+  // showSubs puts a track's lines over the picture.
+  showSubs(sub) {
+    this.subs = sub?.url ? sub : null;
     const gen = (this.subsGen = (this.subsGen || 0) + 1);
     clearTimeout(this.subsTimer);
-    const v = this.video;
-    if (!this.cueTrack) {
-      this.cueTrack = v.addTextTrack('subtitles', 'Subtitles');
-    }
-    const track = this.cueTrack;
-    for (const c of [...(track.cues || [])]) track.removeCue(c);
-    for (const t of v.textTracks) if (t !== track) t.mode = 'disabled';
-    const sub = (this.res?.subtitles || []).find((s) => String(s.index) === String(index) && s.url);
-    track.mode = sub ? 'showing' : 'disabled';
-    if (!sub) return;
-    const shown = new Set();
+    this.cues = new Map();
+    this.caption.set([]);
+    this.b('subs').classList.toggle('on', !!this.subs);
+    if (!this.subs) return;
+    const v = this.video, online = sub.index >= ONLINE;
     const load = async () => {
       let complete = true;
       try {
-        const r = await fetch(abs(sub.url) + (sub.url.includes('?') ? '&' : '?') + 'partial=1&at=' + Math.floor(v.currentTime || this.place || 0), { cache: 'no-store' });
+        const r = await fetch(abs(sub.url) + (sub.url.includes('?') ? '&' : '?') + 'partial=1&at=' + Math.floor(this.asked ?? (v.currentTime || this.place || 0)), { cache: 'no-store' });
         if (!r.ok) throw new Error(r.status);
         complete = r.headers.get('X-Subtitle-Complete') !== 'false';
-        // A subtitle-site download comes whole each time, its timing closer to
-        // the file's as the server reads further: it replaces what's shown.
-        const online = sub.index >= 10000;
         const cues = parseVTT(await r.text(), complete || online);
         if (gen !== this.subsGen) return;
-        if (online) {
-          for (const c of [...(track.cues || [])]) track.removeCue(c);
-          shown.clear();
-        }
-        // The lines around the viewer come before the ones leading up to them.
-        for (const c of cues) {
-          const key = c.start.toFixed(1) + c.text;
-          if (shown.has(key)) continue;
-          shown.add(key);
-          try { track.addCue(new VTTCue(c.start, c.end, c.text)); } catch {}
-        }
-      } catch {
-        complete = false;
-      }
+        // One from a subtitle site comes whole each time, its timing closer to
+        // the file's as the server reads further: it replaces what's shown.
+        if (online) this.cues.clear();
+        for (const c of cues) this.cues.set(c.start.toFixed(1) + c.text, c);
+        this.caption.set([...this.cues.values()]);
+      } catch { complete = false; }
       // Large files on network storage take minutes to convert: show what's
       // ready and keep fetching the rest.
+      this.subsPartial = !complete;
       if (!complete && gen === this.subsGen) this.subsTimer = setTimeout(load, 5000);
     };
+    this.loadSubs = load;
     load();
   }
+  // After a jump, the lines there are asked for without waiting their turn.
+  nearSubs() { if (this.subsPartial) { clearTimeout(this.subsTimer); this.subsTimer = setTimeout(this.loadSubs, 300); } }
 
   // gone: the server no longer has this session. Its owner stopped it (the
   // progress answer says why), or it restarted or has another version ready.
@@ -580,7 +708,7 @@ class Player {
     const reported = await this.report(true);
     if (reported === 'stopped') return;
     if (reported === 'away') return this.waitOut(() => this.reload());
-    if (!this.recover()) this.setWait('Playback failed: ' + why, true);
+    if (!this.recover()) this.fail('Playback failed: ' + why);
   }
 
   // broke handles an error on a stream the browser plays by itself (the file, or
@@ -602,9 +730,9 @@ class Player {
       if (state === 'away') await this.waitOut(() => this.attach(abs(res.url), at));
       // A network error partway through is the stream breaking, not the browser.
       else if (at > 0 && (state === 'gone' || err.code === MediaError.MEDIA_ERR_NETWORK)) {
-        if (!this.recover()) this.setWait('Playback failed: ' + why, true);
+        if (!this.recover()) this.fail('Playback failed: ' + why);
       } else {
-        this.setWait(`This browser can't play this stream (${err.message || 'error ' + err.code}). Try a lower quality.`, true);
+        this.fail(`This browser can't play this stream (${err.message || 'error ' + err.code}). Try a lower quality.`);
       }
     } finally { if (this.breaking === sid) this.breaking = null; }
   }
@@ -632,7 +760,7 @@ class Player {
     try {
       const back = await this.serverBack(abs(res.url));
       if (stale()) return;
-      if (!back) return this.setWait("Can't reach the server.", true);
+      if (!back) return this.fail("Can't reach the server.");
       const state = await this.streamState(abs(res.url));
       if (stale()) return;
       if (state !== 'gone') return resume();
@@ -675,20 +803,39 @@ class Player {
 
   async reload() {
     // Until the picture is back the video says 0: keep the place it had.
-    const at = this.video.currentTime || this.place || 0;
+    const at = this.now() || this.place || 0;
     this.place = at;
+    this.asked = null;
     await this.stopSession();
     await this.play(at);
   }
 
-  setWait(msg, isError = false) {
-    const w = $('.wait', this.root);
+  setWait(msg) {
+    const w = $('.p-wait', this.root);
+    $('.p-err', this.root)?.remove();
     w.hidden = !msg;
-    if (!msg) return;
-    $('.spinner', w).hidden = isError;
-    const m = $('.msg', w);
-    m.textContent = msg;
-    m.className = 'msg ' + (isError ? 'error' : 'muted');
+    if (msg) $('.msg', w).textContent = msg;
+  }
+
+  // fail says why it can't be played, and what might help.
+  fail(why) {
+    this.setWait(null);
+    const r = this.root;
+    r.classList.remove('idle', 'buffering');
+    const box = el(`<div class="p-err">${ic.warn.replace('<svg', '<svg class="big"')}<h2>Can’t play this right now</h2><p>${esc(why)}</p><div class="actions"><button type="button" class="btn primary" data-x="again">${ic.refresh}Try again</button>
+      ${(this.res?.versions?.length || 0) > 1 ? '<button type="button" class="btn" data-x="other">Try another version</button>' : ''}${this.canLook() ? '<button type="button" class="btn" data-x="look">Look for new versions</button>' : ''}</div><p class="small" role="status">&nbsp;</p></div>`);
+    box.onclick = (e) => {
+      const b = e.target.closest('[data-x]');
+      if (!b) return;
+      if (b.dataset.x === 'look') { b.disabled = true; this.lookForVersions((t) => { $('[role=status]', box).textContent = t; }).then(() => { b.disabled = false; }); return; }
+      if (b.dataset.x === 'other') {
+        const vs = this.res.versions, i = vs.findIndex((v) => v.id === this.res.fileId);
+        this.fileId = vs[(i + 1) % vs.length].id;
+        this.pinnedFile = true;
+      } else if (this.res?.fileId) this.failed = this.res.fileId;
+      this.reload();
+    };
+    $('.p-wait', r).after(box);
   }
 
   mediaError() {
@@ -721,7 +868,7 @@ class Player {
     this.video.pause();
     this.video.removeAttribute('src');
     this.video.load();
-    this.setWait(msg || 'The server owner stopped this stream.', true);
+    this.fail(msg || 'The server owner stopped this stream.');
   }
 
   // ---------- up next
@@ -749,48 +896,44 @@ class Player {
     this.report(true);
     this.ended_ = true;
     if (this.item?.kind !== 'episode') return;
-    // A credits popup still up gives way to the end screen's countdown.
-    $('.upnext', this.root)?.remove();
+    // A credits card still up gives way to the end's countdown.
+    $('.next-card', this.root)?.remove();
     const next = await this.nextEpisode();
     if (next && !this.closed) this.showUpNext(next, { atCredits: false });
   }
 
-  // showUpNext pops up the next episode. At the credits it waits for the
-  // viewer (credit markers can land early); once the video is over it
-  // starts the next one after a short countdown.
+  // showUpNext offers the next episode. At the credits it waits for the
+  // viewer (credit markers can land early); once the video is over it starts
+  // the next one after a short countdown.
   showUpNext(next, { atCredits }) {
-    if (this.closed || $('.upnext', this.root)) return;
+    if (this.closed || $('.next-card', this.root)) return;
     $('.skip', this.root)?.remove();
-    const card = el(`<div class="upnext"><div class="thumb">${next.stillPath ? `<img src="${img(next.stillPath, 'w300')}" alt="">` : ''}</div>
-      <div style="min-width:0"><div class="small muted">${atCredits || !this.ended_ ? 'Up next' : 'Next episode in <b data-n>10</b>'}</div>
-      <div style="font-weight:650">S${next.seasonNumber} · E${next.episodeNumber} — ${esc(next.title)}</div>
-      <div class="actions" style="margin-top:10px"><button class="btn primary small" data-go>Next Episode</button>
-      <button class="btn small" data-x>${atCredits ? 'Watch Credits' : 'Dismiss'}</button></div></div></div>`);
+    const counting = !atCredits && this.ended_;
+    const card = el(`<div class="next-card"><div class="still">${next.stillPath ? `<img src="${img(next.stillPath, 'w500')}" alt="">` : ''}</div>
+      <div class="tx"><div class="up">Up next</div><b>${esc(next.title)}</b><small>S${next.seasonNumber} · E${next.episodeNumber}${next.runtimeMin ? ` · ${next.runtimeMin} min` : ''}</small>
+      <div class="actions"><button type="button" class="btn primary small" data-go>${ic.play}<span>${counting ? 'Play in 10' : 'Play'}</span></button>
+      <button type="button" class="btn small" data-x>${atCredits ? 'Watch credits' : 'Not now'}</button></div></div></div>`);
     this.root.append(card);
-    let timer;
-    if (!atCredits && this.ended_) {
+    let timer = 0;
+    const go = () => {
+      clearInterval(timer);
+      this.finish(); // moving on counts as finishing this episode
+      openPlayer(next.id, { ...this.opts, start: undefined, resume: true, fileId: undefined });
+    };
+    if (counting) {
       let n = 10;
       timer = setInterval(() => {
         // Closed, dismissed, or seeked back into the episode: stop.
         if (this.closed || !card.isConnected || !this.video.ended) {
           clearInterval(timer);
           if (!this.closed && card.isConnected) card.remove();
-          this.ended_ = false;
+          this.ended_ = this.creditsShown = false;
           return;
         }
-        n--;
-        const b = $('[data-n]', card);
-        if (b) b.textContent = n;
-        if (n <= 0) go();
+        if (--n <= 0) return go();
+        $('[data-go] span', card).textContent = `Play in ${n}`;
       }, 1000);
     }
-    const go = () => {
-      clearInterval(timer);
-      // Moving on counts as finishing this episode.
-      const d = this.dur();
-      api(`/api/items/${this.itemId}/progress`, { method: 'POST', body: { position: d, duration: d } }).catch(() => {});
-      openPlayer(next.id, { ...this.opts, start: undefined, resume: true, fileId: undefined });
-    };
     $('[data-go]', card).onclick = go;
     $('[data-x]', card).onclick = () => { clearInterval(timer); card.remove(); this.dismissed.add('credits'); };
   }
@@ -799,11 +942,12 @@ class Player {
 
   // toggleStats shows what's playing and how, refreshed every second.
   toggleStats() {
-    const open = $('.play-stats', this.root);
+    const open = $('.p-stats', this.root);
     clearInterval(this.statsTimer);
-    if (open) { open.remove(); return; }
-    const box = el('<div class="play-stats"><button class="x" title="Close (I)">×</button><dl></dl></div>');
-    $('.x', box).onclick = () => this.toggleStats();
+    this.b('stats').classList.toggle('on', !open);
+    if (open) return open.remove();
+    const box = el(`<div class="p-stats"><h3>Stats<button type="button" class="rb sm" aria-label="Close">${ic.close}</button></h3><dl></dl></div>`);
+    $('button', box).onclick = () => this.toggleStats();
     this.root.append(box);
     const draw = () => { if (box.isConnected) $('dl', box).innerHTML = this.statsRows().map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join(''); };
     draw();
@@ -836,6 +980,7 @@ class Player {
       ['Buffer ahead', `${ahead.toFixed(1)} s`],
       ['Dropped frames', q ? `${q.droppedVideoFrames} of ${q.totalVideoFrames}` : ''],
       ['Connection', this.hls?.bandwidthEstimate ? mbps(this.hls.bandwidthEstimate) : ''],
+      ['Subtitles', this.subs ? trackLabel(this.subs) : 'Off'],
       ['Skip markers', r.markers?.source || 'none'],
       ['Why', (d.reasons || []).join('; ')],
     ];
@@ -846,112 +991,54 @@ class Player {
 
   // toggleEpisodes opens the season's episodes in a row under the controls,
   // with the show's other seasons above it, or closes it.
-  async toggleEpisodes(seasonId) {
-    const r = this.root;
+  async toggleEpisodes() {
     const it = this.item;
-    let shelf = $('.ep-shelf', r);
-    if (shelf && !seasonId) return this.closeEpisodes();
-    if (!it || it.kind !== 'episode') return;
-    $('.chapters', r)?.remove();
-    if (!shelf) {
-      shelf = el('<div class="ep-shelf"><div class="muted small">Loading…</div></div>');
-      $('.controls', r).append(shelf);
-      $('[data-episodes]', r).classList.add('on');
-    }
-    try {
-      const [seasons, eps] = await Promise.all([
-        this.seasons || api(`/api/items/${it.showId}/children`).then((x) => (this.seasons = x.filter((s) => s.kind === 'season'))),
-        api(`/api/items/${seasonId || it.parentId}/children`),
-      ]);
-      if (!shelf.isConnected) return;
-      const cur = seasonId || it.parentId;
-      shelf.innerHTML = (seasons.length > 1 ? `<div class="seasons">${seasons.map((s) =>
-        `<button class="chip ${s.id === cur ? 'on' : ''}" data-season="${esc(s.id)}">${esc(s.title || 'Season ' + s.seasonNumber)}</button>`).join('')}</div>` : '')
-        + `<div class="row">${eps.map((e) => {
-          const p = e.progress;
-          const part = p && !p.watched && p.position > 0 && p.duration > 0 ? Math.min(100, (p.position / p.duration) * 100) : 0;
-          return `<button data-id="${esc(e.id)}" class="ep ${e.id === this.itemId ? 'cur' : ''}">
-          <span class="still">${e.stillPath ? `<img src="${img(e.stillPath, 'w300')}" alt="" loading="lazy">` : ''}
-            ${e.id === this.itemId ? '<i class="playing">Playing</i>' : p?.watched ? '<i class="seen">✓</i>' : ''}
-            ${part && e.id !== this.itemId ? `<span class="prog"><span style="width:${part}%"></span></span>` : ''}</span>
-          <b>${e.episodeNumber}. ${esc(e.title)}</b>${e.runtimeMin ? `<span class="muted small">${e.runtimeMin} min</span>` : ''}</button>`;
-        }).join('')}</div>`;
-      for (const b of $$('[data-season]', shelf)) b.onclick = () => this.toggleEpisodes(b.dataset.season);
-      for (const b of $$('button[data-id]', shelf)) {
-        b.onclick = () => {
-          if (b.dataset.id === this.itemId) return this.closeEpisodes();
-          openPlayer(b.dataset.id, { ...this.opts, start: undefined, resume: true, fileId: undefined });
-        };
-      }
-      const at = $('.cur', shelf) || $('button[data-id]', shelf);
-      if (at) $('.row', shelf).scrollLeft = at.offsetLeft - 22;
-    } catch (e) {
-      if (shelf.isConnected) shelf.innerHTML = `<div class="error small">${esc(e.message)}</div>`;
-    }
+    if ($('.p-shelf', this.root)) return this.closeEpisodes();
+    if (it?.kind !== 'episode') return;
+    const { seasonStrip } = await import('./title.js');
+    let seasons = this.seasons;
+    try { seasons ||= this.seasons = (await api(`/api/items/${it.showId}/children`)).filter((s) => s.kind === 'season'); } catch { seasons = []; }
+    if (this.closed || $('.p-shelf', this.root)) return;
+    const strip = seasonStrip(seasons.length ? seasons : [{ id: it.parentId, seasonNumber: it.seasonNumber, title: '' }], { first: it.parentId, current: this.itemId, tag: 'Playing' });
+    const box = el('<div class="p-shelf"></div>');
+    box.append(strip);
+    // Here a whole card plays, and nothing opens a page.
+    box.addEventListener('click', (e) => {
+      const c = e.target.closest('.card[data-id]');
+      if (!c) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (c.dataset.id === this.itemId) return this.closeEpisodes();
+      openPlayer(c.dataset.id, { ...this.opts, start: undefined, resume: true, fileId: undefined });
+    }, true);
+    $('.p-bot', this.root).append(box);
+    this.root.classList.add('shelf-up');
+    this.b('episodes').classList.add('on');
+    this.caption.draw(true);
   }
 
   closeEpisodes() {
-    $('.ep-shelf', this.root)?.remove();
-    $('[data-episodes]', this.root)?.classList.remove('on');
+    $('.p-shelf', this.root)?.remove();
+    this.root.classList.remove('shelf-up');
+    this.b('episodes').classList.remove('on');
+    this.caption.draw(true);
+    this.poke();
   }
 
-  // ---------- online subtitles
-
-  // searchSubs looks the title up on the subtitle sites the server has keys
-  // for; a pick is fetched, kept for later plays, and turned on.
-  async searchSubs(lang) {
-    const r = this.root;
-    $('.chapters', r)?.remove();
-    const menu = el(`<div class="chapters wide" data-panel="subs"><div class="ep-head"><h3>Online subtitles</h3>
-      <input data-lang placeholder="Languages, e.g. en,fr" value="${esc(lang || '')}" aria-label="Languages"></div>
-      <div data-list><div class="muted small" style="padding:8px 10px">Searching…</div></div></div>`);
-    r.append(menu);
-    const input = $('[data-lang]', menu);
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') this.searchSubs(input.value.trim()); e.stopPropagation(); });
-    const list = $('[data-list]', menu);
-    try {
-      const d = await api(`/api/items/${this.itemId}/subtitles/online${lang ? '?lang=' + encodeURIComponent(lang) : ''}`);
-      if (!menu.isConnected) return;
-      const rs = d.results || [];
-      if (!rs.length) { list.innerHTML = '<div class="muted small" style="padding:8px 10px">Nothing found. Try other languages.</div>'; return; }
-      list.innerHTML = rs.map((x, i) => `<button data-i="${i}"><span class="ts">${esc((x.language || '?').toUpperCase())}</span>
-        <span class="t">${esc(x.name)}<span class="muted small" style="display:block">${x.matchesFile ? 'Matches your file · ' : ''}${esc(x.provider)}${x.downloads ? ` · ${x.downloads.toLocaleString()} downloads` : ''}${x.hearingImpaired ? ' · SDH' : ''}${x.machineTranslated ? ' · machine translated' : ''}</span></span></button>`).join('');
-      for (const b of $$('button', list)) b.onclick = () => this.fetchSub(rs[Number(b.dataset.i)], b, menu);
-    } catch (e) {
-      if (menu.isConnected) list.innerHTML = `<div class="error small" style="padding:8px 10px">${esc(e.message)}</div>`;
-    }
-  }
-
-  async fetchSub(x, btn, menu) {
-    btn.disabled = true;
-    btn.classList.add('cur');
-    try {
-      const t = await api(`/api/items/${this.itemId}/subtitles/online`, { method: 'POST', body: { ...x, sessionId: this.sid } });
-      if (this.closed || !this.res) return;
-      const subs = (this.res.subtitles ||= []);
-      if (!subs.some((s) => s.index === t.index)) subs.push(t);
-      this.subsPicked = true;
-      this.fillTracks();
-      $('[data-subs]', this.root).value = String(t.index);
-      this.selectSubs(String(t.index));
-      menu.remove();
-      toast('Subtitles on: ' + (t.title || t.language));
-    } catch (e) {
-      btn.disabled = false;
-      btn.classList.remove('cur');
-      toast(e.message, 6000);
-    }
-  }
-
+  // The whole of #player-root goes full screen, so the next episode can take
+  // this one's place in it.
   toggleFullscreen() {
     if (document.fullscreenElement) document.exitFullscreen();
-    else this.root.requestFullscreen?.() || this.video.webkitEnterFullscreen?.();
+    else if ($('#player-root').requestFullscreen) $('#player-root').requestFullscreen().catch(() => {});
+    else this.video.webkitEnterFullscreen?.();
   }
 
   async stopSession() {
     clearTimeout(this.subsTimer);
     clearTimeout(this.versionTimer);
     this.subsGen = (this.subsGen || 0) + 1;
+    this.autoGen = (this.autoGen || 0) + 1;
+    this.finding = this.autoOn = false;
     this.hls?.destroy();
     this.hls = null;
     this.video.removeAttribute('src');
@@ -963,62 +1050,38 @@ class Player {
     }
   }
 
-  async close(notify = true) {
+  // stay keeps full screen for whatever takes over.
+  async close(notify = true, stay = false) {
     if (this.closed) return;
-    this.report(true);
+    const told = this.report(true);
     this.closed = true;
     clearInterval(this.statsTimer);
-    document.removeEventListener('keydown', this.onKey);
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    clearTimeout(this.clicked);
+    closeMenu();
+    document.removeEventListener('keydown', this.onKey, true);
+    document.removeEventListener('fullscreenchange', this.onFull);
+    if (!stay && document.fullscreenElement) document.exitFullscreen().catch(() => {});
     this.pip?.stop();
-    await this.stopSession();
+    this.caption?.stop();
     this.root.remove();
-    document.body.style.overflow = '';
-    if (current === this) current = null;
+    if (current === this) { current = null; document.body.classList.remove('locked'); }
+    // The server hears where it stopped before the page asks.
+    await told.catch(() => {});
+    await this.stopSession();
     if (notify) this.opts.onClose?.();
   }
 }
 
-// Cues from a WebVTT file. A file still being written may end mid-cue, so the
-// last block is left for the next fetch unless the file is complete.
-function parseVTT(text, complete) {
-  const blocks = text.replace(/\r/g, '').split(/\n\n+/);
-  if (!complete) blocks.pop();
-  const time = (t) => {
-    const p = t.trim().split(':').map(Number);
-    return p.reduce((acc, x) => acc * 60 + x, 0);
-  };
-  const out = [];
-  for (const b of blocks) {
-    const lines = b.split('\n');
-    const at = lines.findIndex((l) => l.includes('-->'));
-    if (at < 0) continue;
-    const [a, z] = lines[at].split('-->');
-    const start = time(a), end = time(z.trim().split(/\s+/)[0]);
-    const body = lines.slice(at + 1).join('\n').trim();
-    if (body && end > start) out.push({ start, end, text: body });
-  }
-  return out;
+function trackDetail(s) {
+  let c = (s.codec || '').toUpperCase();
+  if (s.codec === 'eac3') c = s.profile?.includes('Atmos') ? 'Dolby Atmos' : 'Dolby Digital+';
+  else if (s.codec === 'truehd') c = s.profile?.includes('Atmos') ? 'TrueHD Atmos' : 'TrueHD';
+  else if (s.codec === 'ac3') c = 'Dolby Digital';
+  else if (s.codec === 'dts') c = s.profile || 'DTS';
+  const ch = s.channels ? (s.channels === 8 ? '7.1' : s.channels === 6 ? '5.1' : s.channels === 2 ? 'Stereo' : s.channels === 1 ? 'Mono' : `${s.channels} channels`) : '';
+  return [s.title, [c, ch].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
 }
-
-function trackLabel(s) {
-  const parts = [];
-  let lang = s.language && s.language !== 'und' ? s.language : '';
-  try { if (lang) lang = new Intl.DisplayNames([navigator.language], { type: 'language' }).of(lang) || lang; } catch {}
-  if (lang) parts.push(lang);
-  if (s.title) parts.push(s.title);
-  if (s.codec && s.channels !== undefined) {
-    let c = s.codec.toUpperCase();
-    if (s.codec === 'eac3') c = s.profile?.includes('Atmos') ? 'Dolby Atmos' : 'Dolby Digital+';
-    else if (s.codec === 'truehd') c = s.profile?.includes('Atmos') ? 'TrueHD Atmos' : 'TrueHD';
-    else if (s.codec === 'ac3') c = 'Dolby Digital';
-    else if (s.codec === 'dts') c = s.profile || 'DTS';
-    if (s.channels) c += ' ' + (s.channels === 8 ? '7.1' : s.channels === 6 ? '5.1' : s.channels === 2 ? 'Stereo' : s.channels + 'ch');
-    parts.push(c);
-  }
-  if (s.forced) parts.push('Forced');
-  return parts.join(' · ') || `Track ${s.index + 1}`;
-}
+const trackLabel = (s) => [languageName(s.language) || s.title || 'Subtitles', s.index >= ONLINE ? 'found online' : '', s.forced ? 'forced' : ''].filter(Boolean).join(' · ');
 
 window.addEventListener('beforeunload', () => current?.report(true));
 // A closed tab can't wait for close(), so the server is told as it goes.
@@ -1027,4 +1090,3 @@ window.addEventListener('pagehide', () => {
 });
 // Said while paused too, or the server takes a quiet player to be gone.
 setInterval(() => { if (current?.video?.paused && !current.video.ended) current.report(false); }, 10000);
-export { fmtDuration };

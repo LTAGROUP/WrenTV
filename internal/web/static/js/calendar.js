@@ -2,8 +2,10 @@
 // with the next two weeks beside it. A phone starts on the agenda, and its
 // month shows a dot for each release over the picked day's list.
 import { api, img } from './api.js';
-import { esc, $, $$, el, icons } from './ui.js';
-import { go, here, setTitle, canStream, lazyImg } from './app.js';
+import { esc, $, $$, el } from './ui.js';
+import { ic } from './kit.js';
+import { go, here, setTitle, canStream } from './app.js';
+import { lazyImg } from './cards.js';
 
 const day = (d) => { const [y, m, n] = d.split('-').map(Number); return new Date(y, m - 1, n); };
 const iso = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
@@ -74,7 +76,7 @@ export async function viewCalendar() {
   setTitle('Calendar');
   const q = new URLSearchParams(location.search);
   const today = iso(new Date());
-  const phone = innerWidth <= 720;
+  const phone = innerWidth <= 760;
   const asked = q.get('view') || store();
   const view = ['month', 'week', 'agenda'].includes(asked) ? (phone && asked === 'week' ? 'agenda' : asked) : phone ? 'agenda' : 'month';
   const types = KINDS.some(([k]) => k === q.get('types')) ? q.get('types') : 'all';
@@ -103,13 +105,13 @@ export async function viewCalendar() {
   const chip = (on, label, attr) => `<button type="button" class="chip${on ? ' on' : ''}" aria-pressed="${on}" ${attr}>${label}</button>`;
   const title = view === 'month' ? fmt(at, { month: 'long', year: 'numeric' })
     : `${fmt(span[0], { month: 'short', day: 'numeric' })} – ${fmt(span.at(-1), { month: 'short', day: 'numeric' })}`;
-  const node = el(`<div><div class="page-head"><h1>Calendar</h1></div>
-    <div class="chips">${['month', 'week', 'agenda'].map((v) => chip(v === view, v[0].toUpperCase() + v.slice(1), `data-v="${v}"`)).join('')}<span class="chips-gap"></span>
+  const node = el(`<div class="plain"><div class="page-head"><h1>Calendar</h1></div>
+    <div class="chips pad">${['month', 'week', 'agenda'].map((v) => chip(v === view, v[0].toUpperCase() + v.slice(1), `data-v="${v}"`)).join('')}<span class="chips-gap"></span>
       ${chip(!only, 'Everything', 'data-mine="0"')}${chip(only, 'My shows', 'data-mine="1"')}
       <select id="types" data-caption="Show">${KINDS.map(([k, l]) => `<option value="${k}"${k === types ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
-    <div class="cl${phone ? '' : ' with-next'}"><div class="cl-main"><div class="cl-bar"><h2>${esc(title)}</h2>
+    <div class="cl pad${phone ? '' : ' with-next'}"><div class="cl-main"><div class="cl-bar"><h2>${esc(title)}</h2>
       ${at === today ? '' : chip(false, 'Today', 'data-today')}
-      <button type="button" class="btn ghost" data-step="-1" aria-label="Earlier">‹</button><button type="button" class="btn ghost" data-step="1" aria-label="Later">›</button></div>
+      <button type="button" class="rb sm" data-step="-1" aria-label="Earlier">${ic.back}</button><button type="button" class="rb sm" data-step="1" aria-label="Later">${ic.fwd}</button></div>
       ${view === 'month' ? month(span, by, today, at) : view === 'week' ? week(span, by, today) : agenda(span, by, today)}</div>
       ${phone ? '' : `<aside class="cl-next"><h2>Up next</h2>${next.map((e) => open(e, 'cl-row', `<span class="cl-poster">${e.poster || e.show?.posterPath ? lazyImg(img(e.poster || e.show.posterPath, 'w154')) : ''}</span>
         <span class="cl-text"><small class="${e.date === today ? 'today' : ''}">${near(e.date, today) || fmt(e.date, { weekday: 'short', month: 'short', day: 'numeric' })}</small><b>${esc(name(e))}</b><small>${esc(detail(e))}</small></span>`, today)).join('')

@@ -395,12 +395,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	items, _, err := s.DB.QueryItems(r.Context(), db.ItemQuery{LibraryIDs: ids, Kind: "movie,show,episode", Search: q, Sort: "match", Limit: 60, UserID: principal(r).User.ID})
+	items, _, err := s.DB.QueryItems(r.Context(), db.ItemQuery{LibraryIDs: ids, Kind: "movie,show", Search: q, Sort: "match", Limit: 60, UserID: principal(r).User.ID})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.decorateEpisodes(r.Context(), items)
 	writeJSON(w, 200, nonNil(items))
 }
 

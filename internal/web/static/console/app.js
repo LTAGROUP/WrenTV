@@ -3,7 +3,7 @@
 import { html, render, useState, useEffect, useRef, useMemo, useRoute, useApi, api, state, go, cls, listenEvents, store } from './lib.js';
 import { Icon, Btn, Avatar, Asks, Toasts, Skeleton, Failed, Dot, Page } from './kit.js';
 import { NAV, PAGES, match } from './nav.js';
-import { saveSession, account, usingAccount, isSupabase } from '/js/api.js';
+import { saveSession, account, usingAccount, isSupabase, isFresh } from '/js/api.js';
 
 const toPlayer = (path) => location.replace('/watch' + path);
 const signIn = () => toPlayer('/?next=' + encodeURIComponent(location.pathname + location.search));
@@ -102,7 +102,11 @@ async function boot() {
   try { state.server = await api('/api/server'); } catch (e) { return say(e); }
   const s = state.session;
   if (!s || (!s.token && !(isSupabase() && s.access_token)) || (isSupabase() && state.server.setupRequired)) return signIn();
-  try { const me = await api('/api/me'); state.user = me.user; state.limits = me.limits || {}; } catch (e) { return [401, 403, 409].includes(e.status) ? signIn() : say(e); }
+  let me;
+  try { me = await api('/api/me'); state.user = me.user; state.limits = me.limits || {}; } catch (e) { return [401, 403, 409].includes(e.status) ? signIn() : say(e); }
+  // Only the main profile manages the server. The player asks for it, and who's
+  // watching first after signing in.
+  if (state.server.profiles && ((me.profile && !me.profile.main) || isFresh())) return signIn();
   // Viewers have no business here: the address they came for is in the player.
   if (!(state.user.isAdmin || ['owner', 'admin'].includes(state.user.role))) return toPlayer(location.pathname + location.search);
   root.innerHTML = '';

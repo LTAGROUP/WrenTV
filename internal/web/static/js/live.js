@@ -3,8 +3,9 @@
 // either shelves of games, the viewer's shows and channels and what's on by
 // kind, or filters and a grid of every channel's programmes with a now line.
 import { api, abs } from './api.js';
-import { esc, $, $$, el, toast, icons, pictureInPicture } from './ui.js';
-import { setTitle } from './app.js';
+import { esc, $, $$, el, toast, pictureInPicture } from './ui.js';
+import { ic, emptyState } from './kit.js';
+import { setTitle, isAdmin } from './app.js';
 
 const ROW = 68;          // guide row height, px
 const HALF = 1800;       // the guide moves half an hour at a time
@@ -130,9 +131,9 @@ export async function viewLive() {
     query: '',
   };
   if (!s.channels.length) {
-    return `<div class="empty"><h2>No channels</h2><p class="muted">Add channels in the server's web console.</p></div>`;
+    return `<div class="plain">${emptyState('live', 'No channels', isAdmin() ? 'Add channels in the server’s console.' : 'The server’s owner hasn’t added any channels yet.')}</div>`;
   }
-  const node = el(`<div class="live">
+  const node = el(`<div class="live plain">
     <div class="lv-title"><h1>Live TV</h1><div class="lv-tabs" role="group" aria-label="View"><button data-view="overview">${squares}Overview</button><button data-view="guide">${rowsIcon}Guide</button></div></div>
     <section class="lv-hero">
       <div class="lv-preview"><video muted playsinline></video><div class="lv-art"></div>
@@ -270,7 +271,7 @@ export async function viewLive() {
 
   // The toolbar sticks under the top bar, and the time ruler under both.
   function stick() {
-    const bar = $('.topbar')?.offsetHeight || 0;
+    const bar = $('.menu')?.offsetHeight || 0;
     node.style.setProperty('--tools-top', `${bar}px`);
     node.style.setProperty('--ruler-top', `${bar + $('.lv-tools', node).offsetHeight}px`);
   }
@@ -398,7 +399,7 @@ export async function viewLive() {
         ${p?.episode ? `<span>${esc(p.episode)}</span>` : ''}${cats.map((c) => `<span class="lv-cat">${esc(c)}</span>`).join('')}</div>
       ${on ? `<div class="lv-progress"><span style="width:${progress(p) * 100}%"></span></div>` : ''}
       ${p?.description ? `<p class="lv-desc">${esc(p.description)}</p>` : ''}
-      <div class="lv-actions"><button class="btn primary" data-a="watch">${icons.play}<span>${on || !p ? 'Watch live' : 'Watch channel'}</span></button>
+      <div class="lv-actions"><button class="btn primary" data-a="watch">${ic.play}<span>${on || !p ? 'Watch live' : 'Watch channel'}</span></button>
         <button class="btn ghost" data-fav="${esc(ch.id)}">${star(fav)}<span>${fav ? 'Favorite' : 'Add to favorites'}</span></button>
         ${p && !m ? `<button class="btn ghost${s.shows.has(showKey(p.title)) ? ' on' : ''}" data-follow="${esc(p.title)}"
           title="Its airings, on any channel, gather under Your shows on the overview">${s.shows.has(showKey(p.title)) ? `${checkIcon}<span>Following</span>` : `${plusIcon}<span>Follow show</span>`}</button>` : ''}</div>
@@ -644,7 +645,7 @@ export function openLive(start, listFn, { programs, onNow, onClose }) {
   let last = null;
   const ov = el(`<div class="lv-player" tabindex="-1">
     <video playsinline autoplay></video>
-    <div class="lv-p-top"><button class="lv-icon" data-a="close" title="Back to the guide (Esc)">${icons.back}</button>
+    <div class="lv-p-top"><button class="lv-icon" data-a="close" title="Back to the guide (Esc)">${ic.back}</button>
       <div class="lv-p-title"></div><button class="lv-icon" data-a="pip" title="Picture in picture">${pipIcon}</button>
       <button class="lv-icon" data-a="mute" title="Sound (M)">${speaker(false)}</button><button class="lv-icon" data-a="fs" title="Full screen (F)">${expand}</button></div>
     <div class="lv-p-msg" hidden></div>

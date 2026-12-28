@@ -6,7 +6,13 @@ const LS = {
 };
 
 export class ApiError extends Error {
-  constructor(status, message, field) { super(message); this.status = status; this.field = field; } // field: the setting that was refused
+  // more is what else the server answered with: field (the setting that was
+  // refused), pinRequired and retryAfter, or profileGone.
+  constructor(status, message, more) {
+    super(message);
+    this.status = status;
+    for (const k of ['field', 'pinRequired', 'retryAfter', 'profileGone']) this[k] = more?.[k];
+  }
 }
 
 export const state = {
@@ -15,6 +21,11 @@ export const state = {
   libraryIds: null,
   // local account: {token}; Wren TV account: {access_token, refresh_token, expires_at, user}
   session: LS.get('wrentv.session'),
+  // Set by the player once it knows a sign-in opens more than one profile, or
+  // one with a PIN: a refused token then goes back to who's watching (renew)
+  // rather than being quietly swapped for the main profile's.
+  guarded: false,
+  renew: null,
 };
 
 export function saveSession(s) {
@@ -23,13 +34,27 @@ export function saveSession(s) {
   LS.set('wrentv.session', s);
 }
 
-// The token this server gave the signed-in Wren TV account: {server, user, token}.
+// The token this server gave the signed-in Wren TV account: {server, user,
+// token, fresh}. It belongs to the profile that's open. fresh marks one from
+// signing in, before anyone has said who's watching.
 const SERVER_TOKEN = 'wrentv.serverToken';
+const savedToken = () => {
+  const t = LS.get(SERVER_TOKEN);
+  return t?.token && t.server === state.server?.serverId && t.user === state.session?.user?.id ? t : null;
+};
+function keepToken(token, fresh) {
+  if (state.session?.token) return saveSession({ token, ...(fresh ? { fresh } : {}) });
+  LS.set(SERVER_TOKEN, { server: state.server.serverId, user: state.session?.user?.id, token, ...(fresh ? { fresh } : {}) });
+}
 
-// Keeps a fresh token the server answered with (after signing out everywhere).
-export function saveServerToken(token) {
-  if (state.session?.token) return saveSession({ token });
-  LS.set(SERVER_TOKEN, { server: state.server.serverId, user: state.session?.user?.id, token });
+// Keeps a token the server answered with, after opening a profile or signing
+// out everywhere.
+export const saveServerToken = (token) => keepToken(token);
+export const isFresh = () => !!(state.session?.token ? state.session.fresh : savedToken()?.fresh);
+// Who's watching has been settled for the token in use.
+export function markOpened() {
+  const token = state.session?.token || savedToken()?.token;
+  if (token && isFresh()) keepToken(token);
 }
 
 export const isSupabase = () => state.server?.authMode === 'supabase';
@@ -112,8 +137,8 @@ async function serverToken() {
   const user = s.user?.id;
   const server = state.server?.serverId;
   if (!server || state.server.setupRequired) return '';
-  const saved = LS.get(SERVER_TOKEN);
-  if (saved?.token && saved.server === server && saved.user === user) return saved.token;
+  const saved = savedToken();
+  if (saved) return saved.token;
   exchanging ??= exchange(server, user).finally(() => { exchanging = null; });
   return exchanging;
 }
@@ -133,17 +158,22 @@ async function exchange(server, user) {
   if (!res.ok || !d?.token) throw new ApiError(res.ok ? 502 : res.status, d?.error || res.statusText);
   // Signed out, or in as someone else, while this was under way.
   if (state.session?.user?.id !== user) throw new ApiError(401, 'Sign in first.');
-  saveServerToken(d.token);
+  keepToken(d.token, true);
   return d.token;
 }
 
-// One the server no longer takes (signed out elsewhere) is replaced once.
-async function serverFetch(path, opts = {}) {
+// One the server no longer takes (signed out elsewhere) is replaced once. A
+// request can carry another profile's token instead, which is only its own.
+async function serverFetch(path, { token: using, ...opts } = {}) {
   for (let retried = false; ; retried = true) {
-    const tok = await serverToken();
+    const tok = using || await serverToken();
     const res = await fetch(path, { ...opts, headers: { ...opts.headers, ...(tok ? { Authorization: 'Bearer ' + tok } : {}) } });
-    if (res.status !== 401 || retried || !tok || state.session?.token) return res;
-    if (LS.get(SERVER_TOKEN)?.token === tok) LS.set(SERVER_TOKEN, null);
+    if (res.status !== 401 || retried || !tok || using || state.session?.token) return res;
+    if (savedToken()?.token === tok) LS.set(SERVER_TOKEN, null);
+    if (state.guarded) {
+      state.renew?.();
+      throw new ApiError(401, 'Choose who’s watching again.');
+    }
   }
 }
 
@@ -157,17 +187,17 @@ export async function claimServer(claimCode) {
   if (!res.ok) throw new ApiError(res.status, d?.error || res.statusText);
 }
 
-export async function api(path, { method = 'GET', body, form, keepalive } = {}) {
+export async function api(path, { method = 'GET', body, form, keepalive, token } = {}) {
   const headers = {};
   let payload;
   if (form) payload = form;
   else if (body !== undefined) { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
-  const res = await serverFetch(path, { method, headers, body: payload, keepalive });
+  const res = await serverFetch(path, { method, headers, body: payload, keepalive, token });
   if (res.status === 204) return null;
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-  if (!res.ok) throw new ApiError(res.status, data?.error || res.statusText, data?.field);
+  if (!res.ok) throw new ApiError(res.status, data?.error || res.statusText, data);
   return data;
 }
 
@@ -215,9 +245,19 @@ export const img = (path, size = 'w342') => (path ? `/api/images/${size}/${path.
 export const local = {
   async login(username, password) {
     const d = await api('/api/auth/login', { method: 'POST', body: { username, password, device: 'Web' } });
-    saveSession({ token: d.token });
+    saveSession({ token: d.token, fresh: true });
   },
 };
+
+// Takes the main profile's PIN off with the account's password, and opens it.
+export async function resetPin(password) {
+  let body = { password };
+  if (usingAccount()) {
+    await account.signIn(state.session.user.email, password);
+    body = { ticket: await account.rpc('issue_server_ticket', { p_server_id: state.server.serverId }) };
+  }
+  return api('/api/me/profiles/reset-pin', { method: 'POST', body });
+}
 
 // ---------- browser playback capabilities ----------
 
