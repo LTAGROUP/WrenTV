@@ -247,7 +247,10 @@ final class MenuHost {
     /// Everything on show with a menu of its own. One listener for the window
     /// looks through them on a right click, so cards needn't each have a view
     /// for it, nor wait to be told the pointer is over them.
-    @ObservationIgnored fileprivate var targets: [UUID: (frame: () -> CGRect, menu: () -> AnyView)] = [:]
+    @ObservationIgnored fileprivate var targets: [UUID: (page: Int, frame: () -> CGRect, menu: () -> AnyView)] = [:]
+    /// How many pages are open over the first. The ones underneath stay
+    /// alive, and what's on them can be right where the pointer is.
+    @ObservationIgnored var depth = 0
     /// Something else covers the pages.
     @ObservationIgnored var covered = false
     @ObservationIgnored fileprivate var panel = CGRect.zero
@@ -255,7 +258,7 @@ final class MenuHost {
     /// Opens the menu of whatever is at a point: the smallest, where one
     /// thing is on another.
     fileprivate func openTarget(at point: CGPoint) {
-        let hit = covered ? nil : targets.values.map { (frame: $0.frame(), menu: $0.menu) }.filter { $0.frame.contains(point) }
+        let hit = covered ? nil : targets.values.filter { $0.page == depth }.map { (frame: $0.frame(), menu: $0.menu) }.filter { $0.frame.contains(point) }
             .min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
         guard let hit else { return close() }
         openMenu(hit.menu(), at: point)
@@ -272,6 +275,8 @@ final class MenuHost {
 
 extension EnvironmentValues {
     @Entry var menus: MenuHost?
+    /// How many pages are under this one.
+    @Entry var pageDepth = 0
 }
 
 private let menuSpace = "wren.menus"
@@ -286,6 +291,7 @@ extension View {
 
 private struct RightClickMenu<M: View>: ViewModifier {
     @Environment(\.menus) private var menus
+    @Environment(\.pageDepth) private var page
     @ViewBuilder let menu: () -> M
     @State private var id = UUID()
     @State private var latest = Latest()
@@ -303,7 +309,7 @@ private struct RightClickMenu<M: View>: ViewModifier {
                 .background {
                     GeometryReader { g in
                         Color.clear
-                            .onAppear { menus?.targets[id] = ({ g.frame(in: .named(menuSpace)) }, { [latest] in latest.panel() }) }
+                            .onAppear { menus?.targets[id] = (page, { g.frame(in: .named(menuSpace)) }, { [latest] in latest.panel() }) }
                             .onDisappear { menus?.targets[id] = nil }
                     }
                 }

@@ -12,6 +12,7 @@ struct MainView: View {
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
 
     var body: some View {
+        let _ = menus.depth = path.count
         NavigationStack(path: $path) {
             root.pageChrome(sub: false)
                 .navigationDestination(for: Item.self) { ItemDetailView(itemId: $0.id, seed: $0).pageChrome() }
@@ -220,6 +221,7 @@ extension View {
     func pageChrome(sub: Bool = true) -> some View {
         frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(\.subPage, sub)
+            .modifier(PageDepth(sub: sub))
             .background(Color.wrenBackground.ignoresSafeArea())
             .ignoresSafeArea(.container, edges: .top)
             .navigationBarBackButtonHidden()
@@ -228,6 +230,28 @@ extension View {
 
     /// Room at the top of a page for the menu, and Back under it.
     func underMenu() -> some View { modifier(UnderMenu()) }
+}
+
+/// Tells a page's cards which page they're on, so a right click finds only
+/// those on the one in front.
+private struct PageDepth: ViewModifier {
+    @Environment(\.menus) private var menus
+    let sub: Bool
+    @State private var own = Own()
+
+    /// Set once, as the page is made: pages opened over it later don't move it.
+    private final class Own { var depth: Int? }
+
+    func body(content: Content) -> some View {
+        content.environment(\.pageDepth, depth)
+    }
+
+    private var depth: Int {
+        guard sub else { return 0 }
+        if let d = own.depth { return d }
+        own.depth = menus?.depth
+        return own.depth ?? 0
+    }
 }
 
 private struct UnderMenu: ViewModifier {
