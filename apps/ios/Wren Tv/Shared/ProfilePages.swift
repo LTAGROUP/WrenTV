@@ -934,22 +934,38 @@ private struct CenteredFlow: Layout {
         return out
     }
 
+    // Plain loops: as one expression, Xcode 26 gave up working out the types.
+    private func length(_ row: [(Int, CGSize)]) -> CGFloat {
+        var w = gap * CGFloat(max(0, row.count - 1))
+        for (_, s) in row { w += s.width }
+        return w
+    }
+
+    private func tallest(_ row: [(Int, CGSize)]) -> CGFloat {
+        var h: CGFloat = 0
+        for (_, s) in row { h = max(h, s.height) }
+        return h
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let r = rows(proposal.width ?? .infinity, subviews)
-        let height = r.map { $0.map(\.1.height).max() ?? 0 }.reduce(0, +) + rowGap * CGFloat(max(0, r.count - 1))
-        let widest = r.map { $0.map(\.1.width).reduce(0, +) + gap * CGFloat(max(0, $0.count - 1)) }.max() ?? 0
+        var height = rowGap * CGFloat(max(0, r.count - 1)), widest: CGFloat = 0
+        for row in r {
+            height += tallest(row)
+            widest = max(widest, length(row))
+        }
         return CGSize(width: proposal.width.map { max($0, widest) } ?? widest, height: height)
     }
 
     func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var y = b.minY
         for row in rows(b.width, subviews) {
-            var x = b.midX - (row.map(\.1.width).reduce(0, +) + gap * CGFloat(max(0, row.count - 1))) / 2
+            var x = b.midX - length(row) / 2
             for (i, s) in row {
                 subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
                 x += s.width + gap
             }
-            y += (row.map(\.1.height).max() ?? 0) + rowGap
+            y += tallest(row) + rowGap
         }
     }
 }
