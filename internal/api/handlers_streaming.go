@@ -342,7 +342,33 @@ func (s *Server) serveInternalStream(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	smallBuffer(r)
 	s.Streaming.ServeInternal(w, r, chi.URLParam(r, "token"))
+}
+
+type connKey struct{}
+
+// KeepConn is the http.Server's ConnContext: it lets smallBuffer find the
+// request's connection.
+func KeepConn(ctx context.Context, c net.Conn) context.Context {
+	return context.WithValue(ctx, connKey{}, c)
+}
+
+// smallBuffer keeps the system from taking megabytes of a stream that ffmpeg
+// won't read. Every segment opens the file, looks at its header and index and
+// moves on, and on loopback each of those short reads filled a buffer of
+// about 2.7 MB first.
+func smallBuffer(r *http.Request) {
+	c, _ := r.Context().Value(connKey{}).(net.Conn)
+	if c == nil {
+		return
+	}
+	if w, ok := c.(interface{ NetConn() net.Conn }); ok {
+		c = w.NetConn()
+	}
+	if t, ok := c.(*net.TCPConn); ok {
+		_ = t.SetWriteBuffer(256 << 10)
+	}
 }
 
 // ---------- device downloads ----------

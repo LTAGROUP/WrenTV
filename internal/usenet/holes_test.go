@@ -123,3 +123,44 @@ func TestFilledHoles(t *testing.T) {
 		}
 	}
 }
+
+func TestSweepAndReadable(t *testing.T) {
+	video := bytes.Repeat([]byte("0123456789abcdef"), 100_000)
+	s := newFakeServer(t)
+	const part = 5_000
+	nzb := &NZB{Files: []NZBFile{s.post("Movie.mkv", video, part, `"Movie.mkv" yEnc`)}}
+	pool := s.pool(2)
+	defer pool.Close()
+	size := int64(len(video))
+	f := NewFile(pool, nzb, &Layout{Name: "Movie.mkv", Size: size,
+		Files: []FileLayout{{Index: 0, Size: size, PartSize: part}}, Pieces: []Piece{{File: 0, Off: 0, Len: size}}})
+	ctx := context.Background()
+	told := 0
+	gone := func() { told++ }
+	if n, err := f.Sweep(ctx, size-60*part, gone); n != 0 || err != nil || told != 0 {
+		t.Fatalf("whole post: %d missing, %v", n, err)
+	}
+	if ok, err := f.Readable(ctx, 3); !ok || err != nil {
+		t.Fatalf("whole post: %v %v", ok, err)
+	}
+	// One gap, behind and ahead of the viewer.
+	s.mu.Lock()
+	s.gone = map[string]bool{nzb.Files[0].Segments[300].ID: true}
+	s.mu.Unlock()
+	pool.Forget()
+	if n, err := f.Sweep(ctx, 301*part, gone); n != 0 || err != nil || told != 0 {
+		t.Fatalf("a gap already passed: %d, %v", n, err)
+	}
+	if n, err := f.Sweep(ctx, 290*part, gone); n != 1 || err != nil || told != 1 {
+		t.Fatalf("a gap ahead: %d, %v, told %d times", n, err, told)
+	}
+	// The middle article gone: a read finds it.
+	s.mu.Lock()
+	s.gone = map[string]bool{nzb.Files[0].Segments[160].ID: true}
+	s.mu.Unlock()
+	pool.Forget()
+	f = NewFile(pool, nzb, f.Layout())
+	if ok, _ := f.Readable(ctx, 3); ok {
+		t.Fatal("a missing article in the middle wasn't found")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -42,6 +43,13 @@ type layoutRow struct {
 	HubID string `json:"hubId,omitempty"`
 	// Why says why the row shows, in the console's preview only.
 	Why string `json:"why,omitempty"`
+
+	// pool is every title the row could show, in its order: more than it
+	// does, so ones an earlier row has can be passed over. Set for the rows
+	// that suggest titles rather than list the viewer's own.
+	pool []titleView
+	// itemPool is the same for a row picked from the library.
+	itemPool []*db.Item
 }
 
 // hubCard is a hub as a tile in a row.
@@ -332,8 +340,9 @@ func withNewCollections(entries, cols []db.LayoutEntry) []db.LayoutEntry {
 
 // ---------- resolving rows ----------
 
-// resolveLayout turns a page's entries into rows, fetching them in parallel.
-func (s *Server) resolveLayout(ctx context.Context, r *http.Request, sc *pageScope, entries []db.LayoutEntry) []layoutRow {
+// resolveLayout turns a page's entries into rows, fetching them in
+// parallel. shown holds what's on the page above them, and gains theirs.
+func (s *Server) resolveLayout(ctx context.Context, r *http.Request, sc *pageScope, entries []db.LayoutEntry, shown map[string]bool) []layoutRow {
 	parts := make([][]layoutRow, len(entries))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
@@ -361,7 +370,7 @@ func (s *Server) resolveLayout(ctx context.Context, r *http.Request, sc *pageSco
 			}
 		}
 	}
-	return out
+	return withoutRepeats(out, shown)
 }
 
 // resolveEntry is an entry's rows under its own rules, or why it has none.
@@ -467,6 +476,13 @@ func (s *Server) builtinRows(ctx context.Context, r *http.Request, sc *pageScope
 		}
 		return []layoutRow{{ID: id, Kind: "items", Title: title, Items: list}}
 	}
+	picked := func(id, title string, list []*db.Item) []layoutRow {
+		rows := items(id, title, list[:min(rowTitles, len(list))])
+		for i := range rows {
+			rows[i].itemPool = list
+		}
+		return rows
+	}
 	query := func(q db.ItemQuery) []*db.Item {
 		if len(sc.ids) == 0 {
 			return nil
@@ -506,24 +522,27 @@ func (s *Server) builtinRows(ctx context.Context, r *http.Request, sc *pageScope
 		}
 		return out
 	case ref == "topRated":
-		if list := query(db.ItemQuery{Sort: "rating", MinRating: 7}); len(list) >= 4 {
-			return items("topRated", sh.title, list)
+		if list := query(db.ItemQuery{Sort: "rating", MinRating: 7, Limit: poolTitles}); len(list) >= 4 {
+			return picked("topRated", sh.title, list)
 		}
 	case ref == "unwatched":
-		return items("unwatched", sh.title, query(db.ItemQuery{Sort: "added", Unwatched: true}))
+		return picked("unwatched", sh.title, query(db.ItemQuery{Sort: "added", Unwatched: true, Limit: poolTitles}))
 	case ref == "trending":
 		ts, err := s.TMDB.Trending(ctx)
 		if err != nil {
 			return nil
 		}
+		if more, err := s.TMDB.MoreTrending(ctx); err == nil {
+			ts = append(ts, more...)
+		}
 		views := s.titleRow(ctx, r, ts, true)
 		if len(views) < 4 {
 			return nil
 		}
-		row := layoutRow{ID: "trending", Kind: "titles", Title: sh.title, Titles: views, Ranked: true}
+		row := poolRow(layoutRow{ID: "trending", Title: sh.title, Ranked: true}, views)
 		if !s.canStream(r) {
 			n := 0
-			for _, v := range views {
+			for _, v := range row.Titles {
 				if v.Item != nil {
 					n++
 				}
@@ -543,19 +562,19 @@ func (s *Server) builtinRows(ctx context.Context, r *http.Request, sc *pageScope
 				return v.Watched || (v.Item != nil && v.Item.Progress != nil && v.Item.Progress.Watched)
 			})
 			if len(views) >= 4 {
-				out = append(out, layoutRow{ID: "because-" + it.ID, Kind: "titles", Title: "Because you watched " + it.Title, Titles: views})
+				out = append(out, poolRow(layoutRow{ID: "because-" + it.ID, Title: "Because you watched " + it.Title}, views))
 			}
 		}
 		return out
 	case strings.HasPrefix(ref, "chart:"):
 		parts := strings.Split(ref, ":")
-		ts, err := s.TMDB.Chart(ctx, parts[1], parts[2], 1)
+		ts, err := s.TMDB.Chart(ctx, parts[1], parts[2], poolPages)
 		if err != nil {
 			slog.Debug("layout chart", "ref", ref, "err", err)
 			return nil
 		}
 		if views := s.titleRow(ctx, r, ts, false); len(views) >= 4 {
-			return []layoutRow{{ID: ref, Kind: "titles", Title: sh.title, Titles: views, Ranked: parts[1] == "trending"}}
+			return []layoutRow{poolRow(layoutRow{ID: ref, Title: sh.title, Ranked: parts[1] == "trending"}, views)}
 		}
 	}
 	return nil
@@ -583,7 +602,178 @@ func (s *Server) becauseYouWatched(it *db.Item) func(context.Context) ([]tmdb.Ti
 	}
 }
 
-// titleRow is up to 20 TMDB titles with posters, linked to the library.
+// rowTitles is how many titles a row of suggestions shows, and poolTitles
+// how many it picks them from.
+const (
+	rowTitles  = 20
+	poolTitles = 60
+	poolPages  = 3 // of TMDB's 20
+)
+
+// poolRow makes a row of the first titles in views, which has the rest to
+// pick from when some are on the page already.
+func poolRow(row layoutRow, views []titleView) layoutRow {
+	row.Kind, row.pool, row.Titles = "titles", views, views[:min(rowTitles, len(views))]
+	return row
+}
+
+// rowKeys are what a row's titles are known by across rows: the library
+// item (an episode's show), and the TMDB title.
+func rowKeys(it *db.Item) []string {
+	if it.Kind == "episode" || it.Kind == "season" {
+		return []string{it.ShowID}
+	}
+	keys := []string{it.ID}
+	if it.TMDBID != 0 {
+		keys = append(keys, fmt.Sprint(it.Kind, ":", it.TMDBID))
+	}
+	return keys
+}
+
+func titleKeys(v titleView) []string {
+	keys := []string{fmt.Sprint(v.MediaType, ":", v.TMDBID)}
+	if v.Item != nil {
+		keys = append(keys, rowKeys(v.Item)...)
+	}
+	return keys
+}
+
+// withoutRepeats goes down a page's rows so a title is suggested once: rows
+// of suggestions pass over what's already on the page and fill up from
+// further down their lists. What the viewer is watching, saved or put
+// together stays whole. shown holds what's on the page so far.
+func withoutRepeats(rows []layoutRow, shown map[string]bool) []layoutRow {
+	// The viewer's own rows count wherever they sit among these.
+	own := map[string]bool{}
+	note := func(in map[string]bool, keys []string) {
+		for _, k := range keys {
+			in[k] = true
+		}
+	}
+	for _, row := range rows {
+		if row.pool != nil || row.itemPool != nil {
+			continue
+		}
+		for _, it := range row.Items {
+			note(own, rowKeys(it))
+		}
+		for _, v := range slices.Concat(row.Titles, row.Missing) {
+			note(own, titleKeys(v))
+		}
+	}
+	repeat := func(k string) bool { return shown[k] || own[k] }
+	// What was watched and isn't finished is already in Continue Watching.
+	going := maps.Clone(shown)
+	if going == nil {
+		going = map[string]bool{}
+	}
+	for _, row := range rows {
+		if row.ID == "continue" {
+			for _, it := range row.Items {
+				note(going, rowKeys(it))
+			}
+		}
+	}
+	out := rows[:0:0]
+	for _, row := range rows {
+		if row.ID == "recentlyWatched" {
+			row.Items = slices.DeleteFunc(slices.Clone(row.Items), func(it *db.Item) bool {
+				return slices.ContainsFunc(rowKeys(it), func(k string) bool { return going[k] })
+			})
+			if len(row.Items) == 0 {
+				continue
+			}
+		}
+		if row.itemPool != nil {
+			fresh := []*db.Item{}
+			for _, it := range row.itemPool {
+				if len(fresh) < rowTitles && !slices.ContainsFunc(rowKeys(it), repeat) {
+					fresh = append(fresh, it)
+				}
+			}
+			// A small library hasn't enough to pass anything over.
+			if len(fresh) < 4 && len(row.itemPool) <= rowTitles {
+				fresh = row.itemPool
+			}
+			if len(fresh) > 0 {
+				row.Items = fresh
+				for _, it := range fresh {
+					note(shown, rowKeys(it))
+				}
+				out = append(out, row)
+			}
+			continue
+		}
+		if row.pool == nil {
+			out = append(out, row)
+			continue
+		}
+		fresh := []titleView{}
+		for _, v := range row.pool {
+			if len(fresh) < rowTitles && !slices.ContainsFunc(titleKeys(v), repeat) {
+				fresh = append(fresh, v)
+			}
+		}
+		// Too few left to be worth a row: everything in it is above.
+		if len(fresh) < 4 && len(fresh) < len(row.pool) {
+			continue
+		}
+		// Numbers would be wrong with titles passed over.
+		row.Ranked = row.Ranked && slices.EqualFunc(fresh[:min(10, len(fresh))], row.Titles[:min(10, len(row.Titles))],
+			func(a, b titleView) bool { return a.MediaType == b.MediaType && a.TMDBID == b.TMDBID })
+		row.Titles = fresh
+		for _, v := range fresh {
+			note(shown, titleKeys(v))
+		}
+		out = append(out, row)
+	}
+	for k := range own {
+		shown[k] = true
+	}
+	return out
+}
+
+// pageShown remembers what's on the part of a page a viewer has loaded, so
+// the next part doesn't repeat it.
+type pageShown struct {
+	mu   sync.Mutex
+	sets map[string]shownSet
+}
+
+type shownSet struct {
+	keys map[string]bool
+	at   time.Time
+}
+
+const shownFor = 30 * time.Minute
+
+func (p *pageShown) get(key string) (map[string]bool, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	set, ok := p.sets[key]
+	if !ok || time.Since(set.at) > shownFor {
+		return nil, false
+	}
+	return maps.Clone(set.keys), true
+}
+
+func (p *pageShown) put(key string, keys map[string]bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sets == nil {
+		p.sets = map[string]shownSet{}
+	}
+	if len(p.sets) > 500 {
+		maps.DeleteFunc(p.sets, func(_ string, s shownSet) bool { return time.Since(s.at) > shownFor })
+	}
+	if len(p.sets) > 500 {
+		clear(p.sets)
+	}
+	p.sets[key] = shownSet{maps.Clone(keys), time.Now()}
+}
+
+// titleRow is TMDB titles with posters, linked to the library, as many as
+// a row picks from.
 // Callers who can't stream only see what the server has, unless keepAll.
 func (s *Server) titleRow(ctx context.Context, r *http.Request, ts []tmdb.Title, keepAll bool) []titleView {
 	seen := map[string]bool{}
@@ -596,7 +786,7 @@ func (s *Server) titleRow(ctx context.Context, r *http.Request, ts []tmdb.Title,
 		}
 		seen[key] = true
 		views = append(views, v)
-		if len(views) == 20 {
+		if len(views) == poolTitles {
 			break
 		}
 	}
@@ -613,8 +803,8 @@ func (s *Server) titleRow(ctx context.Context, r *http.Request, ts []tmdb.Title,
 	return kept
 }
 
-// resolveShelf fetches one hub shelf. Rows with fewer than min titles are dropped.
-func (s *Server) resolveShelf(ctx context.Context, r *http.Request, sh db.ShelfDef, min int) *layoutRow {
+// resolveShelf fetches one hub shelf. Rows with fewer than least titles are dropped.
+func (s *Server) resolveShelf(ctx context.Context, r *http.Request, sh db.ShelfDef, least int) *layoutRow {
 	row := &layoutRow{ID: sh.ID, Title: sh.Title, Ranked: sh.Ranked}
 	switch sh.Source {
 	case "discover", "chart":
@@ -624,16 +814,25 @@ func (s *Server) resolveShelf(ctx context.Context, r *http.Request, sh db.ShelfD
 		var ts []tmdb.Title
 		var err error
 		if sh.Source == "chart" {
-			ts, err = s.TMDB.Chart(ctx, sh.Chart, tmdbType(sh.MediaType), 1)
+			ts, err = s.TMDB.Chart(ctx, sh.Chart, tmdbType(sh.MediaType), poolPages)
 		} else {
-			ts, _, err = s.TMDB.DiscoverWith(ctx, tmdbType(sh.MediaType), tmdb.DiscoverQuery{Sort: sh.Sort, Genres: sh.GenreIDs, Providers: sh.Providers, Networks: sh.Networks})
+			q := tmdb.DiscoverQuery{Sort: sh.Sort, Genres: sh.GenreIDs, Providers: sh.Providers, Networks: sh.Networks}
+			pages := 1
+			ts, pages, err = s.TMDB.DiscoverWith(ctx, tmdbType(sh.MediaType), q)
+			for q.Page = 2; err == nil && q.Page <= min(pages, poolPages); q.Page++ {
+				more, _, moreErr := s.TMDB.DiscoverWith(ctx, tmdbType(sh.MediaType), q)
+				if moreErr != nil {
+					break
+				}
+				ts = append(ts, more...)
+			}
 		}
 		if err != nil {
 			slog.Debug("hub shelf", "shelf", sh.ID, "err", err)
 			return nil
 		}
-		row.Kind, row.Titles = "titles", s.titleRow(ctx, r, ts, false)
-		if len(row.Titles) < min {
+		*row = poolRow(*row, s.titleRow(ctx, r, ts, false))
+		if len(row.Titles) < least {
 			return nil
 		}
 	case "library":
@@ -646,7 +845,7 @@ func (s *Server) resolveShelf(ctx context.Context, r *http.Request, sh db.ShelfD
 		}
 		c := &db.Collection{Kind: "smart", Rules: rules, Sort: sh.Sort, LibraryID: sh.CollectionID}
 		items, _, err := s.collectionItems(ctx, r, c, 30)
-		if err != nil || len(items) < max(1, min/2) {
+		if err != nil || len(items) < max(1, least/2) {
 			return nil
 		}
 		row.Kind, row.Items = "items", items
@@ -1107,5 +1306,5 @@ func (s *Server) resolveHub(ctx context.Context, r *http.Request, h *db.Hub) []l
 			out = append(out, *row)
 		}
 	}
-	return out
+	return withoutRepeats(out, map[string]bool{})
 }

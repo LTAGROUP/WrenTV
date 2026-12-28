@@ -186,6 +186,32 @@ func (d *DB) PutStreamLookup(ctx context.Context, l StreamLookup) error {
 	return err
 }
 
+// FilmLookup is when a streamed film was last searched for.
+type FilmLookup struct {
+	ItemID   string
+	LookedAt int64
+}
+
+// LookedUpFilms are the streamed films from a year on that someone has had
+// looked up, longest ago first.
+func (d *DB) LookedUpFilms(ctx context.Context, fromYear int) ([]FilmLookup, error) {
+	rows, err := d.QueryContext(ctx, `SELECT i.id, l.looked_at FROM stream_lookups l JOIN items i ON i.id=l.item_id
+		JOIN libraries b ON b.id=i.library_id WHERE i.kind='movie' AND b.source='stream' AND i.year>=? ORDER BY l.looked_at`, fromYear)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FilmLookup
+	for rows.Next() {
+		var f FilmLookup
+		if err := rows.Scan(&f.ItemID, &f.LookedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // ---------- streaming libraries ----------
 
 // StreamLibrary returns the streaming library of a type ("movies" or

@@ -342,12 +342,12 @@ func (f *File) fetch(ctx context.Context, k segKey, fill bool) ([]byte, error) {
 		}
 		p, err := decodeYEnc(body)
 		if err != nil {
-			last = err
+			last = fmt.Errorf("%w: %w", errDamaged, err)
 			continue
 		}
 		want := int64(k.seg) * fl.PartSize
 		if p.Begin != want {
-			return nil, fmt.Errorf("usenet: article %d starts at %d, not %d", k.seg+1, p.Begin, want)
+			return nil, fmt.Errorf("%w: article %d starts at %d, not %d", errDamaged, k.seg+1, p.Begin, want)
 		}
 		f.mu.Lock()
 		f.took[f.tookN%len(f.took)] = time.Since(t)

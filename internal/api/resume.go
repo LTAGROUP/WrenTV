@@ -350,6 +350,7 @@ func (s *Server) rebuild(ctx context.Context, sid, ip string) error {
 		return err
 	}
 	opened = true
+	s.watchSource(src, info, it, u.ID, sid, f.ID)
 	now := time.Now()
 	l := s.pb().saved
 	l.mu.Lock()

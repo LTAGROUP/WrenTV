@@ -371,6 +371,7 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 		// Only for connections sitting idle between requests; a stream or a
 		// download in progress is never cut.
 		IdleTimeout: 2 * time.Minute,
+		ConnContext: api.KeepConn,
 	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

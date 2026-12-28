@@ -51,6 +51,8 @@ type Server struct {
 	Community *markers.Community // IntroDB timestamps for what has no markers of its own
 	Markers   *markers.Analyzer
 	Subtitles *onlinesubs.Service // subtitle sites players can search
+	autoSubs  autoSubs
+	shown     pageShown // what's on each page a viewer is part way down
 	Streams   *stream.Manager
 	Streaming *streaming.Service
 	LiveTV    *livetv.Service
@@ -212,6 +214,7 @@ func (s *Server) Router() http.Handler {
 		r.Post("/api/items/{id}/download", s.handleDeviceDownload)
 		r.Post("/api/items/{id}/progress", s.handleProgress)
 		r.Post("/api/items/{id}/watched", s.handleWatched)
+		r.Delete("/api/items/{id}/continue", s.handleHideContinue)
 		r.Put("/api/items/{id}/watchlist", s.handleWatchlistAdd)
 		r.Delete("/api/items/{id}/watchlist", s.handleWatchlistRemove)
 		r.Get("/api/watchlist", s.handleWatchlist)
@@ -222,6 +225,8 @@ func (s *Server) Router() http.Handler {
 		r.Get("/api/items/{id}/versions", s.handleVersions)
 		r.Get("/api/items/{id}/subtitles/online", s.handleSearchOnlineSubtitles)
 		r.Post("/api/items/{id}/subtitles/online", s.handleFetchOnlineSubtitle)
+		r.Post("/api/items/{id}/subtitles/auto", s.handleAutoSubtitles)
+		r.Get("/api/items/{id}/subtitles/auto", s.handleAutoSubtitles)
 		r.Delete("/api/sessions/{sid}", s.handleStopSession)
 		r.Get("/api/livetv/channels", s.handleLiveChannels)
 		r.Get("/api/livetv/guide", s.handleLiveGuide)

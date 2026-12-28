@@ -3,6 +3,7 @@ package tmdb
 import (
 	"context"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -188,6 +189,15 @@ func (c *Client) Trending(ctx context.Context) ([]Title, error) {
 		}
 	}
 	return out, err
+}
+
+// MoreTrending is what trends after Trending's page.
+func (c *Client) MoreTrending(ctx context.Context) ([]Title, error) {
+	var r struct {
+		Results []Title `json:"results"`
+	}
+	err := c.get(ctx, "/trending/all/week", url.Values{"page": {"2"}}, 6*time.Hour, &r)
+	return slices.DeleteFunc(r.Results, func(t Title) bool { return t.MediaType != "movie" && t.MediaType != "tv" }), err
 }
 
 // SearchMulti finds movies and shows matching a query, most relevant first.

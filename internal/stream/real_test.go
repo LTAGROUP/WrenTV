@@ -152,3 +152,35 @@ func TestEncoderTestsReal(t *testing.T) {
 		}
 	}
 }
+
+// A tone in the centre channel is heard over a louder one at the sides.
+func TestSpeechLevels(t *testing.T) {
+	ff, fp := realFFmpeg(t)
+	p := filepath.Join(t.TempDir(), "a.mkv")
+	if out, err := exec.Command(ff, "-v", "error", "-f", "lavfi", "-i", "aevalsrc='0.4*sin(2*PI*500*t)|0.4*sin(2*PI*500*t)|0.1*sin(2*PI*900*t)*gt(mod(t,4),2)|0|0|0':c=5.1:s=48000",
+		"-t", "20", "-c:a", "ac3", p).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	info, err := media.Probe(context.Background(), fp, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := OpenFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(Config{FFmpeg: ff, FFprobe: fp, ScratchDir: t.TempDir(), HW: HW{Kind: "software", H264Encoder: "libx264"}})
+	defer m.Close()
+	s, err := m.Create(NewSessionOpts{FileID: "a", Src: src, Info: info, Decision: media.Decision{Method: media.MethodDirect}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lv, err := s.SpeechLevels(context.Background(), 0, 4, 8)
+	if err != nil || len(lv) < 78 || len(lv) > 82 {
+		t.Fatalf("%d levels, %v", len(lv), err)
+	}
+	// From 4 s: quiet for two seconds, speaking for two.
+	if quiet, loud := lv[10], lv[30]; loud < quiet+15 {
+		t.Fatalf("quiet %.0f dB, speaking %.0f dB", quiet, loud)
+	}
+}

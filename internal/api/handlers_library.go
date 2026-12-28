@@ -318,7 +318,9 @@ func (s *Server) continueWatching(ctx context.Context, r *http.Request, ids []st
 	upNext := []*db.Item{}
 	if len(ids) > 0 {
 		rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT i.show_id, MAX(w.updated_at) m FROM watch_state w JOIN items i ON i.id=w.item_id
-			WHERE w.user_id=? AND i.kind='episode' AND w.watched=1 GROUP BY i.show_id ORDER BY m DESC LIMIT 200`, p.User.ID)
+			WHERE w.user_id=? AND i.kind='episode' AND w.watched=1 GROUP BY i.show_id
+			HAVING m > COALESCE((SELECT h.hidden_at FROM continue_hidden h WHERE h.user_id=? AND h.item_id=i.show_id), 0)
+			ORDER BY m DESC LIMIT 200`, p.User.ID, p.User.ID)
 		if err == nil {
 			var showIDs []string
 			for rows.Next() {
@@ -464,6 +466,9 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		resp["children"] = nonNil(eps)
 		if sh, err := s.DB.GetItem(ctx, it.ShowID); err == nil {
 			resp["show"] = sh
+			if streamed {
+				resp["upcoming"] = s.upcomingEpisodes(ctx, sh, it.SeasonNumber)
+			}
 		}
 	case "episode":
 		if sh, err := s.DB.GetItem(ctx, it.ShowID); err == nil {
@@ -492,6 +497,10 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 			views = append(views, v)
 		}
 		resp["files"] = views
+		if soon, date := s.comingSoon(ctx, it); soon {
+			resp["comingSoon"], resp["availableOn"] = true, date
+		}
+		resp["looking"] = streamed && s.Streaming.Looking(it.ID)
 	}
 	writeJSON(w, 200, resp)
 }
@@ -598,6 +607,21 @@ func (s *Server) handleWatched(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.Tracking != nil {
 		s.Tracking.Marked(r.Context(), principal(r).User, it, req.Watched)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleHideContinue takes what's being watched off the caller's Continue
+// Watching. It comes back when they next watch it.
+func (s *Server) handleHideContinue(w http.ResponseWriter, r *http.Request) {
+	it, ok := s.itemFor(r)
+	if !ok {
+		writeErr(w, 404, "item not found")
+		return
+	}
+	if err := s.DB.HideContinue(r.Context(), principal(r).User.ID, it); err != nil {
+		writeErr(w, 500, err.Error())
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -53,3 +53,30 @@ func (d *DB) OnlineSubtitleKeys(ctx context.Context) (map[string]bool, error) {
 	}
 	return out, rows.Err()
 }
+
+// SetSubtitleFit remembers whether a fetched subtitle fits a file.
+func (d *DB) SetSubtitleFit(ctx context.Context, fileID, key, language string, fits bool) error {
+	_, err := d.ExecContext(ctx, `INSERT INTO subtitle_fits (file_id, key, language, fits, checked_at) VALUES (?,?,?,?,?)
+		ON CONFLICT(file_id, key) DO UPDATE SET fits=excluded.fits, checked_at=excluded.checked_at`, fileID, key, language, fits, Now())
+	return err
+}
+
+// SubtitleFits says which fetched subtitles were found to fit a file (true)
+// or not (false), by key.
+func (d *DB) SubtitleFits(ctx context.Context, fileID string) (map[string]bool, error) {
+	rows, err := d.QueryContext(ctx, `SELECT key, fits FROM subtitle_fits WHERE file_id=?`, fileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var k string
+		var fits bool
+		if err := rows.Scan(&k, &fits); err != nil {
+			return nil, err
+		}
+		out[k] = fits
+	}
+	return out, rows.Err()
+}

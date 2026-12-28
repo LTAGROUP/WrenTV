@@ -98,4 +98,7 @@ type peekedConn struct {
 	r *bufio.Reader
 }
 
+// NetConn is the connection itself.
+func (c *peekedConn) NetConn() net.Conn { return c.Conn }
+
 func (c *peekedConn) Read(p []byte) (int, error) { return c.r.Read(p) }

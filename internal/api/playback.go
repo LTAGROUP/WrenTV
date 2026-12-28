@@ -230,6 +230,24 @@ func (s *Server) prepareBackup(ctx context.Context, it *db.Item, userID, sid, fi
 	})
 }
 
+// watchSource keeps a source that's being watched well fed, and gets another
+// version ready when part of it turns out to be missing further on, so the
+// change is quick if the viewer gets there.
+func (s *Server) watchSource(src stream.Source, info *media.Info, it *db.Item, userID, sid, fileID string) {
+	w, ok := src.(interface{ Watch(float64, func()) })
+	if !ok || info == nil || info.Duration <= 0 {
+		return
+	}
+	w.Watch(float64(src.Size())/info.Duration, func() {
+		ctx := context.Background()
+		if len(s.otherVersions(ctx, it, userID, map[string]bool{fileID: true}, 0)) == 0 {
+			s.Streaming.TopUp(it)
+			return
+		}
+		s.prepareBackup(ctx, it, userID, sid, fileID)
+	})
+}
+
 // swapWithin bounds finding another source: the player is waiting on it.
 const swapWithin = 25 * time.Second
 
@@ -279,6 +297,9 @@ func (s *Server) SourceFailed(sess *stream.Session, cause error) bool {
 			continue
 		}
 		s.sessionFile(sess.ID, f.ID)
+		if src, info, id := sess.Current(); id == f.ID {
+			s.watchSource(src, info, it, sess.UserID, sess.ID, f.ID)
+		}
 		if f.StreamID != "" {
 			s.plays().handed(sess.UserID, sess.ID, f.ID)
 		}

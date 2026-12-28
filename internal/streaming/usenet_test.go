@@ -589,7 +589,7 @@ func TestMissingPackRememberedForSeason(t *testing.T) {
 	if err := os.WriteFile(s.nzbPath(r.NZB), pack.NZB(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := s.addPost(ctx, r, 1, 1, 0); p != nil {
+	if p, _ := s.addPost(ctx, r, 1, 1, 0, film{}); p != nil {
 		t.Fatal("a pack with articles gone was picked")
 	}
 	// Ruled out for the rest of the season, not for other seasons.

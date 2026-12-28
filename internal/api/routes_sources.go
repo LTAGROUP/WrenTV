@@ -31,4 +31,6 @@ func (s *Server) routesSourcesAdmin(r chi.Router) {
 }
 
 // routesSourcesUser are the same area's routes any signed-in viewer may call.
-func (s *Server) routesSourcesUser(r chi.Router) {}
+func (s *Server) routesSourcesUser(r chi.Router) {
+	r.Post("/api/items/{id}/find-versions", s.handleFindVersions)
+}

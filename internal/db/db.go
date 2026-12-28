@@ -529,6 +529,25 @@ var migrations = []string{
 	// TV channel hubs (HGTV, Discovery), as a row like the streaming services'.
 	seedChannelsSQL(),
 	opsSQL,
+	// Which fetched subtitles fit which file, so one found wrong isn't tried
+	// again and one that fits is used at once.
+	`CREATE TABLE subtitle_fits (
+		file_id TEXT NOT NULL REFERENCES media_files(id) ON DELETE CASCADE,
+		key TEXT NOT NULL,
+		language TEXT NOT NULL DEFAULT '',
+		fits INTEGER NOT NULL,
+		checked_at INTEGER NOT NULL,
+		PRIMARY KEY (file_id, key)
+	);`,
+	// What each user took off Continue Watching: a movie, or an episode's
+	// show. It's back once watched after that.
+	`CREATE TABLE continue_hidden (
+		user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+		hidden_at INTEGER NOT NULL,
+		PRIMARY KEY (user_id, item_id)
+	);
+	CREATE INDEX continue_hidden_item ON continue_hidden(item_id);`,
 }
 
 // fkOff lists migrations (1-based) that rebuild tables. They run with

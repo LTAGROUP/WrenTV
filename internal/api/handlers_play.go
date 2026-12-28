@@ -73,7 +73,10 @@ type playResponse struct {
 	// OnlineSubtitles: subtitle sites can be searched for this title.
 	OnlineSubtitles bool `json:"onlineSubtitles,omitempty"`
 	// SubtitleIndex is the track to show from the viewer's preferences, or -1 for off.
-	SubtitleIndex int    `json:"subtitleIndex"`
+	SubtitleIndex int `json:"subtitleIndex"`
+	// AutoSubtitles is the viewer's subtitle language when the file has none
+	// in it and the subtitle sites can be tried (see handleAutoSubtitles).
+	AutoSubtitles string `json:"autoSubtitles,omitempty"`
 	FileID        string `json:"fileId,omitempty"`
 	// Chapters and the skippable intro/credits of the file being played.
 	Chapters []media.Chapter `json:"chapters"`
@@ -209,7 +212,11 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 					if errors.Is(err, streaming.ErrNoStreams) || errors.Is(err, streaming.ErrDisabled) {
 						class = errNoStream
 					}
-					fail(http.StatusFailedDependency, class, streamErrMessage(err))
+					msg := streamErrMessage(err)
+					if soon, date := s.comingSoon(ctx, it); soon && class == errNoStream {
+						msg = notOutMessage(date)
+					}
+					fail(http.StatusFailedDependency, class, msg)
 					return
 				}
 			} else {
@@ -431,6 +438,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		fail(code, class, err.Error())
 		return
 	}
+	s.watchSource(src, info, it, p.User.ID, sess.ID, f.ID)
 	// The player was closed while this was set up: it will never learn the
 	// session's id to stop it, so don't leave it reading the source.
 	if ctx.Err() != nil {
@@ -476,6 +484,9 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Subtitles = append(resp.Subtitles, s.onlineTracks(ctx, it.ID, sess.ID)...)
 	resp.OnlineSubtitles = s.Subtitles.Enabled() && (it.Kind == "movie" || it.Kind == "episode")
+	if l := prefs.SubtitleLanguage; resp.OnlineSubtitles && l != "" && preferredSubtitle(info, l) < 0 {
+		resp.AutoSubtitles = l
+	}
 	writeJSON(w, 200, resp)
 }
 
@@ -1024,6 +1035,17 @@ func (s *Server) playableFiles(ctx context.Context, it *db.Item) ([]*db.MediaFil
 		if eq, err := s.DB.FileEquivalent(ctx, it); err == nil {
 			local, _ := s.DB.FilesForItem(ctx, eq.ID)
 			files = append(local, files...)
+		}
+		// Camera copies and other films stored before they were told apart
+		// stay stored, but aren't offered.
+		if s.Streaming != nil && slices.ContainsFunc(files, func(f *db.MediaFile) bool { return f.StreamID != "" }) {
+			sts, err := s.Streaming.Fit(ctx, it)
+			if err != nil {
+				return nil, err
+			}
+			files = slices.DeleteFunc(files, func(f *db.MediaFile) bool {
+				return f.StreamID != "" && !slices.ContainsFunc(sts, func(st *db.Stream) bool { return st.ID == f.StreamID })
+			})
 		}
 	}
 	return files, nil

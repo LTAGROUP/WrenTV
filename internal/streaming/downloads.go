@@ -58,7 +58,7 @@ func (s *Service) QueueDownload(ctx context.Context, it *db.Item, by string) (*d
 	if _, err := s.DB.FileEquivalent(ctx, it); err == nil {
 		return nil, errors.New("this title is already in a library")
 	}
-	st, err := s.pickDownloadStream(ctx, it.ID)
+	st, err := s.pickDownloadStream(ctx, it)
 	if err != nil {
 		return nil, err
 	}
@@ -78,8 +78,8 @@ func (s *Service) QueueDownload(ctx context.Context, it *db.Item, by string) (*d
 }
 
 // pickDownloadStream prefers the configured quality, else the best stored.
-func (s *Service) pickDownloadStream(ctx context.Context, itemID string) (*db.Stream, error) {
-	sts, err := s.DB.StreamsForItem(ctx, itemID)
+func (s *Service) pickDownloadStream(ctx context.Context, it *db.Item) (*db.Stream, error) {
+	sts, err := s.Fit(ctx, it)
 	if err != nil || len(sts) == 0 {
 		return nil, ErrNoStreams
 	}
@@ -256,7 +256,7 @@ func (s *Service) runDownload(ctx context.Context, dl *db.Download, run *running
 	}
 	st, err := s.DB.GetStream(ctx, dl.StreamID)
 	if err != nil {
-		if st, err = s.pickDownloadStream(ctx, it.ID); err != nil {
+		if st, err = s.pickDownloadStream(ctx, it); err != nil {
 			fail(err)
 			return
 		}

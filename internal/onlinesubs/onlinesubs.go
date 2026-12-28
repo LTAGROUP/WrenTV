@@ -70,6 +70,9 @@ func New(cfg func() config.SubtitlesConfig, userAgent string) *Service {
 	return &Service{Cfg: cfg, UserAgent: userAgent, http: &http.Client{Timeout: 20 * time.Second}}
 }
 
+// UseTransport sends the sites' requests through rt, for tests.
+func (s *Service) UseTransport(rt http.RoundTripper) { s.http.Transport = rt }
+
 func (s *Service) providers() []provider {
 	if s == nil || s.Cfg == nil {
 		return nil

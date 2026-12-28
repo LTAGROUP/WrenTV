@@ -212,7 +212,7 @@ func get(ctx context.Context, c *http.Client, u, ua string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("subtitle download: %s", resp.Status)
+		return nil, &statusError{code: resp.StatusCode, msg: "subtitle download: " + resp.Status}
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 20<<20))
 }

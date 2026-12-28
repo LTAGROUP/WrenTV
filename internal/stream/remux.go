@@ -316,6 +316,11 @@ func (r *remuxer) produce(ctx context.Context, track string, n int) error {
 					return err
 				}
 				frames = segmentFrames(key.pts, next.pts, num, den, key.leading, next.leading)
+				if next.late {
+					if frames, err = r.framesUntil(ctx, n, seg.end); err != nil {
+						return err
+					}
+				}
 			}
 			args = append(args, "-bsf:v", dtsFilter(key.leading, num, den))
 			fix = func(b []byte) error { return retime(b, key.pts+tsOffset) }

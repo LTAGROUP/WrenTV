@@ -73,6 +73,7 @@ type Service struct {
 	streaming int                     // open debrid and Usenet sources
 	usenet    usenetState
 	newsUsage *newsTally
+	asked     askedNew
 	links     map[string]cachedLink
 	// pending holds where addon links led while a title was looked up, so
 	// the first play doesn't open the link a second time.
@@ -133,6 +134,8 @@ type lookup struct {
 	err   error
 	// urgent is a lookup someone is waiting to play; see resolve.
 	urgent bool
+	// more looks for new releases even when none are missing; see FindNew.
+	more bool
 }
 
 func New(d Deps) *Service {
@@ -155,6 +158,7 @@ func (s *Service) Start(ctx context.Context) {
 	for i := 0; i < 8; i++ {
 		safe.Loop(ctx, "stream lookups", func(ctx context.Context) { s.prefetchWorker(ctx, i) })
 	}
+	safe.Loop(ctx, "new version checks", s.recheckLoop)
 	safe.Loop(ctx, "downloads", s.downloadLoop)
 	safe.Loop(ctx, "watchlist lookups", s.watchlistLoop)
 	safe.Loop(ctx, "source usage", s.health.run)
@@ -565,7 +569,7 @@ func (s *Service) Ensure(ctx context.Context, it *db.Item, wait time.Duration) (
 	if !s.Active() {
 		return false, ErrDisabled
 	}
-	if sts, _ := s.DB.StreamsForItem(ctx, it.ID); len(sts) > 0 {
+	if sts, _ := s.Fit(ctx, it); len(sts) > 0 {
 		if len(sts) < len(s.qualities())*s.perQuality() {
 			s.topUp(it)
 		}
@@ -670,9 +674,16 @@ func (s *Service) topUp(it *db.Item) {
 	s.startLookup(it, false)
 }
 
+// TopUp is topUp for a title being watched whose stream is losing articles.
+func (s *Service) TopUp(it *db.Item) { s.topUp(it) }
+
 // startLookup runs a lookup in the background. Callers hold s.mu.
 func (s *Service) startLookup(it *db.Item, urgent bool) *lookup {
-	lk := &lookup{done: make(chan struct{}), ready: make(chan struct{}), urgent: urgent}
+	return s.beginLookup(it, urgent, false)
+}
+
+func (s *Service) beginLookup(it *db.Item, urgent, more bool) *lookup {
+	lk := &lookup{done: make(chan struct{}), ready: make(chan struct{}), urgent: urgent, more: more}
 	s.lookups[it.ID] = lk
 	safe.Go("stream lookup", func() { s.runLookup(it, lk) })
 	return lk
@@ -689,7 +700,7 @@ func (s *Service) runLookup(it *db.Item, lk *lookup) {
 	var once sync.Once
 	// A panic must still end the lookup: players are waiting on it.
 	if err := safe.Call("stream lookup", func() error {
-		lk.found, lk.err = s.resolve(ctx, it, lk.urgent, func() {
+		lk.found, lk.err = s.resolve(ctx, it, lk.urgent, lk.more, func() {
 			once.Do(func() {
 				close(lk.ready)
 				s.Hub.Publish(library.Event{Type: "stream.updated", LibraryID: it.LibraryID, ItemID: it.ID})
@@ -873,14 +884,22 @@ func (s *Service) checkCached(ctx context.Context, rels []Release, qualities []s
 // perQuality per quality, Usenet first, then torrents (or the other way
 // round, as the owner chose), each in rank order. Streams whose source was
 // just found out of reach don't count, so a backup is found for them.
-// ready is called once the best quality has a stream, or once it can't be
+// With more, new releases are looked for even when nothing is missing, and
+// added after those it has. ready is called once the best quality has a stream, or once it can't be
 // found and another quality has one (see readyGrace). It returns how many streams the item has.
-func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready func()) (int, error) {
+func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, ready func()) (int, error) {
 	per := s.perQuality()
 	all, _ := s.DB.StreamsForItem(ctx, it.ID)
+	want := s.filmOf(ctx, it)
 	var sts, away []*db.Stream
 	have := map[string][]*db.Stream{}
 	for _, st := range all {
+		// A camera copy or another film kept from before doesn't count, and
+		// isn't found again.
+		if s.unfit(ctx, want, st) != "" {
+			away = append(away, st)
+			continue
+		}
 		if s.outOfReach(st.ID) {
 			away = append(away, st)
 			continue
@@ -891,7 +910,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 	debridFirst := s.cfg().First() == config.FirstDebrid
 	var missing []string
 	for _, q := range s.qualities() {
-		if len(have[q]) < per {
+		if len(have[q]) < per || more && len(have[q]) < per*moreFactor {
 			missing = append(missing, q)
 		}
 	}
@@ -921,6 +940,17 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 			}
 		}
 		rels, nzbs = bigEnough(rels, it.RuntimeMin), bigEnough(nzbs, it.RuntimeMin)
+		right := func(list []Release) []Release {
+			return slices.DeleteFunc(slices.Clone(list), func(r Release) bool {
+				reason := want.turnsDown(r.Name, r.FileName)
+				if reason != "" && !pinned.matches(ReleaseDigest(r), r.Name) {
+					why(ctx, r, reason)
+					return true
+				}
+				return false
+			})
+		}
+		rels, nzbs = right(rels), right(nzbs)
 	}
 	s.noteRanked(hist, slices.Concat(rels, nzbs), missing, season, pinned)
 	caches := s.checkCached(ctx, rels, missing, season)
@@ -1009,6 +1039,9 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 				skip[releaseKey(Release{InfoHash: st.InfoHash, Link: st.Link, NZB: st.NZB})] = true
 			}
 			need := per - len(have[q])
+			if more {
+				need = max(need, min(per, per*moreFactor-len(have[q])))
+			}
 			// keep stores a stream that was found; qmu is held. A stand-in
 			// is a torrent found while posts are still being read: it's
 			// ranked after anything they find and doesn't take their place.
@@ -1136,7 +1169,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 							// Marked done even if reading it panics, so posts
 							// ranked below it aren't held back.
 							_ = safe.Call("usenet post", func() error {
-								p, _ = s.add(actx, r, caches, season, episode, maxSize)
+								p, _ = s.add(actx, r, caches, season, episode, maxSize, want)
 								return nil
 							})
 							qmu.Lock()
@@ -1231,7 +1264,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent bool, ready f
 						defer awg.Done()
 						defer func() { results <- a }()
 						defer safe.Recover("torrent")
-						a.p, a.tried = s.add(actx, a.r, caches, season, episode, maxSize)
+						a.p, a.tried = s.add(actx, a.r, caches, season, episode, maxSize, want)
 					}()
 					return true
 				}
@@ -1394,9 +1427,9 @@ func (s *Service) recordLookup(ctx context.Context, itemID string, found int, er
 
 // add puts a cached release on a debrid account and finds its video.
 // tried reports whether a provider was asked to add it.
-func (s *Service) add(ctx context.Context, r Release, caches map[string]*cacheState, season, episode int, maxSize int64) (*pick, bool) {
+func (s *Service) add(ctx context.Context, r Release, caches map[string]*cacheState, season, episode int, maxSize int64, want film) (*pick, bool) {
 	fits := func(tor *Torrent) (RemoteFile, bool) {
-		f, ok := PickFile(tor.Files, r.FileName, season, episode)
+		f, ok := PickFile(want.only(tor.Files), r.FileName, season, episode)
 		return f, ok && (maxSize <= 0 || f.Size <= maxSize)
 	}
 	// A lookup that has what it needs stops the others; that's no fault of
@@ -1455,7 +1488,7 @@ func (s *Service) add(ctx context.Context, r Release, caches map[string]*cacheSt
 		return &pick{rel: r, tor: &Torrent{}, file: f}, true
 	}
 	if r.Indexer != "" {
-		return s.addPost(ctx, r, season, episode, maxSize)
+		return s.addPost(ctx, r, season, episode, maxSize, want)
 	}
 	if r.NZB != "" {
 		u := s.usenetProvider()
@@ -1626,7 +1659,7 @@ func (s *Service) Prefetch(it *db.Item) {
 func (s *Service) queue(ctx context.Context, it *db.Item) { s.queueOn(ctx, it, s.prefetchQ) }
 
 func (s *Service) queueOn(ctx context.Context, it *db.Item, q chan string) {
-	if sts, _ := s.DB.StreamsForItem(ctx, it.ID); len(sts) >= len(s.qualities())*s.perQuality() {
+	if sts, _ := s.Fit(ctx, it); len(sts) >= len(s.qualities())*s.perQuality() {
 		return
 	}
 	if l, err := s.DB.GetStreamLookup(ctx, it.ID); err == nil && time.Since(time.Unix(l.LookedAt, 0)) < 24*time.Hour {

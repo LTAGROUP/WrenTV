@@ -28,6 +28,12 @@ type titleView struct {
 	// Watched: the user watched it elsewhere (a Simkl import) and the
 	// server doesn't have it. Titles it has carry Item.Progress instead.
 	Watched bool `json:"watched,omitempty"`
+	// ComingSoon: a film with nothing proper to watch yet, and the day it's
+	// expected at home when that's known.
+	ComingSoon  bool   `json:"comingSoon,omitempty"`
+	AvailableOn string `json:"availableOn,omitempty"`
+
+	released string // the day it opened, when known
 }
 
 func viewOf(t tmdb.Title, mediaType string) titleView {
@@ -38,7 +44,7 @@ func viewOf(t tmdb.Title, mediaType string) titleView {
 		mediaType = "show"
 	}
 	return titleView{TMDBID: t.ID, MediaType: mediaType, Title: t.DisplayTitle(), Year: t.Year(), Overview: t.Overview,
-		PosterPath: t.PosterPath, BackdropPath: t.BackdropPath, Rating: t.VoteAverage}
+		PosterPath: t.PosterPath, BackdropPath: t.BackdropPath, Rating: t.VoteAverage, released: t.ReleaseDate}
 }
 
 // linkLibrary fills Item on titles the user can access, then orders in-library
@@ -82,7 +88,9 @@ func (s *Server) linkLibrary(ctx context.Context, r *http.Request, views []title
 			out = append(out, v)
 		}
 	}
-	return s.allowedViews(ctx, append(in, out...))
+	all := s.allowedViews(ctx, append(in, out...))
+	s.markComingSoon(ctx, all)
+	return all
 }
 
 type castView struct {

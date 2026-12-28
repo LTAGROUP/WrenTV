@@ -918,6 +918,8 @@ func (d *DB) ContinueWatching(ctx context.Context, userID string, libraryIDs []s
 	rows, err := d.QueryContext(ctx, `SELECT `+itemCols+`, w.position, w.duration, w.watched, w.updated_at FROM watch_state w
 		JOIN items i ON i.id=w.item_id
 		WHERE w.user_id=? AND w.watched=0 AND w.position > ? AND i.kind IN ('movie','episode')
+		AND NOT EXISTS (SELECT 1 FROM continue_hidden h WHERE h.user_id=w.user_id
+			AND h.item_id=CASE WHEN COALESCE(i.show_id,'')<>'' THEN i.show_id ELSE i.id END AND h.hidden_at >= w.updated_at)
 		AND i.library_id IN (`+placeholders(len(libraryIDs))+`)`+cond+`
 		ORDER BY w.updated_at DESC LIMIT ?`, args...)
 	if err != nil {
@@ -935,6 +937,18 @@ func (d *DB) ContinueWatching(ctx context.Context, userID string, libraryIDs []s
 		out = append(out, it)
 	}
 	return out, rows.Err()
+}
+
+// HideContinue takes a movie, or an episode's whole show, off a user's
+// Continue Watching until they watch it again. Where they were is kept.
+func (d *DB) HideContinue(ctx context.Context, userID string, it *Item) error {
+	id := it.ID
+	if it.ShowID != "" {
+		id = it.ShowID
+	}
+	_, err := d.ExecContext(ctx, `INSERT INTO continue_hidden (user_id, item_id, hidden_at) VALUES (?,?,?)
+		ON CONFLICT(user_id, item_id) DO UPDATE SET hidden_at=excluded.hidden_at`, userID, id, Now())
+	return err
 }
 
 // NextEpisode returns the first unwatched episode of a show for a user that

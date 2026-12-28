@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -43,6 +44,9 @@ const dtsLead = 0.5
 type keyInfo struct {
 	pts     float64 // the keyframe's presentation time in the source
 	leading int     // frames after it in decode order that are shown before it
+	// late is set when the planned keyframe is gone (articles missing from a
+	// Usenet post) and this is the next one the source still has.
+	late bool
 }
 
 // frameDur returns the exact frame duration for a probed frame rate, snapping
@@ -110,12 +114,61 @@ func (r *remuxer) keyframe(ctx context.Context, i int) (keyInfo, error) {
 	// The read must land on the planned keyframe (segment 0's may sit just
 	// after the zero the plan rounds it to).
 	if math.Abs(k.pts-t) > 0.05 && (i > 0 || k.pts > 0.5) {
-		return keyInfo{}, fmt.Errorf("keyframe %d: read landed at %.3f, not %.3f", i, k.pts, t)
+		// With the keyframe lost in a gap in the source, the segment starts
+		// at the next one: a moment's freeze, where failing would end the
+		// play there for good.
+		if k.pts < t || k.pts > s.plan[i].end-0.1 {
+			return keyInfo{}, fmt.Errorf("keyframe %d: read landed at %.3f, not %.3f", i, k.pts, t)
+		}
+		k.late = true
+		slog.Warn("keyframe lost in the source, starting its segment late", "session", ShortID(s.ID), "segment", i, "at", t, "from", k.pts)
 	}
 	r.mu.Lock()
 	r.keys[i] = k
 	r.mu.Unlock()
 	return k, nil
+}
+
+// framesUntil counts the packets from segment i's keyframe up to the next
+// planned one, for when that's missing and its frames can't be worked out.
+func (r *remuxer) framesUntil(ctx context.Context, i int, end float64) (int, error) {
+	s := r.s
+	start := s.plan[i].start
+	interval := fmt.Sprintf("%%%s", fmtTS(end+1))
+	if start > 0 {
+		interval = fmtTS(start+seekNudge) + interval
+	}
+	args := []string{"-v", "error", "-select_streams", fmt.Sprintf("v:%d", s.Info.PrimaryVideo().TypeIdx),
+		"-read_intervals", interval, "-show_entries", "packet=pts_time", "-of", "csv=p=0"}
+	in := s.source().Input()
+	if strings.HasPrefix(in, "http://") || strings.HasPrefix(in, "https://") {
+		args = append(args, "-rw_timeout", "20000000")
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	cmd := proc.Command(ctx, s.m.cfg.FFprobe, append(args, in)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := proc.Run(cmd, 0); err != nil {
+		return 0, &ffmpegError{fmt.Sprintf("ffprobe segment %d", i), err, stderr.String()}
+	}
+	n := 0
+	sc := bufio.NewScanner(&stdout)
+	for sc.Scan() {
+		f, _, _ := strings.Cut(strings.TrimSpace(sc.Text()), ",")
+		t, err := strconv.ParseFloat(f, 64)
+		if err != nil {
+			continue
+		}
+		if t >= end-0.005 {
+			break
+		}
+		n++
+	}
+	if n == 0 {
+		return 0, fmt.Errorf("segment %d has no frames", i)
+	}
+	return n, nil
 }
 
 // parseKeyframe reads ffprobe's packet times from a keyframe on: the first is

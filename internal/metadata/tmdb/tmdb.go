@@ -101,6 +101,27 @@ func pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// waitQuick waits for a turn in whichever line is shorter: the one kept for
+// requests someone is waiting on, or everyone's. The first page after a start
+// asks for a hundred things, which the kept one alone would spread over ten
+// seconds.
+func (c *Client) waitQuick(ctx context.Context) error {
+	if c.quick.Allow() || c.limiter.Allow() {
+		return nil
+	}
+	own, shared := c.quick.Reserve(), c.limiter.Reserve()
+	turn, other := own, shared
+	if shared.Delay() < own.Delay() {
+		turn, other = shared, own
+	}
+	other.Cancel()
+	if err := pause(ctx, turn.Delay()); err != nil {
+		turn.Cancel()
+		return err
+	}
+	return nil
+}
+
 // get fetches path with params, served from cache when fresh.
 func (c *Client) get(ctx context.Context, path string, params url.Values, maxAge time.Duration, out any) error {
 	if params == nil {
@@ -129,13 +150,13 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, maxAge
 		defer cancel()
 		params.Set("api_key", c.key)
 		var body []byte
-		limiter, perTry := c.limiter, 15*time.Second
+		wait, perTry := c.limiter.Wait, 15*time.Second
 		if quick {
 			// A stalled connection is retried sooner than the client's timeout.
-			limiter, perTry = c.quick, 6*time.Second
+			wait, perTry = c.waitQuick, 6*time.Second
 		}
 		for attempt := 0; attempt < 4; attempt++ {
-			if err := limiter.Wait(ctx); err != nil {
+			if err := wait(ctx); err != nil {
 				return nil, err
 			}
 			tryCtx, cancel := context.WithTimeout(ctx, perTry)

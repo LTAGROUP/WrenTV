@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,24 +61,35 @@ func (s *Server) handleLayout(w http.ResponseWriter, r *http.Request) {
 	// nextOffset is where the next request starts, until there's no more.
 	limit := queryInt(r, "limit", 0)
 	if limit <= 0 {
-		resp["rows"] = s.resolveLayout(ctx, r, sc, entries)
+		resp["rows"] = s.resolveLayout(ctx, r, sc, entries, map[string]bool{})
 		writeJSON(w, 200, resp)
 		return
 	}
-	shown := entries[:0:0]
+	visible := entries[:0:0]
 	for _, e := range entries {
 		if !e.Hidden {
-			shown = append(shown, e)
+			visible = append(visible, e)
 		}
 	}
 	// Entries with nothing in them drop out, so keep going until there are
 	// limit rows: a page is never short (or empty) while more remain.
-	to := min(max(queryInt(r, "offset", 0), 0), len(shown))
+	to := min(max(queryInt(r, "offset", 0), 0), len(visible))
 	rows := []layoutRow{}
 	seen := map[string]bool{}
-	for len(rows) < limit && to < len(shown) && ctx.Err() == nil {
-		next := min(to+limit-len(rows), len(shown))
-		for _, row := range s.resolveLayout(ctx, r, sc, shown[to:next]) {
+	page := principal(r).User.ID + "|" + sc.key + "|"
+	shown := map[string]bool{}
+	if to > 0 {
+		var ok bool
+		if shown, ok = s.shown.get(page + strconv.Itoa(to)); !ok {
+			// Not known (the server restarted, or it was a while ago): work
+			// out what's above again.
+			shown = map[string]bool{}
+			s.resolveLayout(ctx, r, sc, visible[:to], shown)
+		}
+	}
+	for len(rows) < limit && to < len(visible) && ctx.Err() == nil {
+		next := min(to+limit-len(rows), len(visible))
+		for _, row := range s.resolveLayout(ctx, r, sc, visible[to:next], shown) {
 			if !seen[row.ID] {
 				seen[row.ID] = true
 				rows = append(rows, row)
@@ -85,7 +97,8 @@ func (s *Server) handleLayout(w http.ResponseWriter, r *http.Request) {
 		}
 		to = next
 	}
-	if to < len(shown) {
+	if to < len(visible) {
+		s.shown.put(page+strconv.Itoa(to), shown)
 		resp["nextOffset"] = to
 	}
 	resp["rows"] = rows

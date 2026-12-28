@@ -15,6 +15,10 @@ var (
 	q720RE  = regexp.MustCompile(`(?i)\b720p\b`)
 	// Releases nobody wants to watch: camcorder/telesync copies, screeners, samples.
 	junkRE = regexp.MustCompile(`(?i)\b(cam|camrip|hdcam|ts|hdts|telesync|tc|telecine|scr|screener|dvdscr|workprint|sample|trailer|tlr|teaser|promo|featurette|prologue|making[ ._-]of|upscaled?|ai[ ._-]upscale[d]?)\b`)
+	// camRE is a copy filmed in a cinema, or a screener. Names often run the
+	// words together or into others ("HDCAMRip", "1080pHDTS"), so only the
+	// end is held to a word's edge.
+	camRE = regexp.MustCompile(`(?i)hd[ ._-]?cam([ ._-]?rip)?\b|cam[ ._-]?rip\b|\b(new|hq|clean)?[ ._-]?cam\b|hd[ ._-]?ts([ ._-]?rip)?\b|\bts[ ._-]?rip\b|\bhq?ts\b|hd[ ._-]?tc([ ._-]?rip)?\b|tele[ ._-]?(sync|cine)|(dvd|bd|hd|web)[ ._-]?scr\b|screener|pre[ ._-]?dvd([ ._-]?rip)?\b`)
 	// S01E02, s1e2, 1x02
 	episodeRE     = regexp.MustCompile(`(?i)\bs(\d{1,2})[ ._-]*e(\d{1,3})\b|\b(\d{1,2})x(\d{2,3})\b`)
 	multiSeasonRE = regexp.MustCompile(`(?i)\bs(\d{1,2})\s*-\s*s?(\d{1,2})\b|\bseasons?[ ._-]*(\d{1,2})\s*-\s*(\d{1,2})\b`)
@@ -106,7 +110,15 @@ func isJunk(name string) bool {
 		name = strings.TrimSuffix(name, path.Ext(name))
 	}
 	// \b counts "_" as part of a word, so "Movie_TS_" would get through.
-	return junkRE.MatchString(strings.ReplaceAll(name, "_", " "))
+	return junkRE.MatchString(strings.ReplaceAll(name, "_", " ")) || isCam(name)
+}
+
+// isCam reports whether a name says it's a camera copy or a screener.
+func isCam(name string) bool {
+	if isVideoName(name) {
+		name = strings.TrimSuffix(name, path.Ext(name))
+	}
+	return camRE.MatchString(strings.ReplaceAll(name, "_", " "))
 }
 
 // isPack reports whether a release name looks like a whole season: the

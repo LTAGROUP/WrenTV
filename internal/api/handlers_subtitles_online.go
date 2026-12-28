@@ -110,6 +110,12 @@ func (s *Server) subtitleFile(ctx context.Context, r *http.Request, itemID strin
 			f = fs[0]
 		}
 	}
+	return s.fileFor(ctx, f, sess)
+}
+
+// fileFor is the release name of a file and, for one being played, its
+// OpenSubtitles hash.
+func (s *Server) fileFor(ctx context.Context, f *db.MediaFile, sess *stream.Session) (release, hash string) {
 	if f == nil {
 		return "", ""
 	}
@@ -173,6 +179,35 @@ func compactLangs(ls []string) []string {
 	return out
 }
 
+// subtitleKey names a provider's subtitle on disk and in URLs.
+func subtitleKey(provider, id string) string {
+	sum := sha256.Sum256([]byte(provider + "\x00" + id))
+	return hex.EncodeToString(sum[:10])
+}
+
+// fetchSubtitle downloads a search result unless it's kept already.
+func (s *Server) fetchSubtitle(ctx context.Context, it *db.Item, provider, id string) (key string, err error) {
+	key = subtitleKey(provider, id)
+	file := filepath.Join(s.onlineSubsDir(), key+".vtt")
+	if _, err := os.Stat(file); err == nil {
+		return key, nil
+	}
+	imdb, season, episode := s.imdbTarget(ctx, it)
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	vtt, err := s.Subtitles.Fetch(ctx, provider, id, onlinesubs.Query{IMDBID: imdb, Season: season, Episode: episode})
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(s.onlineSubsDir(), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(file+".tmp", vtt, 0o644); err != nil {
+		return "", err
+	}
+	return key, os.Rename(file+".tmp", file)
+}
+
 // handleFetchOnlineSubtitle downloads a search result, keeps it with the
 // item and returns it as a track for the session it's wanted in.
 func (s *Server) handleFetchOnlineSubtitle(w http.ResponseWriter, r *http.Request) {
@@ -192,35 +227,14 @@ func (s *Server) handleFetchOnlineSubtitle(w http.ResponseWriter, r *http.Reques
 		writeErr(w, 400, "provider and id are required")
 		return
 	}
-	sum := sha256.Sum256([]byte(req.Provider + "\x00" + req.ID))
-	key := hex.EncodeToString(sum[:10])
-	file := filepath.Join(s.onlineSubsDir(), key+".vtt")
-	if _, err := os.Stat(file); err != nil {
-		imdb, season, episode := s.imdbTarget(r.Context(), it)
-		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
-		defer cancel()
-		vtt, err := s.Subtitles.Fetch(ctx, req.Provider, req.ID, onlinesubs.Query{IMDBID: imdb, Season: season, Episode: episode})
-		if err != nil {
-			code := 502
-			if errors.Is(err, onlinesubs.ErrNone) {
-				code = 400
-			}
-			writeErr(w, code, err.Error())
-			return
+	key, err := s.fetchSubtitle(r.Context(), it, req.Provider, req.ID)
+	if err != nil {
+		code := 502
+		if errors.Is(err, onlinesubs.ErrNone) {
+			code = 400
 		}
-		if err := os.MkdirAll(s.onlineSubsDir(), 0o755); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		tmp := file + ".tmp"
-		if err := os.WriteFile(tmp, vtt, 0o644); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if err := os.Rename(tmp, file); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
+		writeErr(w, code, err.Error())
+		return
 	}
 	name := strings.TrimSpace(req.Name)
 	if len(name) > 200 {

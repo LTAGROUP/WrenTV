@@ -304,6 +304,12 @@ func searchIndexer(ctx context.Context, ix usenet.Indexer, q usenet.Query) ([]us
 		slog.Info("indexer search", "indexer", ix.Name, "title", q.Title, "episode", q.Episode, "posts", len(res), "took", time.Since(t).Round(time.Millisecond))
 	}
 	res = likelyFor(res, q.Title, q.Season)
+	if q.Season <= 0 && q.Episode <= 0 {
+		// Every post agreeing on a name doesn't make it this film's: a sequel
+		// with none of its own yet gets the last one's.
+		f := film{title: q.Title, year: q.Year}
+		res = slices.DeleteFunc(res, func(r usenet.Result) bool { _, other := f.names(r.Title); return other })
+	}
 	// New posts often aren't tagged with an IMDb ID yet, so a search
 	// by ID finds few: search by name too, keeping posts named for
 	// this title.
@@ -583,7 +589,7 @@ func (s *Service) prefetchNZBs(ctx context.Context, posts []Release, season, epi
 
 // addPost reads a post's files, picks the video and checks its articles
 // are still on the news servers. tried is false when Usenet isn't set up.
-func (s *Service) addPost(ctx context.Context, r Release, season, episode int, maxSize int64) (*pick, bool) {
+func (s *Service) addPost(ctx context.Context, r Release, season, episode int, maxSize int64, want film) (*pick, bool) {
 	pool := s.newsPool()
 	if pool.Empty() {
 		return nil, false
@@ -650,18 +656,31 @@ func (s *Service) addPost(ctx context.Context, r Release, season, episode int, m
 		files[i] = RemoteFile{ID: v.Name, Name: v.Name, Size: v.Size}
 		layouts[v.Name] = v.Layout
 	}
-	f, ok := pickPostFile(files, r.Name, season, episode)
+	file, ok := pickPostFile(want.only(files), r.Name, season, episode)
 	if !ok {
 		return fail("pick", errors.New("no video for this title"))
 	}
-	if maxSize > 0 && f.Size > maxSize {
-		return fail("pick", fmt.Errorf("%s is over the size limit", f.Name))
+	if maxSize > 0 && file.Size > maxSize {
+		return fail("pick", fmt.Errorf("%s is over the size limit", file.Name))
 	}
-	if ok, err := usenet.Available(ctx, pool, nzb, layouts[f.Name], 48); !ok {
+	// A few articles from the middle are read, not just asked about.
+	readable := make(chan bool, 1)
+	safe.Go("usenet read check", func() {
+		ok := true
+		defer func() { readable <- ok }()
+		var err error
+		if ok, err = usenet.NewFile(pool, nzb, layouts[file.Name]).Readable(ctx, 3); err != nil {
+			slog.Debug("usenet read check", "release", r.Name, "err", err)
+		}
+	})
+	if ok, err := usenet.Available(ctx, pool, nzb, layouts[file.Name], 48); !ok {
 		return missing("check", err, false)
 	}
-	slog.Info("usenet post found", "release", r.Name, "file", f.Name, "size", f.Size, "took", time.Since(t).Round(time.Millisecond), "nzb", nzbTook.Round(time.Millisecond))
-	return &pick{rel: r, tor: &Torrent{Files: files}, file: f, layouts: layouts}, true
+	if !<-readable {
+		return missing("read", nil, false)
+	}
+	slog.Info("usenet post found", "release", r.Name, "file", file.Name, "size", file.Size, "took", time.Since(t).Round(time.Millisecond), "nzb", nzbTook.Round(time.Millisecond))
+	return &pick{rel: r, tor: &Torrent{Files: files}, file: file, layouts: layouts}, true
 }
 
 // openPost opens a stored Usenet stream for reading.
@@ -697,6 +716,7 @@ type usenetSource struct {
 	t       throttle
 	release func()
 	once    sync.Once
+	ahead   readAheadState
 }
 
 func (s *usenetSource) Input() string {
@@ -715,6 +735,7 @@ func (s *usenetSource) Close() error {
 		s.svc.mu.Lock()
 		delete(s.svc.sources, s.token)
 		s.svc.mu.Unlock()
+		s.ahead.close()
 		if s.release != nil {
 			s.release()
 		}
@@ -751,7 +772,7 @@ func (s *usenetSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if r.URL.Query().Get("bg") != "" {
-		ctx = usenet.Background(ctx)
+		ctx = context.WithValue(usenet.Background(ctx), bgRead{}, true)
 	}
 	t0 := time.Now()
 	fw := &firstWrite{w: &throttledWriter{ctx: ctx, w: w, t: s.t}}
@@ -763,8 +784,13 @@ func (s *usenetSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			safe.Go("usenet drop", func() { s.svc.dropPost(s.st, err) })
 		}
 	}
+	if ctx.Value(bgRead{}) == nil {
+		s.ahead.read(start, n)
+	}
 	slog.Debug("usenet read", "offset", start, "bytes", n, "first", fw.at.Sub(t0).Round(time.Millisecond), "took", time.Since(t0).Round(time.Millisecond))
 }
+
+type bgRead struct{}
 
 // firstWrite notes when the first bytes went out, for the debug log.
 type firstWrite struct {
