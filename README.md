@@ -7,11 +7,15 @@ device truly can't play the file, and hardware transcoding is free. Accounts are
 Wren TV accounts for Plex-style sharing and automatic remote access. Open source under the
 [AGPL-3.0](LICENSE).
 
-![Home screen](docs/screenshots/home.jpg)
+![Home, with Continue Watching and the watchlist](docs/screenshots/home.webp)
 
-| Library | Title page |
-|---|---|
-| ![Library](docs/screenshots/library.jpg) | ![Title page](docs/screenshots/title.jpg) |
+| Movies | Shows |
+|:---:|:---:|
+| ![A movie's page, with ratings, cast and its collection](docs/screenshots/movie.webp) | ![A show's page, with its seasons and episodes](docs/screenshots/show.webp) |
+| **Browse everything** | **Live TV** |
+| ![Every TV show, by genre and popularity](docs/screenshots/shows.webp) | ![Live TV with a channel guide](docs/screenshots/live-tv.webp) |
+
+<sub>The Mac app. iPhone and iPad are getting the same design next, then the other apps.</sub>
 
 ## Highlights
 
@@ -26,6 +30,9 @@ Wren TV accounts for Plex-style sharing and automatic remote access. Open source
   optional extra (sharing by email, signing in a TV with a QR code, remote HTTPS without a domain).
 - **Apps for every screen.** Web, iPhone/iPad, Apple TV, Android, Android TV, macOS and Windows, with offline
   downloads on phones, tablets and the Mac.
+- **Profiles.** Everyone sharing an account gets their own history, watchlist, Simkl link and downloads, with a monster
+  for a face. Add a PIN, or make a kids' profile with a highest rating. On the Mac now, with iPhone and iPad next.
+- **Live TV.** Add an M3U playlist, an Xtream login or a Stremio addon for a channel guide, favorites, and what's on now.
 - **Fast scans.** New episodes show up in seconds, and metadata fills in while you browse.
 - **Optional debrid streaming.** With TorBox, AllDebrid or Real-Debrid, search any movie or show and play it
   Stremio-style, with per-user limits.
@@ -134,6 +141,20 @@ Full docs: [wrentv.com/docs](https://wrentv.com/docs/).
   the username and password.
 
 Both work on every server, so there's nothing to switch.
+
+### Profiles
+
+Several people can share one account, each with their own profile. Profiles need server 1.8.1 or later.
+
+- **What's separate:** history, Continue Watching, watchlist, Simkl and Trakt links, home screen layouts, Live TV
+  favorites, settings and downloads. What was watched before profiles stays with the main profile.
+- **The main profile** adds, edits and removes the others. Everyone else can change their own name, monster and PIN.
+- **PINs** are optional and have four digits. The server checks them, and slows down after wrong tries.
+- **Kids' profiles** only show titles up to a rating you choose. Unrated titles, Live TV and Settings are hidden.
+- **Stream and download limits** are shared by everyone on the account.
+
+The Mac app has profiles now, and iPhone and iPad get them in their next App Store update. The other apps always
+open the main profile for now, so PINs and kids' limits don't apply there yet.
 
 ### First run from the command line
 
@@ -245,12 +266,16 @@ Upgrading from a version with torrent support removes the torrent engine and its
 
 ## Looking after the server
 
+![The console's overview: what's playing, the last 30 days, the server and its health](docs/screenshots/console.webp)
+
 - **Overview** shows what's playing and anything that needs you, with what to do about it. **Problems** keeps the
   list, the logs and a record of who changed what.
 - **Notifications** tells you by Discord, Telegram, ntfy, email or a webhook.
 - **Maintenance → Backups** saves the database and settings every night (not your media). Restoring one can be undone.
-- **Integrations** connects Sonarr, Radarr, Overseerr or Jellyseerr, Trakt and Simkl, and makes API keys with only the
-  access you choose.
+- **Integrations** connects Sonarr, Radarr, Overseerr, Jellyseerr or Seerr, Trakt and Simkl, and makes API keys with only
+  the access you choose.
+
+![Services the console can connect](docs/screenshots/integrations.webp)
 
 ## Integration API (for backend services)
 
@@ -294,7 +319,9 @@ Authenticate with `Authorization: Bearer <token>` (from `/api/auth/login`).
 - `POST /api/items/{id}/download` `{"fileId"}` returns a 24-hour link (`/download/<ticket>/<name>`) to the original file, or `202 pending`
 - `POST /api/items/{id}/progress`, `POST /api/items/{id}/watched`, `DELETE /api/sessions/{sid}`
 - `GET /api/events`: server-sent events (library changes, scan progress)
-- `GET /api/me` includes the user's effective `limits`
+- `GET /api/me` includes the user's effective `limits` and the open `profile`
+- `GET /api/me/profiles` lists the account's profiles; `POST /api/me/profiles/{id}/open` `{"pin"}` returns a token for one.
+  The token from signing in is the main profile's
 - Admin: `/api/libraries` (CRUD and scan), `/api/users` (with per-user `limits`), `/api/admin/status`, `/api/admin/settings`,
   `/api/admin/downloads`, `/api/items/{id}/server-download`, `/api/items/{id}/streams`
 
@@ -307,6 +334,8 @@ service's schema: profiles, server claiming, and sharing and invites.)
 Local accounts keep working in this mode. Admins create them under **Viewers → Add local account** (or `POST /api/users`),
 and those people sign in by entering the server's address in the app and then their username and password.
 `GET /api/server` reports `"localAccounts": true` so apps know to offer the username form.
+
+An account belongs to one server: its own, or one shared with it. Accounts that already had two keep both.
 
 ### Remote access (automatic HTTPS)
 
