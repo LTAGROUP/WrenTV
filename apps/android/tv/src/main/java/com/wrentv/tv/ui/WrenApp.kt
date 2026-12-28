@@ -324,7 +324,7 @@ private fun TopBar(state: AppState, nav: Navigator, page: FocusRequester) {
             Modifier.fillMaxSize().padding(horizontal = PageGutter),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Image(painterResource(R.drawable.lockup), contentDescription = "Wren TV", modifier = Modifier.height(30.dp))
+            Image(painterResource(com.wrentv.core.R.drawable.lockup), contentDescription = "Wren TV", modifier = Modifier.height(30.dp))
             Box(Modifier.weight(1f).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
                 Row(
                     // Many libraries don't all fit: the bar scrolls to the focused one.

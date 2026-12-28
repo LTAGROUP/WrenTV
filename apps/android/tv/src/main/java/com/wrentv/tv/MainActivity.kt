@@ -83,6 +83,12 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         ThemeMusic.stop()
+        state.wentAway()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        state.cameBack()
     }
 
     override fun onResume() {

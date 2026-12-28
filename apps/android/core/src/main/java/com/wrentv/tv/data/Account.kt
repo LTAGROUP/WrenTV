@@ -358,6 +358,9 @@ class TokenSource private constructor(
 
     fun setServerToken(t: String) { server = t }
 
+    /** The same sign-in, with the token of another profile. */
+    fun opening(token: String): TokenSource = TokenSource(token, client, session, store)
+
     /** The account's own token, refreshed when it is about to expire. Only for requests to the account service. */
     suspend fun accountToken(): String {
         val client = client ?: throw WrenTVException("Not signed in to a Wren TV account", 401)

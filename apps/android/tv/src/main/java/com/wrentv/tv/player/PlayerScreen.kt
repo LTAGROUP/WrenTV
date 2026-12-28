@@ -43,13 +43,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Audiotrack
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -60,8 +63,6 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.Toc
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import com.wrentv.tv.ui.UiSounds
@@ -77,6 +78,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -90,24 +92,46 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import com.wrentv.tv.ui.Choice
-import com.wrentv.tv.ui.ChoicePanel
-import com.wrentv.tv.ui.ListRow
-import com.wrentv.tv.ui.Panel
 import com.wrentv.tv.data.Item
-import com.wrentv.tv.data.OnlineSubtitle
 import com.wrentv.tv.data.languageName
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import com.wrentv.tv.ui.LocalAppState
+import com.wrentv.tv.ui.Capsule
+import com.wrentv.tv.ui.CueText
+import com.wrentv.tv.ui.Menu
+import com.wrentv.tv.ui.MenuDivider
+import com.wrentv.tv.ui.MenuHeading
+import com.wrentv.tv.ui.MenuRow
+import com.wrentv.tv.ui.MenuState
+import com.wrentv.tv.ui.Press
+import com.wrentv.tv.ui.SubtitleLook
+import com.wrentv.tv.ui.SubtitleStyle
+import com.wrentv.tv.ui.SubtitleStyleRows
+import com.wrentv.tv.ui.Symbol
+import com.wrentv.tv.ui.Tick
+import com.wrentv.tv.ui.Words
+import com.wrentv.tv.ui.WrenSpinner
+import com.wrentv.tv.ui.cueWords
+import com.wrentv.tv.ui.menuAnchor
+import com.wrentv.tv.ui.rememberMenu
+import com.wrentv.tv.ui.timeLeft
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
 import com.wrentv.tv.ui.LocalNavigator
 import com.wrentv.tv.ui.PillButton
 import com.wrentv.tv.ui.PlayTarget
@@ -118,16 +142,13 @@ import com.wrentv.tv.ui.formatClock
 import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.delay
 
-private enum class PlayerPanel { Audio, Subtitles, OnlineSubtitles, Version, Chapters }
-
-/** The Subtitles panel's "Search online" row. */
-private const val SEARCH_ONLINE = "online"
 
 /**
  * Full-screen playback. With the controls hidden the remote works the
  * player directly: OK shows the controls on Play (so a second OK pauses),
- * left and right skip 10 seconds, up and down show the controls. Down from the timeline opens the season's episodes
- * beneath it. Back hides the controls, then leaves.
+ * left and right skip 10 seconds, up and down show the controls. Down from
+ * the buttons opens the season's episodes beneath them. Back hides the
+ * controls, then leaves.
  */
 @Composable
 fun PlayerScreen(target: PlayTarget) {
@@ -150,7 +171,8 @@ fun PlayerScreen(target: PlayTarget) {
     LaunchedEffect(c.closeRequested) { if (c.closeRequested) nav.back() }
 
     var controls by remember { mutableStateOf(false) }
-    var panel by remember { mutableStateOf<PlayerPanel?>(null) }
+    val menus = remember { PlayerMenus() }
+    val menuOpen = menus.anyOpen
     var stats by remember { mutableStateOf(false) }
     // The row of episodes under the timeline.
     var shelf by remember { mutableStateOf(false) }
@@ -185,22 +207,25 @@ fun PlayerScreen(target: PlayTarget) {
         wasPaused = c.paused
     }
 
-    LaunchedEffect(controls, touched, c.paused, panel, shelf, resumed) {
-        if (controls && panel == null && !shelf && !c.paused) {
+    LaunchedEffect(controls, touched, c.paused, menuOpen, shelf, resumed) {
+        if (controls && !menuOpen && !shelf && !c.paused) {
             delay(if (resumed) 3000 else 5000)
             controls = false
         }
     }
     LaunchedEffect(controls) { if (!controls) shelf = false }
-    // Closing the row hands focus back to the timeline.
+    // Closing the row hands focus back to its button.
+    val episodesButton = remember { FocusRequester() }
     LaunchedEffect(shelf) {
         if (shelf || !controls) return@LaunchedEffect
         awaitFrame()
-        runCatching { seekBar.requestFocus() }
+        runCatching { episodesButton.requestFocus() }
     }
-    LaunchedEffect(controls, c.phase, c.upNext) {
+    // The next episode's card during the credits: it waits, and has the remote while the controls are away.
+    val credits = c.skip == PlayerController.Skip.Credits && c.nextEpisode != null && c.upNext == null
+    LaunchedEffect(controls, c.phase, c.upNext, credits) {
         awaitFrame()
-        if (c.upNext != null || c.phase is PlayerController.Phase.Failed) return@LaunchedEffect
+        if (c.upNext != null || c.phase is PlayerController.Phase.Failed || (credits && !controls)) return@LaunchedEffect
         runCatching { if (controls) (if (toSeek) seekBar else playButton).requestFocus() else root.requestFocus() }
         toSeek = false
     }
@@ -210,6 +235,7 @@ fun PlayerScreen(target: PlayTarget) {
             c.scrub != null -> c.cancelScrub()
             shelf -> shelf = false
             controls -> controls = false
+            credits -> c.dismissCredits()
             else -> nav.back()
         }
     }
@@ -239,7 +265,7 @@ fun PlayerScreen(target: PlayTarget) {
             .focusRequester(root)
             .focusable()
             .onKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown || controls || c.upNext != null) return@onKeyEvent false
+                if (e.type != KeyEventType.KeyDown || controls || c.upNext != null || c.phase is PlayerController.Phase.Failed) return@onKeyEvent false
                 when (e.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         eatOkUp = true
@@ -274,167 +300,252 @@ fun PlayerScreen(target: PlayTarget) {
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     isFocusable = false
                     player = c.player
-                    subtitleView?.setStyle(
-                        CaptionStyleCompat(
-                            android.graphics.Color.WHITE, android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT,
-                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, android.graphics.Color.BLACK, null,
-                        ),
-                    )
                 }
             },
-            // Captions clear the overscan edge, and rise above the controls when they show.
+            // Only pictures of text are left to it; the app draws words itself. Size and height are all that change a picture.
             update = {
-                it.subtitleView?.setBottomPaddingFraction(if (controls) 0.3f else 0.08f)
-                // A subtitle-site download is drawn here; clear it once when it goes.
-                if (c.sideShowing || it.tag == true) {
-                    it.subtitleView?.setCues(SideSubtitle.cues(c.sideCue))
-                    it.tag = c.sideShowing
+                val look = SubtitleLook.style
+                it.subtitleView?.apply {
+                    visibility = if (c.cue == null) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                    pivotX = width / 2f
+                    pivotY = height.toFloat()
+                    scaleX = look.size
+                    scaleY = look.size
+                    translationY = -(look.raised + if (controls) 0.16f else 0f) * height
                 }
             },
             modifier = Modifier.fillMaxSize(),
         )
 
+        val playing = c.phase == PlayerController.Phase.Playing
+        AnimatedVisibility(controls && playing && c.upNext == null, enter = fadeIn(), exit = fadeOut()) { Scrims(shelf) }
+
+        // A line of subtitles, clear of what's under it.
+        val room = when { !controls -> if (credits) 236.dp else 40.dp; shelf -> 330.dp; else -> 136.dp }
+        val look = SubtitleLook.style
+        val line = c.cue?.let { text -> remember(text) { cueWords(text) } }
+            ?: if (c.stylingSubtitles && !c.picturesOn) AnnotatedString("This is how subtitles will look") else null
+        if (line != null && playing) BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            CueText(line, look, maxHeight, Modifier.padding(bottom = room + maxHeight * look.raised))
+        }
+        if (playing) Note(c, room + if (line != null) 62.dp else 0.dp)
+
         when (val phase = c.phase) {
-            PlayerController.Phase.Loading -> Center { Spinner() }
-            is PlayerController.Phase.Pending -> Center {
-                Spinner()
-                Spacer(Modifier.height(20.dp))
-                Text(c.title, style = MaterialTheme.typography.headlineSmall, color = Wren.text)
-                Text(phase.message, style = MaterialTheme.typography.bodyLarge, color = Wren.secondary)
-            }
-            is PlayerController.Phase.Failed -> Failed(phase.message, retry = { c.retry() }, back = { nav.back() })
+            PlayerController.Phase.Loading -> Waiting(c, "Preparing…")
+            is PlayerController.Phase.Pending -> Waiting(c, phase.message)
+            is PlayerController.Phase.Failed -> Failed(c, phase.message)
             else -> if (c.buffering) Center { Spinner() }
         }
 
-        // The skip pill shows on its own while the controls are hidden; OK takes it.
-        val skip = c.skip
+        // The skip button shows on its own while the controls are hidden; OK takes it.
+        val skip = c.skip.takeIf { !credits }
         AnimatedVisibility(skip != null && !controls && c.upNext == null, Modifier.align(Alignment.BottomEnd).padding(48.dp), enter = fadeIn(), exit = fadeOut()) {
-            SkipPill(skip, c.nextEpisode != null, hint = true)
+            val kind = com.wrentv.tv.ui.holdLast(skip)
+            SkipPill(skipText(kind))
+        }
+        val next = c.nextEpisode
+        AnimatedVisibility(credits && playing && !shelf, Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = if (controls) 132.dp else 40.dp), enter = fadeIn(), exit = fadeOut()) {
+            if (next != null) NextCard(next, counts = false, takesFocus = !controls, play = { c.skipCredits() }, stay = { c.dismissCredits() })
         }
 
-        AnimatedVisibility(controls && c.upNext == null, enter = fadeIn(), exit = fadeOut()) {
-            Controls(c, playButton, seekBar, shelf, onShelf = { shelf = it && c.episode != null }, onPanel = { panel = it }, onStats = { stats = !stats }, onSkip = {
+        AnimatedVisibility(controls && c.upNext == null && playing, enter = fadeIn(), exit = fadeOut()) {
+            Controls(c, menus, playButton, seekBar, episodesButton, shelf, { shelf = it && c.episode != null }, stats, { stats = !stats }) {
                 when (c.skip) {
                     PlayerController.Skip.Recap -> c.skipRecap()
                     PlayerController.Skip.Intro -> c.skipIntro()
                     PlayerController.Skip.Credits -> c.skipCredits()
                     null -> {}
                 }
-            })
+            }
         }
 
-        if (stats) Stats(c, Modifier.align(Alignment.TopEnd).padding(top = 32.dp, end = 48.dp))
+        if (stats && playing) Stats(c, Modifier.align(Alignment.TopEnd).padding(top = 84.dp, end = 48.dp))
 
-        c.upNext?.let { UpNext(c, back = { nav.back() }) }
+        c.upNext?.let { up ->
+            Scrims(false)
+            Box(Modifier.align(Alignment.BottomEnd).padding(48.dp)) {
+                // The episode is over: the next one starts by itself after a countdown.
+                NextCard(up, counts = true, takesFocus = true, play = { c.playNext() }, stay = { nav.back() })
+            }
+        }
     }
+}
 
-    when (panel) {
-        null -> {}
-        PlayerPanel.Audio -> ChoicePanel("Audio", c.audioOptions.map { Choice(it.key, it.label) }, c.audioKey, { panel = null }) {
-            c.selectAudio(it)
+/** What's happening with subtitles or versions, over the picture for a moment. */
+@Composable
+private fun BoxScope.Note(c: PlayerController, bottom: Dp) {
+    val sub = c.subtitleNote
+    val text = sub?.text ?: c.notice
+    AnimatedVisibility(text != null, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom), enter = fadeIn(), exit = fadeOut()) {
+        val said = com.wrentv.tv.ui.holdLast(text) ?: ""
+        Row(Modifier.background(Wren.surfaceHigh.copy(alpha = 0.94f), CircleShape).border(1.dp, Color.White.copy(alpha = 0.1f), CircleShape).padding(horizontal = 18.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (sub?.done == true) Tick(18.dp, Wren.good) else if (sub?.busy ?: c.looking) WrenSpinner(size = 16.dp)
+            Words(said, 15.sp, weight = FontWeight.Medium)
         }
-        PlayerPanel.Subtitles -> ChoicePanel(
-            "Subtitles",
-            listOf(Choice<String?>(null, "Off")) + c.subtitleOptions.map { Choice<String?>(it.key, it.label) } +
-                (if (c.onlineSubtitles) listOf(Choice<String?>(SEARCH_ONLINE, "Search online…", "OpenSubtitles and other sites")) else emptyList()),
-            c.subtitleKey,
-            // Picking "Search online" opens the next panel before this one closes.
-            { if (panel == PlayerPanel.Subtitles) panel = null },
-        ) { if (it == SEARCH_ONLINE) panel = PlayerPanel.OnlineSubtitles else c.selectSubtitle(it) }
-        PlayerPanel.OnlineSubtitles -> OnlineSubtitlesPanel(c) { panel = null }
-        PlayerPanel.Version -> ChoicePanel("Version", c.versions.map { Choice(it.id, it.label.ifEmpty { if (it.height > 0) "${it.height}p" else "Version" }) }, c.fileId, { panel = null }) {
-            c.selectVersion(it)
-        }
-        PlayerPanel.Chapters -> ChoicePanel(
-            "Chapters",
-            c.chapters.mapIndexed { i, ch -> Choice(i, ch.title.ifEmpty { "Chapter ${i + 1}" }, formatClock(ch.start)) },
-            c.chapters.indexOf(c.currentChapter).takeIf { it >= 0 }, { panel = null },
-        ) { c.seekTo(c.chapters[it].start) }
     }
+}
+
+/** Darkens the picture behind the controls. */
+@Composable
+private fun Scrims(more: Boolean) {
+    val from by animateFloatAsState(if (more) 0.3f else 0.6f, label = "scrim")
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Wren.background.copy(alpha = 0.85f), 0.22f to Wren.background.copy(alpha = 0f), from to Wren.background.copy(alpha = 0f), 1f to Wren.background.copy(alpha = 0.92f))))
+}
+
+/** The menus over the bar, which hold it up while they're open. */
+private class PlayerMenus {
+    val chapters = MenuState()
+    val audio = MenuState()
+    val subtitles = MenuState()
+    val versions = MenuState()
+    val anyOpen get() = chapters.open || audio.open || subtitles.open || versions.open
 }
 
 @Composable
 private fun Controls(
-    c: PlayerController, playButton: FocusRequester, seekBar: FocusRequester, shelf: Boolean, onShelf: (Boolean) -> Unit,
-    onPanel: (PlayerPanel) -> Unit, onStats: () -> Unit, onSkip: () -> Unit,
+    c: PlayerController, menus: PlayerMenus, playButton: FocusRequester, seekBar: FocusRequester, episodesButton: FocusRequester,
+    shelf: Boolean, onShelf: (Boolean) -> Unit, stats: Boolean, onStats: () -> Unit, onSkip: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize()) {
-        // Light scrims: just enough for the title and panel over bright scenes.
-        Box(Modifier.fillMaxWidth().height(160.dp).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent))))
-        val scrim by animateDpAsState(if (shelf) 480.dp else 220.dp, label = "scrim")
-        Box(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(scrim)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)))),
-        )
-        Column(Modifier.padding(horizontal = 56.dp, vertical = 32.dp)) {
-            Text(c.title, style = MaterialTheme.typography.titleLarge, color = Wren.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            c.subtitle?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = Wren.secondary, maxLines = 1) }
-            if (c.methodLabel.isNotEmpty()) {
-                Text(c.methodLabel, style = MaterialTheme.typography.labelSmall, color = Wren.tertiary, modifier = Modifier.padding(top = 4.dp))
-            }
+        Column(Modifier.padding(horizontal = 48.dp, vertical = 30.dp)) {
+            Text(c.title, style = MaterialTheme.typography.headlineSmall, color = Wren.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            c.subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = Wren.text.copy(alpha = 0.75f), maxLines = 1) }
         }
-        // animateContentSize clips, so the top padding inside it leaves room for the button tips above the panel.
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 28.dp).animateContentSize().padding(top = 36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (c.skip != null) {
-                Box(Modifier.width(PanelWidth).padding(bottom = 14.dp), contentAlignment = Alignment.CenterEnd) {
-                    PillButton(skipText(c.skip, c.nextEpisode != null), onSkip, icon = Icons.Rounded.SkipNext, primary = true)
-                }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 26.dp)) {
+            // The next episode has a card of its own.
+            if (c.skip != null && !(c.skip == PlayerController.Skip.Credits && c.nextEpisode != null)) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 48.dp).padding(bottom = 8.dp), contentAlignment = Alignment.CenterEnd) { Capsule(skipText(c.skip), onSkip, primary = true) }
             }
-            // One floating panel, like the Mac player's: the buttons, then the timeline.
-            Column(
-                Modifier.width(PanelWidth)
-                    .background(Color(0xFF141418).copy(alpha = 0.68f), RoundedCornerShape(20.dp))
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
-                    .padding(start = 20.dp, end = 20.dp, top = PanelTop, bottom = 14.dp),
+            SeekBar(c, Modifier.focusRequester(seekBar))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 48.dp).padding(top = 4.dp).onKeyEvent {
+                    if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown && c.episode != null && !shelf) { onShelf(true); true } else false
+                },
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.fillMaxWidth().height(ButtonRow)) {
-                    c.currentChapter?.title?.takeIf { it.isNotEmpty() && c.chapters.size > 1 }?.let {
-                        Text(it, style = MaterialTheme.typography.labelMedium, color = Wren.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.align(Alignment.CenterStart).widthIn(max = 190.dp))
-                    }
-                    Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                        PlayerButton(Icons.Rounded.Replay10, "Back 10 seconds", { c.seekBy(-10.0) })
-                        PlayerButton(if (c.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, if (c.paused) "Play" else "Pause", { c.togglePause() },
-                            Modifier.focusRequester(playButton), big = true)
-                        PlayerButton(Icons.Rounded.Forward10, "Forward 10 seconds", { c.seekBy(10.0) })
-                    }
-                    // Smaller than the transport, so it stays the centre of the panel.
-                    Row(Modifier.align(Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (c.audioOptions.size > 1) PlayerButton(Icons.Rounded.Audiotrack, "Audio", { onPanel(PlayerPanel.Audio) }, small = true)
-                        if (c.subtitleOptions.isNotEmpty() || c.onlineSubtitles) PlayerButton(Icons.Rounded.Subtitles, "Subtitles", { onPanel(PlayerPanel.Subtitles) }, small = true)
-                        if (c.versions.size > 1) PlayerButton(Icons.Rounded.Layers, "Version", { c.refreshVersions(); onPanel(PlayerPanel.Version) }, small = true)
-                        if (c.chapters.size > 1) PlayerButton(Icons.Rounded.Toc, "Chapters", { onPanel(PlayerPanel.Chapters) }, small = true)
-                        PlayerButton(Icons.Rounded.Info, "Stats", onStats, small = true)
-                    }
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    val at = c.scrub ?: c.position
+                    Text(formatClock(at), style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"), color = Wren.text)
+                    if (c.duration > 0) Text("−" + formatClock((c.duration - at).coerceAtLeast(0.0)), style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"), color = Wren.text.copy(alpha = 0.6f))
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val at = c.scrub
-                    Text(formatClock(at ?: c.position), style = MaterialTheme.typography.labelMedium, color = if (at != null) Wren.text else Wren.secondary,
-                        modifier = Modifier.widthIn(min = 56.dp))
-                    Box(Modifier.weight(1f).padding(horizontal = 14.dp)) { SeekBar(c, Modifier.focusRequester(seekBar), onDown = { onShelf(true) }) }
-                    Text(if (c.duration > 0) "-" + formatClock(c.duration - (at ?: c.position)) else "", style = MaterialTheme.typography.labelMedium, color = Wren.secondary,
-                        textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 56.dp))
+                // Play stays in the middle of the picture, whatever is on either side of it.
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PlayerButton(Icons.Rounded.Replay10, "Back 10 seconds", { c.seekBy(-10.0) })
+                    PlayerButton(if (c.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, if (c.paused) "Play" else "Pause", { c.togglePause() }, Modifier.focusRequester(playButton), big = true)
+                    PlayerButton(Icons.Rounded.Forward10, "Forward 10 seconds", { c.seekBy(10.0) })
+                }
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    if (c.episode != null) PlayerButton(Icons.Rounded.VideoLibrary, "Episodes", { onShelf(!shelf) }, Modifier.focusRequester(episodesButton), on = shelf)
+                    if (c.chapters.size > 1) {
+                        PlayerButton(Icons.Rounded.FormatListBulleted, "Chapters", { menus.chapters.open = true }, Modifier.menuAnchor(menus.chapters))
+                        ChaptersMenu(c, menus.chapters)
+                    }
+                    if (c.audioOptions.isNotEmpty()) {
+                        PlayerButton(Icons.Rounded.GraphicEq, "Audio", { menus.audio.open = true }, Modifier.menuAnchor(menus.audio))
+                        AudioMenu(c, menus.audio)
+                    }
+                    if (c.subtitleChoices.isNotEmpty() || c.onlineSubtitles) {
+                        PlayerButton(Icons.Rounded.ClosedCaption, "Subtitles", { menus.subtitles.open = true }, Modifier.menuAnchor(menus.subtitles))
+                        SubtitlesMenu(c, menus.subtitles)
+                    }
+                    if (!c.isOffline) {
+                        PlayerButton(Icons.Rounded.Layers, "Version", { c.refreshVersions(); menus.versions.open = true }, Modifier.menuAnchor(menus.versions))
+                        VersionsMenu(c, menus.versions)
+                    }
+                    PlayerButton(Icons.Rounded.Info, "Stats", onStats, on = stats)
                 }
             }
-            if (c.episode != null) {
-                if (shelf) {
-                    EpisodeShelf(c, onClose = { onShelf(false) })
-                } else {
-                    Row(Modifier.padding(top = 10.dp).alpha(0.7f), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp), tint = Wren.secondary)
-                        Text("Episodes", style = MaterialTheme.typography.labelMedium, color = Wren.secondary)
+            AnimatedVisibility(shelf, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { EpisodeShelf(c, onClose = { onShelf(false) }) }
+        }
+    }
+}
+
+// Its menus
+
+@Composable
+private fun ChaptersMenu(c: PlayerController, m: MenuState) = Menu(m, above = true, minWidth = 270.dp) {
+    c.chapters.forEachIndexed { i, ch ->
+        MenuRow(ch.title.ifEmpty { "Chapter ${i + 1}" }, { m.open = false; c.seekTo(ch.start) }, selected = c.currentChapter == ch, trailing = formatClock(ch.start))
+    }
+}
+
+@Composable
+private fun AudioMenu(c: PlayerController, m: MenuState) = Menu(m, above = true, minWidth = 240.dp) {
+    MenuHeading("Audio")
+    c.audioOptions.forEach { a -> MenuRow(a.label, { m.open = false; c.selectAudio(a.key) }, selected = c.audioOptions.size == 1 || a.key == c.audioKey) }
+}
+
+@Composable
+private fun VersionsMenu(c: PlayerController, m: MenuState) = Menu(m, above = true, minWidth = 290.dp) {
+    MenuHeading("Version")
+    c.versions.forEach { v -> MenuRow(v.label.ifEmpty { if (v.height > 0) "${v.height}p" else "Version" }, { m.open = false; c.selectVersion(v.id) }, selected = v.id == c.fileId) }
+    if (c.versions.isEmpty()) MenuRow("The best one for this TV", { m.open = false }, selected = true)
+    MenuDivider()
+    MenuHeading("Trouble playing?")
+    MenuRow("Try another version", { m.open = false; c.tryAnotherVersion() }, detail = "Keeps your place", icon = Icons.Rounded.Layers)
+    MenuRow(if (c.looking) "Looking for new versions…" else "Look for new versions", { m.open = false; c.lookForVersions() }, detail = "Searches while this keeps playing",
+        icon = Icons.Rounded.Refresh, spinning = c.looking)
+}
+
+/** Subtitles in the viewer's language first, then the rest. */
+@Composable
+private fun SubtitlesMenu(c: PlayerController, m: MenuState) {
+    var page by remember(m.open) { mutableStateOf("") }
+    // Back goes to the list first, as it does anywhere else.
+    if (!m.open) return
+    Menu(m, above = true, width = if (page == "style") 400.dp else null, minWidth = 290.dp) {
+        if (page.isNotEmpty()) BackHandler { page = "" }
+        androidx.compose.runtime.key(page) {
+            Column {
+                when (page) {
+                    "style" -> {
+                        DisposableEffect(Unit) {
+                            c.stylingSubtitles = true
+                            onDispose { c.stylingSubtitles = false }
+                        }
+                        MenuRow("Subtitle style", { page = "" }, icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft, first = true)
+                        MenuDivider()
+                        if (c.picturesOn) Words("The subtitles on now are pictures, so only size and height change them.", 12.5.sp, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Wren.secondary)
+                        SubtitleStyleRows()
                     }
+                    "languages" -> {
+                        MenuRow("More languages", { page = "" }, icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft, first = true)
+                        MenuDivider()
+                        c.subtitleChoices.filter { !sameLanguage(it.language, c.viewerLanguage) }.forEach { SubtitleRow(c, m, it) }
+                    }
+                    else -> SubtitleList(c, m) { page = it }
                 }
             }
         }
     }
 }
 
-private val PanelWidth = 720.dp
+@Composable
+private fun SubtitleRow(c: PlayerController, m: MenuState, s: SubtitleChoice) =
+    MenuRow(s.title, { m.open = false; c.selectSubtitle(s.key) }, detail = s.detail, selected = s.key == c.subtitleKey)
 
-/** The panel's button row and the padding above it, which place the button tips. */
-private val ButtonRow = 54.dp
-private val PanelTop = 10.dp
+@Composable
+private fun SubtitleList(c: PlayerController, m: MenuState, open: (String) -> Unit) {
+    val mine = c.viewerLanguage
+    val name = languageName(mine) ?: mine
+    val all = c.subtitleChoices
+    val (first, rest) = all.partition { sameLanguage(it.language, mine) }
+    // Why these come first.
+    MenuHeading("Subtitles", "Default: $name")
+    first.forEach { SubtitleRow(c, m, it) }
+    if (first.all { it.forced } && c.onlineSubtitles) {
+        val finding = c.autoLanguage != null && c.subtitleNote?.busy == true
+        MenuRow(name, { m.open = false; c.findSubtitles(mine) }, detail = if (finding) "Finding the best match…" else "Finds the best match online", selected = false, spinning = finding)
+    }
+    // One in another language is here too while it's on.
+    rest.filter { it.key == c.subtitleKey }.forEach { SubtitleRow(c, m, it) }
+    MenuRow("Off", { m.open = false; c.selectSubtitle(null) }, selected = c.subtitleKey == null)
+    MenuDivider()
+    if (c.canSwapSubtitles) MenuRow("Wrong subtitles? Try another", { m.open = false; c.wrongSubtitles() }, icon = Icons.Rounded.SwapHoriz)
+    MenuRow("Subtitle style", { open("style") }, icon = Icons.Rounded.TextFields, trailing = "›")
+    if (rest.isNotEmpty()) MenuRow("More languages", { open("languages") }, icon = Icons.Rounded.Language, trailing = "${rest.size}  ›")
+}
 
 /** How the title is playing, refreshed every second while it shows. */
 @Composable
@@ -447,89 +558,34 @@ private fun Stats(c: PlayerController, modifier: Modifier = Modifier) {
         }
     }
     Column(
-        modifier.widthIn(max = 520.dp).background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(14.dp)).padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier.width(400.dp).background(Color(0xF21B1820), RoundedCornerShape(16.dp)).border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(16.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        Text("Stats", style = MaterialTheme.typography.titleLarge.copy(fontSize = 16.sp), color = Wren.text, modifier = Modifier.padding(bottom = 3.dp))
         rows.forEach { (k, v) ->
             Row {
-                Text(k, style = MaterialTheme.typography.labelMedium, color = Wren.tertiary, modifier = Modifier.width(120.dp))
-                Text(v, style = MaterialTheme.typography.labelMedium, color = Wren.text)
-            }
-        }
-    }
-}
-
-/** Searches the subtitle sites and adds the one picked to what's playing. */
-@Composable
-private fun OnlineSubtitlesPanel(c: PlayerController, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var results by remember { mutableStateOf<List<OnlineSubtitle>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var adding by remember { mutableStateOf<OnlineSubtitle?>(null) }
-    val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        results = try {
-            c.searchOnlineSubtitles()
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            error = e.message ?: "The search failed."
-            emptyList()
-        }
-        awaitFrame()
-        runCatching { first.requestFocus() }
-    }
-    Panel(onDismiss, "Search online", width = 720.dp) {
-        val rs = results
-        when {
-            rs == null || adding != null -> Box(Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) { Spinner() }
-            error != null && rs.isEmpty() -> Text(error ?: "", style = MaterialTheme.typography.bodyLarge, color = Wren.secondary)
-            rs.isEmpty() -> Text("No subtitles found for this title.", style = MaterialTheme.typography.bodyLarge, color = Wren.secondary)
-            else -> {
-                error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = Wren.ember, modifier = Modifier.padding(bottom = 10.dp)) }
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                    itemsIndexed(rs) { i, r ->
-                        ListRow(
-                            title = r.name.ifEmpty { r.provider },
-                            detail = listOfNotNull(if (r.matchesFile) "Matches your file" else null, languageName(r.language) ?: r.language.uppercase(), r.provider,
-                                if (r.hearingImpaired) "SDH" else null, if (r.machineTranslated) "Machine translated" else null,
-                                if (r.downloads > 0) "${r.downloads} downloads" else null).joinToString(" · "),
-                            onClick = {
-                                adding = r
-                                scope.launch {
-                                    try {
-                                        c.addOnlineSubtitle(r)
-                                        onDismiss()
-                                    } catch (e: Exception) {
-                                        if (e is kotlinx.coroutines.CancellationException) throw e
-                                        error = e.message ?: "Couldn't download that subtitle."
-                                        adding = null
-                                    }
-                                }
-                            },
-                            modifier = if (i == 0) Modifier.focusRequester(first) else Modifier,
-                        )
-                    }
-                }
+                Text(k, style = MaterialTheme.typography.bodySmall, color = Wren.secondary, modifier = Modifier.width(112.dp))
+                Text(v, style = MaterialTheme.typography.bodySmall, color = Wren.text)
             }
         }
     }
 }
 
 /**
- * The season's episodes in a row under the timeline, opened with down. Up
- * goes to the seasons, then back to the timeline, which closes the row.
+ * The season's episodes in a row under the buttons, opened with down. Up
+ * goes to the season's name, then back to the buttons, which closes the row.
  */
 @Composable
 private fun EpisodeShelf(c: PlayerController, onClose: () -> Unit) {
     val ep = c.episode ?: return
-    val api = LocalAppState.current.api
     var seasons by remember { mutableStateOf<List<Item>>(emptyList()) }
     var seasonId by remember { mutableStateOf(ep.parentId) }
     var episodes by remember { mutableStateOf<List<Item>?>(null) }
     val current = remember { FocusRequester() }
     val list = rememberLazyListState()
-    // Closes once focus has been in the row and left it.
+    // Closes once focus has been in the row and left it, unless it's for the season menu.
     var entered by remember { mutableStateOf(false) }
+    val menu = rememberMenu()
     LaunchedEffect(ep.showId) {
         seasons = ep.showId?.let { runCatching { c.children(it) }.getOrNull() }.orEmpty().sortedBy { it.seasonNumber }
     }
@@ -537,93 +593,64 @@ private fun EpisodeShelf(c: PlayerController, onClose: () -> Unit) {
         val fresh = seasonId?.let { runCatching { c.children(it) }.getOrNull() }.orEmpty().sortedBy { it.episodeNumber }
         val first = episodes == null
         episodes = fresh
-        // Opening lands on what's playing; switching season stays on the season chips.
+        list.scrollToItem(fresh.indexOfFirst { it.id == c.itemId }.coerceAtLeast(0))
+        // Opening lands on what's playing; switching season stays on its name.
         if (first) {
-            list.scrollToItem(fresh.indexOfFirst { it.id == c.itemId }.coerceAtLeast(0))
             awaitFrame()
             runCatching { current.requestFocus() }
         }
     }
-    Column(
-        Modifier.fillMaxWidth().padding(top = 18.dp)
-            .onFocusChanged { if (it.hasFocus) entered = true else if (entered) onClose() },
-    ) {
-        if (seasons.size > 1) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 56.dp), modifier = Modifier.padding(bottom = 14.dp)) {
-                items(seasons, key = { it.id }) { s -> PillButton(s.displayTitle, { seasonId = s.id }, primary = s.id == seasonId) }
-            }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp).onFocusChanged { if (it.hasFocus) entered = true else if (entered && !menu.open) onClose() }) {
+        val season = seasons.firstOrNull { it.id == seasonId }
+        Row(Modifier.padding(horizontal = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (seasons.size > 1) {
+                com.wrentv.tv.ui.SeasonName(season?.displayTitle ?: "Season", { menu.open = true }, Modifier.menuAnchor(menu))
+                Menu(menu, above = true) { seasons.forEach { s -> MenuRow(s.displayTitle, { menu.open = false; seasonId = s.id }, selected = s.id == seasonId, trailing = s.childCount?.toString()) } }
+            } else Text(season?.displayTitle ?: "Episodes", style = MaterialTheme.typography.titleLarge, color = Wren.text, modifier = Modifier.padding(horizontal = 4.dp))
+            episodes?.let { Text("${it.size} episode${if (it.size == 1) "" else "s"}", style = MaterialTheme.typography.bodySmall, color = Wren.secondary) }
         }
         val eps = episodes
         if (eps == null) {
-            Box(Modifier.fillMaxWidth().height(EpisodeCardHeight), contentAlignment = Alignment.Center) { Spinner() }
+            Box(Modifier.fillMaxWidth().height(EpisodeCardHeight + 24.dp), contentAlignment = Alignment.Center) { Spinner() }
             return@Column
         }
         val focusAt = eps.indexOfFirst { it.id == c.itemId }.coerceAtLeast(0)
-        LazyRow(state = list, horizontalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(horizontal = 56.dp, vertical = 8.dp)) {
+        LazyRow(Modifier.height(EpisodeCardHeight + 24.dp), state = list, horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 12.dp)) {
             itemsIndexed(eps, key = { _, e -> e.id }) { i, e ->
-                ShelfEpisode(api?.imageUrl(e.stillPath ?: e.backdropPath, "w300"), e, playing = e.id == c.itemId,
-                    onClick = { if (e.id != c.itemId) c.playEpisode(e); onClose() },
-                    modifier = if (i == focusAt) Modifier.focusRequester(current) else Modifier)
+                com.wrentv.tv.ui.EpisodeCard(e, { if (e.id != c.itemId) c.playEpisode(e); onClose() }, if (i == focusAt) Modifier.focusRequester(current) else Modifier,
+                    width = EpisodeCardWidth, tag = if (e.id == c.itemId) "Playing" else null, compact = true)
             }
         }
     }
 }
 
-private val EpisodeCardWidth = 260.dp
-private val EpisodeCardHeight = 210.dp
+private val EpisodeCardWidth = 200.dp
+private val EpisodeCardHeight = 160.dp
 
+/** An icon on the bar, cream while the remote is on it, with its name over it. Play is always cream, and has a ring instead. */
 @Composable
-private fun ShelfEpisode(image: String?, e: Item, playing: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    var focused by remember { mutableStateOf(false) }
-    Column(Modifier.width(EpisodeCardWidth)) {
-        ArtCard(onClick, modifier.width(EpisodeCardWidth).aspectRatio(16f / 9f).onFocusChanged { focused = it.hasFocus }) {
-            RemoteImage(image, Modifier.fillMaxSize())
-            e.progress?.takeIf { it.position > 0 && !it.watched && !playing }?.let { ProgressStrip(it.fraction, Modifier.align(Alignment.BottomCenter)) }
-            if (playing) {
-                Text("Playing", style = MaterialTheme.typography.labelSmall, color = Color.White,
-                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp).background(Wren.ember, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
-            } else if (e.isWatched) {
-                Icon(Icons.Rounded.CheckCircle, "Watched", Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp).background(Wren.ember, CircleShape), tint = Color.White)
-            }
-        }
-        Column(Modifier.padding(top = 8.dp).alpha(if (focused) 1f else 0.75f)) {
-            Text("${e.episodeNumber}. ${e.title}", style = MaterialTheme.typography.titleSmall, color = Wren.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            e.runtimeMin?.takeIf { it > 0 }?.let { Text("$it min", style = MaterialTheme.typography.bodySmall, color = Wren.secondary, maxLines = 1) }
-        }
-    }
-}
-
-/** A plain icon on the panel, white when focused, with its name in a tip above the panel. */
-@Composable
-private fun PlayerButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, big: Boolean = false, small: Boolean = false) {
+private fun PlayerButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, big: Boolean = false, on: Boolean = false) {
     var focused by remember { mutableStateOf(false) }
     val tip by animateFloatAsState(if (focused) 1f else 0f, label = "tip")
-    val size = if (big) 54.dp else if (small) 38.dp else 44.dp
-    Box(Modifier.size(size)) {
-        Surface(
-            onClick = onClick,
-            modifier = modifier.size(size).onFocusChanged { focused = it.isFocused },
-            shape = ClickableSurfaceDefaults.shape(CircleShape),
-            colors = ClickableSurfaceDefaults.colors(
-                containerColor = Color.Transparent, contentColor = Wren.text,
-                focusedContainerColor = Color.White, focusedContentColor = Color.Black,
-            ),
-            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f),
-        ) {
-            Icon(icon, contentDescription = label, modifier = Modifier.align(Alignment.Center).size(if (big) 32.dp else if (small) 21.dp else 27.dp))
-        }
-        // Takes no room, so the buttons stay evenly spaced. Every tip's bottom sits the same
-        // distance above the panel, whatever the button's size.
-        val lift = (ButtonRow - size) / 2 + PanelTop + 8.dp
-        Text(
-            label, style = MaterialTheme.typography.labelMedium, color = Wren.text, maxLines = 1,
-            modifier = Modifier
-                .layout { m, c ->
-                    val p = m.measure(Constraints())
-                    layout(c.maxWidth, 0) { p.place((c.maxWidth - p.width) / 2, -lift.roundToPx() - p.height) }
+    val size = if (big) 54.dp else 44.dp
+    Box(Modifier.size(if (big) 64.dp else 44.dp), contentAlignment = Alignment.Center) {
+        Press(onClick, modifier.onFocusChanged { focused = it.hasFocus }, label = label, ring = false, grow = 1.06f) { f ->
+            Box(Modifier.size(if (big) 64.dp else 44.dp).then(if (big && f) Modifier.border(3.dp, Wren.cream, CircleShape) else Modifier), contentAlignment = Alignment.Center) {
+                val ground = if (big || f) Wren.cream else if (on) Wren.ember.copy(alpha = 0.22f) else Color.Transparent
+                Box(Modifier.size(size).background(ground, CircleShape), contentAlignment = Alignment.Center) {
+                    Symbol(icon, if (big) 32.dp else 24.dp, if (big || f) Wren.ink else if (on) Wren.emberText else Wren.cream)
                 }
-                .alpha(tip)
-                .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 3.dp),
+            }
+        }
+        // Takes no room, so the buttons stay evenly spaced, and stays inside the screen's edge.
+        if (tip > 0f) Text(
+            label, style = MaterialTheme.typography.labelMedium, color = Wren.text, maxLines = 1,
+            modifier = Modifier.align(Alignment.TopCenter)
+                .layout { m, _ ->
+                    val p = m.measure(Constraints())
+                    layout(0, 0) { p.place(-p.width / 2, -p.height - (if (big) 2.dp else 8.dp).roundToPx()) }
+                }
+                .alpha(tip).background(Wren.raisedHigh, RoundedCornerShape(7.dp)).padding(horizontal = 9.dp, vertical = 4.dp),
         )
     }
 }
@@ -633,13 +660,15 @@ private fun PlayerButton(icon: ImageVector, label: String, onClick: () -> Unit, 
  * (10 seconds a tap, faster while held); OK jumps there at once.
  */
 @Composable
-private fun SeekBar(c: PlayerController, modifier: Modifier = Modifier, onDown: () -> Unit = {}) {
+private fun SeekBar(c: PlayerController, modifier: Modifier = Modifier) {
     var focused by remember { mutableStateOf(false) }
     val at = c.scrub
-    val fraction = if (c.duration > 0) ((at ?: c.position) / c.duration).toFloat() else 0f
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val length = c.duration
+    val fraction = if (length > 0) ((at ?: c.position) / length).toFloat().coerceIn(0f, 1f) else 0f
+    val live by animateFloatAsState(if (focused) 1f else 0f, label = "timeline")
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 48.dp)) {
         val barWidth = maxWidth
-        Box(
+        androidx.compose.foundation.Canvas(
             modifier.fillMaxWidth().height(24.dp)
                 .onFocusChanged { focused = it.isFocused }
                 .onKeyEvent { e ->
@@ -648,30 +677,34 @@ private fun SeekBar(c: PlayerController, modifier: Modifier = Modifier, onDown: 
                         Key.DirectionLeft, Key.MediaRewind -> { c.scrubBy(-1, e.nativeKeyEvent.repeatCount); true }
                         Key.DirectionRight, Key.MediaFastForward -> { c.scrubBy(1, e.nativeKeyEvent.repeatCount); true }
                         Key.DirectionCenter, Key.Enter -> { if (c.scrub != null) c.commitScrub() else c.togglePause(); true }
-                        Key.DirectionDown -> { onDown(); true }
                         else -> false
                     }
                 }
                 .focusable(),
-            contentAlignment = Alignment.Center,
         ) {
-            // The track shows its full length, so the start of a film doesn't read as an empty gap.
-            Box(Modifier.fillMaxWidth().height(if (focused) 6.dp else 4.dp).background(Color.White.copy(alpha = 0.22f), CircleShape)) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(if (focused) Color.White else Wren.ember, CircleShape))
+            val h = (4 + 3 * live).dp.toPx()
+            val top = (size.height - h) / 2
+            fun x(t: Double) = (t / length).toFloat().coerceIn(0f, 1f) * size.width
+            val track = androidx.compose.ui.graphics.Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, top, size.width, top + h, androidx.compose.ui.geometry.CornerRadius(h / 2))) }
+            clipPath(track) {
+                fun bar(from: Float, to: Float, color: Color) = drawRect(color, androidx.compose.ui.geometry.Offset(from, top), androidx.compose.ui.geometry.Size((to - from).coerceAtLeast(0f), h))
+                bar(0f, size.width, Wren.cream.copy(alpha = 0.25f))
+                if (length > 0) {
+                    listOfNotNull(c.markers.recap, c.markers.intro, c.markers.credits).forEach { bar(x(it.start), maxOf(x(it.end), x(it.start) + 2f), Wren.ember.copy(alpha = 0.4f)) }
+                    bar(0f, size.width * fraction, Wren.ember)
+                    c.chapters.filter { it.start > 0.5 }.forEach { bar(x(it.start) - 1.dp.toPx(), x(it.start) + 1.dp.toPx(), Wren.background.copy(alpha = 0.7f)) }
+                }
             }
-            if (focused) {
-                val x = (barWidth * fraction.coerceIn(0f, 1f) - 7.dp).coerceIn(0.dp, (barWidth - 14.dp).coerceAtLeast(0.dp))
-                Box(Modifier.align(Alignment.CenterStart).offset(x = x).size(14.dp).background(Color.White, CircleShape))
-            }
+            val r = 8.dp.toPx() * live
+            if (r > 0) drawCircle(Wren.cream, r, androidx.compose.ui.geometry.Offset((size.width * fraction).coerceIn(r, size.width - r), size.height / 2))
         }
         if (at != null) {
             // Rides above the bar at the scrub point, kept on screen at the ends.
             val w = PreviewWidth
             val x = (barWidth * fraction - w / 2).coerceIn(0.dp, (barWidth - w).coerceAtLeast(0.dp))
-            // Takes no height, so the panel keeps its size: it hangs above the bar instead.
+            // Takes no height: it hangs above the bar.
             Box(Modifier.offset(x = x).height(0.dp).wrapContentHeight(Alignment.Bottom, unbounded = true)) {
-                // Clear of the panel above the bar (its top padding, the buttons and the gap), not over the buttons.
-                ScrubPreview(c.thumbUrl(at), at, Modifier.padding(bottom = 10.dp + 54.dp + 6.dp + 12.dp))
+                ScrubPreview(c.thumbUrl(at), at, c.chapters.lastOrNull { it.start <= at + 0.01 }?.title.orEmpty(), Modifier.padding(bottom = 6.dp))
             }
         }
     }
@@ -682,90 +715,101 @@ private val PreviewHeight = 144.dp
 
 /** The frame at the scrub point. The last frame stays up until the next arrives, so holding a direction doesn't flicker. */
 @Composable
-private fun ScrubPreview(url: String?, seconds: Double, modifier: Modifier = Modifier) {
+private fun ScrubPreview(url: String?, seconds: Double, chapter: String, modifier: Modifier = Modifier) {
     var shown by remember { mutableStateOf<String?>(null) }
     Column(modifier.width(PreviewWidth), horizontalAlignment = Alignment.CenterHorizontally) {
         if (url != null) {
             Box(Modifier.size(PreviewWidth, PreviewHeight).clip(RoundedCornerShape(10.dp)).background(Color.Black)
-                .border(2.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(10.dp))) {
+                .border(2.dp, Wren.cream, RoundedCornerShape(10.dp))) {
                 AsyncImage(model = shown, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
                     onSuccess = { shown = url })
             }
         }
-        Text(formatClock(seconds), style = MaterialTheme.typography.titleMedium, color = Wren.text,
-            modifier = Modifier.padding(top = 8.dp).background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 3.dp))
+        Column(Modifier.padding(top = 8.dp).background(Wren.surfaceHigh.copy(alpha = 0.96f), RoundedCornerShape(8.dp)).padding(horizontal = 11.dp, vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(formatClock(seconds), style = MaterialTheme.typography.titleSmall, color = Wren.text)
+            if (chapter.isNotEmpty()) Text(chapter, style = MaterialTheme.typography.bodySmall, color = Wren.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
-private fun skipText(skip: PlayerController.Skip?, hasNext: Boolean): String = when (skip) {
-    PlayerController.Skip.Recap -> "Skip Recap"
-    PlayerController.Skip.Intro -> "Skip Intro"
-    PlayerController.Skip.Credits -> if (hasNext) "Next Episode" else "Skip Credits"
+private fun skipText(skip: PlayerController.Skip?): String = when (skip) {
+    PlayerController.Skip.Recap -> "Skip recap"
+    PlayerController.Skip.Intro -> "Skip intro"
+    PlayerController.Skip.Credits -> "Skip credits"
     null -> ""
 }
 
+/** Shown without the controls, where OK takes it. */
 @Composable
-private fun SkipPill(skip: PlayerController.Skip?, hasNext: Boolean, hint: Boolean) {
-    Row(
-        Modifier.background(Color.White, RoundedCornerShape(50)).padding(horizontal = 24.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(skipText(skip, hasNext), style = MaterialTheme.typography.titleMedium, color = Color.Black)
-        if (hint) Text("  ·  OK", style = MaterialTheme.typography.labelLarge, color = Color.Black.copy(alpha = 0.55f))
+private fun SkipPill(text: String) {
+    Row(Modifier.background(Wren.cream, CircleShape).padding(horizontal = 24.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Words(text, 16.sp, weight = FontWeight.SemiBold, color = Wren.ink)
+        Words("  ·  OK", 14.sp, color = Wren.ink.copy(alpha = 0.55f))
     }
 }
 
+/** Up next: during the credits it waits; once the episode is over it [counts] down and plays. */
 @Composable
-private fun UpNext(c: PlayerController, back: () -> Unit) {
-    val next = c.upNext ?: return
+private fun NextCard(next: Item, counts: Boolean, takesFocus: Boolean, play: () -> Unit, stay: () -> Unit) {
     val state = LocalAppState.current
-    val play = remember { FocusRequester() }
-    LaunchedEffect(next.id) { awaitFrame(); runCatching { play.requestFocus() } }
-    // The episode is over: the next one starts by itself after a countdown.
+    val button = remember { FocusRequester() }
+    LaunchedEffect(next.id, takesFocus) { if (takesFocus) { awaitFrame(); runCatching { button.requestFocus() } } }
     var left by remember(next.id) { mutableIntStateOf(10) }
     LaunchedEffect(next.id) {
+        if (!counts) return@LaunchedEffect
         while (left > 0) {
             delay(1000)
             left--
         }
-        c.playNext()
+        play()
     }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f))) {
-        Row(
-            Modifier.align(Alignment.BottomStart).padding(56.dp),
-            horizontalArrangement = Arrangement.spacedBy(28.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            RemoteImage(
-                state.api?.imageUrl(next.stillPath ?: next.backdropPath, "w780"),
-                Modifier.width(360.dp).height(202.dp).background(Wren.surface, RoundedCornerShape(14.dp)),
-            )
-            Column(Modifier.widthIn(max = 480.dp)) {
-                Text("UP NEXT", style = MaterialTheme.typography.labelLarge, color = Wren.ember)
-                Text(next.episodeLabel, style = MaterialTheme.typography.titleMedium, color = Wren.secondary, modifier = Modifier.padding(top = 6.dp))
-                Text(next.title, style = MaterialTheme.typography.headlineSmall, color = Wren.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                next.overview?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = Wren.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp)) }
-                Row(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    PillButton("Play in $left", { c.playNext() }, Modifier.focusRequester(play), icon = Icons.Rounded.PlayArrow, primary = true)
-                    PillButton("Close", back, icon = Icons.Rounded.Close)
-                }
+    val shape = RoundedCornerShape(18.dp)
+    Row(Modifier.width(510.dp).background(Color(0xF51B1820), shape).border(1.dp, Color.White.copy(alpha = 0.09f), shape).padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        RemoteImage(state.api?.imageUrl(next.stillPath ?: next.backdropPath, "w500"), Modifier.size(196.dp, 110.dp).clip(RoundedCornerShape(11.dp)))
+        Column {
+            Words("Up next", 13.sp, weight = FontWeight.SemiBold, color = Wren.emberText)
+            Words(next.title, 18.sp, Modifier.padding(top = 3.dp), heading = true, lines = 2)
+            Words(next.episodeLabel, 13.sp, Modifier.padding(top = 2.dp), color = Wren.secondary)
+            Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Capsule(if (counts) "Play in $left" else "Play", play, Modifier.focusRequester(button), primary = true, icon = Icons.Rounded.PlayArrow, height = 38.dp)
+                Capsule(if (counts) "Not now" else "Watch credits", stay, height = 38.dp)
             }
         }
     }
 }
 
 @Composable
-private fun Failed(message: String, retry: () -> Unit, back: () -> Unit) {
-    val fr = remember { FocusRequester() }
-    LaunchedEffect(message) { awaitFrame(); runCatching { fr.requestFocus() } }
+private fun Waiting(c: PlayerController, text: String) {
     Center {
-        Text("Couldn't play this", style = MaterialTheme.typography.headlineSmall, color = Wren.text)
-        Text(message, style = MaterialTheme.typography.bodyLarge, color = Wren.secondary, modifier = Modifier.widthIn(max = 640.dp).padding(top = 8.dp))
-        Row(Modifier.padding(top = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            PillButton("Try Again", retry, Modifier.focusRequester(fr), icon = Icons.Rounded.Refresh, primary = true)
-            PillButton("Back", back)
+        Spinner()
+        Words(text, 16.sp, Modifier.padding(top = 18.dp).widthIn(max = 480.dp), color = Wren.secondary, align = TextAlign.Center)
+    }
+    Column(Modifier.padding(horizontal = 48.dp, vertical = 30.dp)) {
+        Text(c.title, style = MaterialTheme.typography.headlineSmall, color = Wren.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        c.subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = Wren.text.copy(alpha = 0.75f), maxLines = 1) }
+    }
+}
+
+@Composable
+private fun Failed(c: PlayerController, why: String) {
+    val state = LocalAppState.current
+    val fr = remember { FocusRequester() }
+    LaunchedEffect(why) { awaitFrame(); runCatching { fr.requestFocus() } }
+    val art = c.episode?.let { it.backdropPath ?: it.stillPath }
+    if (art != null) Box(Modifier.fillMaxSize().alpha(0.25f)) { RemoteImage(state.api?.imageUrl(art, "w1280"), Modifier.fillMaxSize().blur(24.dp)) }
+    Center {
+        Words("Can’t play this right now", 28.sp, heading = true, align = TextAlign.Center)
+        Words(why, 16.sp, Modifier.padding(top = 10.dp).widthIn(max = 560.dp), color = Wren.secondary, align = TextAlign.Center)
+        Row(Modifier.padding(top = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Capsule("Try again", { c.retry() }, Modifier.focusRequester(fr), primary = true, icon = Icons.Rounded.Refresh)
+            if (!c.isOffline) {
+                Capsule("Try another version", { c.tryAnotherVersion() })
+                Capsule(if (c.looking) "Looking…" else "Look for new versions", { c.lookForVersions() })
+            }
         }
+        Words(c.notice ?: " ", 14.sp, Modifier.padding(top = 14.dp), color = Wren.secondary)
     }
 }
 

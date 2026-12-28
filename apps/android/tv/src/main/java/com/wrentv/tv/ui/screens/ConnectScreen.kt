@@ -85,7 +85,7 @@ fun ConnectScreen() {
 private fun Page(side: (@Composable (Modifier) -> Unit)? = null, content: @Composable () -> Unit) {
     Row(Modifier.fillMaxSize().padding(horizontal = 64.dp, vertical = 36.dp), horizontalArrangement = Arrangement.spacedBy(48.dp)) {
         Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-            Image(painterResource(R.drawable.lockup), "Wren TV", Modifier.height(36.dp))
+            Image(painterResource(com.wrentv.core.R.drawable.lockup), "Wren TV", Modifier.height(36.dp))
             Spacer(Modifier.height(32.dp))
             content()
         }

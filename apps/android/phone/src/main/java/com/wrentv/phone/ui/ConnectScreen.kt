@@ -80,7 +80,7 @@ fun ConnectScreen() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        Image(painterResource(R.drawable.lockup), "Wren TV", Modifier.padding(top = 40.dp, bottom = 12.dp).widthIn(max = 220.dp))
+        Image(painterResource(com.wrentv.core.R.drawable.lockup), "Wren TV", Modifier.padding(top = 40.dp, bottom = 12.dp).widthIn(max = 220.dp))
         Column(Modifier.widthIn(max = 460.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val server = state.server
             when {

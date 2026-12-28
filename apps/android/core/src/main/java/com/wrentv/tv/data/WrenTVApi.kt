@@ -32,7 +32,16 @@ import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
-class WrenTVException(message: String, val status: Int = 0) : Exception(message)
+class WrenTVException(
+    message: String,
+    val status: Int = 0,
+    /** The profile this app was using was deleted. */
+    val profileGone: Boolean = false,
+    /** The profile has a PIN. */
+    val pinRequired: Boolean = false,
+    /** Seconds until another PIN can be tried. */
+    val retryAfter: Int? = null,
+) : Exception(message)
 
 /** An answer that means a proxy couldn't reach the server, or that it is stopping. */
 fun awayStatus(status: Int) = status in 502..504 || status in 520..599
@@ -112,8 +121,12 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
         return resp.use { r ->
             val text = withContext(Dispatchers.IO) { r.body?.string() ?: "" }
             if (r.code >= 400) {
-                val msg = runCatching { json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
-                throw WrenTVException(msg ?: r.message.ifEmpty { "HTTP ${r.code}" }, r.code)
+                val e = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+                fun said(k: String) = runCatching { e?.get(k)?.jsonPrimitive?.content }.getOrNull()
+                val gone = said("profileGone") == "true"
+                if (gone) onProfileGone?.invoke()
+                throw WrenTVException(said("error") ?: r.message.ifEmpty { "HTTP ${r.code}" }, r.code, gone,
+                    said("pinRequired") == "true", said("retryAfter")?.toDoubleOrNull()?.toInt())
             }
             text
         }
@@ -202,6 +215,24 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     }
 
     suspend fun itemCollections(id: String): List<String> = get("/api/items/$id/collections")
+
+    // Profiles: several people on one account.
+    suspend fun profiles(): ProfileList = get("/api/me/profiles")
+    suspend fun openProfile(id: String, pin: String?): OpenedProfile =
+        post("/api/me/profiles/$id/open", buildJsonObject { pin?.let { put("pin", it) } })
+    suspend fun createProfile(c: ProfileChange): Profile = post("/api/me/profiles", enc(c))
+    suspend fun changeProfile(id: String, c: ProfileChange): Profile = json.decodeFromString(send("PATCH", "/api/me/profiles/$id", body = enc(c)))
+    suspend fun deleteProfile(id: String) { send("DELETE", "/api/me/profiles/$id") }
+
+    /**
+     * Takes the main profile's PIN away and opens it: "ticket" from signing in
+     * to the account again, or "password" for a username made on the server.
+     */
+    suspend fun resetMainPin(proof: String, value: String): OpenedProfile =
+        post("/api/me/profiles/reset-pin", buildJsonObject { put(proof, value) })
+
+    /** The same server as someone else, with a token source of its own, so what the last person's pages still send stays theirs. */
+    fun opening(token: String) = WrenTVApi(baseUrl, auth?.opening(token))
 
     // Preferences follow the user across devices.
     suspend fun prefs(): UserPrefs = get("/api/me/prefs")
@@ -293,6 +324,21 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     suspend fun play(id: String, req: PlayRequest): PlayResponse =
         json.decodeFromString(serializer<PlayResponse>(), send("POST", "/api/items/$id/play", body = enc(req), http = Http.slow))
     suspend fun versions(id: String): VersionsResponse = get("/api/items/$id/versions")
+    /** Has the server look for versions again; [versions] says how it's going. */
+    suspend fun findVersions(id: String): VersionsResponse = post("/api/items/$id/find-versions")
+
+    /**
+     * Has the server find subtitles in a language that fit what's playing.
+     * [track] is the file's own one to try first; [wrong] asks for another.
+     */
+    suspend fun startAutoSubtitles(id: String, sid: String, lang: String, track: Int?, wrong: Boolean): AutoSubtitles =
+        post("/api/items/$id/subtitles/auto", buildJsonObject {
+            put("sessionId", sid); put("language", lang)
+            track?.let { put("track", it) }
+            if (wrong) put("wrong", true)
+        })
+    suspend fun autoSubtitles(id: String, sid: String, lang: String): AutoSubtitles =
+        get("/api/items/$id/subtitles/auto", mapOf("sid" to sid, "lang" to lang))
 
     /** Searches the subtitle sites the server has set up, in [lang] (e.g. "en,fr") or the viewer's languages. */
     suspend fun searchOnlineSubtitles(id: String, lang: String? = null): OnlineSubtitleSearch =
@@ -387,6 +433,9 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     suspend fun setWatched(id: String, watched: Boolean) {
         send("POST", "/api/items/$id/watched", body = buildJsonObject { put("watched", watched) })
     }
+
+    /** Takes a title off Continue Watching until it's played again. */
+    suspend fun hideFromContinue(id: String) { send("DELETE", "/api/items/$id/continue") }
 
     suspend fun setWatchlist(id: String, on: Boolean) { send(if (on) "PUT" else "DELETE", "/api/items/$id/watchlist") }
     suspend fun watchlist(): List<Item> = get("/api/watchlist")
@@ -500,6 +549,9 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     }.flowOn(Dispatchers.IO)
 
     companion object {
+        /** Told, on any thread, when a request came from a profile that was deleted. */
+        @Volatile var onProfileGone: (() -> Unit)? = null
+
         /** Sent with every request so the server's dashboard can say what's playing where. */
         val CLIENT_NAME: String get() = Client.name
 
@@ -519,6 +571,8 @@ data class PlaybackHealth(
 /** Which app this is: the TV app and the phone app share this code. */
 object Client {
     var name = "Wren TV for Android TV"
+    /** A TV is everyone's: it asks who's watching each time. */
+    var isTv = true
     /** The account service's name for the platform, on sign-in codes. */
     var platform = "androidtv"
     var fallbackDevice = "Android TV"

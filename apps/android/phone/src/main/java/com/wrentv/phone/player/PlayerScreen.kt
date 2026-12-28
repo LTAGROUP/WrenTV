@@ -129,7 +129,7 @@ fun PlayerScreen(target: PlayTarget) {
         Modifier.fillMaxSize().background(Color.Black)
             .clickable(remember { MutableInteractionSource() }, indication = null) { if (controls) controls = false else poke() },
     ) {
-        VideoSurface(c.player, Modifier.fillMaxSize(), c.sideShowing, c.sideCue)
+        VideoSurface(c.player, Modifier.fillMaxSize(), c.cue != null, c.cue)
         val phase = c.phase
         when (phase) {
             is PlayerController.Phase.Loading -> Spinner()
@@ -151,7 +151,7 @@ fun PlayerScreen(target: PlayTarget) {
                         { menuOpen = it }) { it?.let(c::selectVersion) }
                     if (c.audioOptions.size > 1) TrackMenu(Icons.Rounded.Audiotrack, "Audio", c.audioOptions, c.audioKey, null, { menuOpen = it }) { it?.let(c::selectAudio) }
                     if (c.subtitleOptions.isNotEmpty() || c.onlineSubtitles) TrackMenu(Icons.Rounded.ClosedCaption, "Subtitles", c.subtitleOptions, c.subtitleKey, "Off",
-                        { menuOpen = it }, search = if (c.onlineSubtitles) ({ search = true }) else null) { c.selectSubtitle(it) }
+                        { menuOpen = it }, search = if (c.onlineSubtitles) ({ c.findSubtitles(c.viewerLanguage) }) else null) { c.selectSubtitle(it) }
                     if (c.episode != null) IconButton({ shelf = !shelf; poke() }) { Icon(Icons.Rounded.VideoLibrary, "Episodes", tint = if (shelf) Wren.ember else Color.White) }
                     IconButton({ stats = !stats; poke() }) { Icon(Icons.Rounded.Info, "Stats", tint = if (stats) Wren.ember else Color.White) }
                     PipButton()
@@ -178,7 +178,6 @@ fun PlayerScreen(target: PlayTarget) {
         }
 
         if (stats && !pip) Stats(c, Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(start = 16.dp, top = 64.dp))
-        if (search) OnlineSubtitlesDialog(c) { search = false }
 
         // Skip intro / credits, and the next episode.
         if (!shelf && !pip) Box(Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(end = 24.dp, bottom = if (controls) 96.dp else 32.dp)) {
@@ -310,62 +309,6 @@ private fun Stats(c: PlayerController, modifier: Modifier = Modifier) {
             }
         }
     }
-}
-
-/** Searches the subtitle sites and adds the one picked to what's playing. */
-@Composable
-private fun OnlineSubtitlesDialog(c: PlayerController, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var results by remember { mutableStateOf<List<OnlineSubtitle>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var adding by remember { mutableStateOf<OnlineSubtitle?>(null) }
-    LaunchedEffect(Unit) {
-        results = try {
-            c.searchOnlineSubtitles()
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            error = e.message ?: "The search failed."
-            emptyList()
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onDismiss) { Text("Close") } },
-        title = { Text("Search online") },
-        text = {
-            val rs = results
-            when {
-                rs == null || adding != null -> Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                error != null && rs.isEmpty() -> Text(error ?: "")
-                rs.isEmpty() -> Text("No subtitles found for this title.")
-                else -> Column {
-                    error?.let { Text(it, color = Wren.ember, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp)) }
-                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                        items(rs) { r ->
-                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable {
-                                adding = r
-                                scope.launch {
-                                    try {
-                                        c.addOnlineSubtitle(r)
-                                        onDismiss()
-                                    } catch (e: Exception) {
-                                        if (e is kotlinx.coroutines.CancellationException) throw e
-                                        error = e.message ?: "Couldn't download that subtitle."
-                                        adding = null
-                                    }
-                                }
-                            }.padding(vertical = 8.dp, horizontal = 4.dp)) {
-                                Text(r.name.ifEmpty { r.provider }, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(listOfNotNull(if (r.matchesFile) "Matches your file" else null, languageName(r.language) ?: r.language.uppercase(), r.provider,
-                                    if (r.hearingImpaired) "SDH" else null, if (r.machineTranslated) "Machine translated" else null,
-                                    if (r.downloads > 0) "${r.downloads} downloads" else null).joinToString(" · "), fontSize = 12.sp, color = Wren.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    )
 }
 
 /** Shrinks the player into the floating window, where the device has one. */

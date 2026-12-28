@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -165,13 +166,13 @@ fun PillButton(
         modifier = modifier.height(48.dp),
         shape = ClickableSurfaceDefaults.shape(CircleShape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (primary) Wren.cream.copy(alpha = 0.92f) else Wren.glass,
-            contentColor = if (primary) Color.Black else Wren.text,
+            containerColor = if (primary) Wren.cream.copy(alpha = 0.86f) else Wren.cream.copy(alpha = 0.12f),
+            contentColor = if (primary) Wren.ink else Wren.text,
             focusedContainerColor = Color.White,
-            focusedContentColor = Color.Black,
+            focusedContentColor = Wren.ink,
             pressedContainerColor = Color.White.copy(alpha = 0.8f),
-            pressedContentColor = Color.Black,
-            disabledContainerColor = Wren.glass.copy(alpha = 0.1f),
+            pressedContentColor = Wren.ink,
+            disabledContainerColor = Wren.cream.copy(alpha = 0.05f),
             disabledContentColor = Wren.tertiary,
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
@@ -189,7 +190,7 @@ fun PillButton(
 
 /** A round icon button, for secondary actions next to Play. Its label shows underneath while it has focus. */
 @Composable
-fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, tint: Color? = null) {
+fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, tint: Color? = null, on: Boolean = false) {
     var focused by remember { mutableStateOf(false) }
     val shown by animateFloatAsState(if (focused) 1f else 0f, label = "roundLabel")
     Box(Modifier.size(48.dp)) {
@@ -198,8 +199,8 @@ fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier:
             modifier = modifier.size(48.dp).onFocusChanged { focused = it.isFocused },
             shape = ClickableSurfaceDefaults.shape(CircleShape),
             colors = ClickableSurfaceDefaults.colors(
-                containerColor = Wren.glass, contentColor = tint ?: Wren.text,
-                focusedContainerColor = Color.White, focusedContentColor = Color.Black,
+                containerColor = if (on) Wren.ember.copy(alpha = 0.24f) else Wren.cream.copy(alpha = 0.12f), contentColor = if (on) Wren.emberText else tint ?: Wren.text,
+                focusedContainerColor = Color.White, focusedContentColor = Wren.ink,
             ),
             scale = ClickableSurfaceDefaults.scale(focusedScale = 1.1f),
         ) {
@@ -215,23 +216,24 @@ fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier:
 
 /** A filter or tab chip. */
 @Composable
-fun Chip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null) {
+fun Chip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null, opens: Boolean = false) {
     Surface(
         onClick = onClick,
-        modifier = modifier.height(38.dp),
+        modifier = modifier.height(36.dp),
         shape = ClickableSurfaceDefaults.shape(CircleShape),
         colors = ClickableSurfaceDefaults.colors(
-            // The chosen filter is ember so it reads apart from the focused one, which is white.
-            containerColor = if (selected) Wren.ember.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.07f),
-            contentColor = if (selected) Color.White else Wren.secondary,
-            focusedContainerColor = Color.White,
-            focusedContentColor = Color.Black,
+            // The chosen filter is ember so it reads apart from the focused one, which is cream.
+            containerColor = if (selected) Wren.ember.copy(alpha = 0.24f) else Wren.cream.copy(alpha = 0.08f),
+            contentColor = if (selected) Wren.emberText else Wren.cream,
+            focusedContainerColor = Wren.cream,
+            focusedContentColor = Wren.ink,
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
     ) {
         Row(Modifier.fillMaxHeight().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (icon != null) Icon(icon, null, Modifier.size(18.dp))
             Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            if (opens) Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp))
         }
     }
 }
@@ -256,7 +258,7 @@ fun ArtCard(
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = Wren.surface, focusedContainerColor = Wren.surface),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.07f),
-        border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(3.dp, Color.White), inset = 0.dp, shape = shape)),
+        border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(3.dp, Wren.cream), inset = 0.dp, shape = shape)),
         content = content,
     )
 }
@@ -419,7 +421,7 @@ fun Badge(text: String, modifier: Modifier = Modifier) {
 
 // Rows
 
-val PageGutter = 56.dp
+val PageGutter = 48.dp
 
 /** A titled horizontal row of cards. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -482,13 +484,9 @@ fun Loading(modifier: Modifier = Modifier) {
     }
 }
 
-/** A ring that spins, in the brand color. */
+/** A ring that spins. */
 @Composable
-fun Spinner(size: Dp = 44.dp) {
-    androidx.compose.material3.CircularProgressIndicator(
-        color = Wren.ember, trackColor = Color.White.copy(alpha = 0.1f), strokeWidth = 4.dp, modifier = Modifier.size(size),
-    )
-}
+fun Spinner(size: Dp = 44.dp) = WrenSpinner(size = size)
 
 /** Darkens the bottom and left of a backdrop so text over it reads. */
 fun Modifier.heroScrim(bottomTo: Color = Wren.background): Modifier = this

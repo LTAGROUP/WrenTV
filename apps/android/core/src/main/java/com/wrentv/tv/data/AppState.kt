@@ -15,12 +15,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Everything the app knows about the server and who's signed in. Lives as long as the process. */
 class AppState(context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /** The account's profiles, and the page about them that's open. */
+    val profiles = ProfileStore()
     val store = Store(context)
     private val appContext: Context = context.applicationContext
 
@@ -137,11 +140,11 @@ class AppState(context: Context) {
         liveRecents = listOf(id) + liveRecents.filter { it != id }
     }
     var api by mutableStateOf<WrenTVApi?>(null)
-        private set
+        internal set
     /** Clear logos for titles the server doesn't have yet, for the home hero. */
     val logos = TitleLogos(scope) { api }
     var user by mutableStateOf<User?>(null)
-        private set
+        internal set
     var server by mutableStateOf<ServerInfo?>(null)
         private set
     var libraries by mutableStateOf<List<Library>>(emptyList())
@@ -152,7 +155,7 @@ class AppState(context: Context) {
         private set
     /** What this user may do: stream, download to this TV, how many at once. */
     var limits by mutableStateOf<UserLimitsInfo?>(null)
-        private set
+        internal set
 
     /** Signed in to an account that can't use this server yet (not shared, or the server isn't claimed). */
     var accessIssue by mutableStateOf<String?>(null)
@@ -169,7 +172,7 @@ class AppState(context: Context) {
     /** Servers others want to share with this account, until answered. */
     var accountInvites by mutableStateOf<List<ServerInvite>>(emptyList())
         private set
-    private val accounts = AccountClient(WrenAccounts)
+    internal val accounts = AccountClient(WrenAccounts)
 
     /** Movies and episodes saved on this TV for offline viewing. */
     val downloads = DownloadManager(context, scope)
@@ -181,11 +184,29 @@ class AppState(context: Context) {
 
     /** Extra clean-up on sign-out, like the TV's Play Next row. */
     var onSignOut: (suspend (Context) -> Unit)? = null
+    /** Drops what the app's pages kept, before someone else comes in. */
+    var onForgetViewer: (() -> Unit)? = null
+
+    private var awayAt = 0L
+
+    /** The app left the screen, or the TV went to sleep. */
+    fun wentAway() { awayAt = android.os.SystemClock.elapsedRealtime() }
+
+    /** It's back. After a few hours on a TV, it may be someone else holding the remote. */
+    fun cameBack() {
+        val away = if (awayAt == 0L) 0 else android.os.SystemClock.elapsedRealtime() - awayAt
+        awayAt = 0L
+        if (Client.isTv && away >= 4 * 3_600_000L) askAgain()
+    }
 
     private var eventsJob: Job? = null
     private var picking: Job? = null
 
     init {
+        // It may be a late answer about whoever was here before, so ask again.
+        WrenTVApi.onProfileGone = { scope.launch { if (user != null) refreshStatus() } }
+        com.wrentv.tv.ui.SubtitleLook.load(context)
+        scope.launch { Monsters.use(withContext(Dispatchers.Default) { Monsters.read(context) }) }
         scope.launch { restore() }
         watchNetwork(context)
     }
@@ -208,7 +229,7 @@ class AppState(context: Context) {
             val i = info ?: return restoreAccount()
             server = i
             // A TV linked from a phone keeps its device token, whatever the auth mode.
-            store.token(key(url))?.let { finishSignIn(base, TokenSource(it), null); return }
+            store.token(key(url))?.let { finishSignIn(base, TokenSource(it), null, key(url)); return }
             if (i.usesAccounts) {
                 val session = store.session(accounts.storeKey) ?: return
                 serverSignIn(base, store.serverId ?: i.serverId, session)
@@ -334,12 +355,27 @@ class AppState(context: Context) {
     }
 
     private fun leaveServer() {
-        eventsJob?.cancel()
+        forgetViewer()
+        profiles.clear()
         api = null
         user = null
         limits = null
-        libraries = emptyList()
         downloads.disconnect()
+    }
+
+    /** Lets go of everything that's one viewer's, before another comes in. */
+    internal fun forgetViewer() {
+        eventsJob?.cancel()
+        pendingRefresh?.cancel()
+        libraries = emptyList()
+        liveChannels = emptyList()
+        liveFavorites = emptySet()
+        liveRecents = emptyList()
+        liveShows = emptySet()
+        link = null
+        searchSeed = null
+        CollectionPager.forgetAll()
+        onForgetViewer?.invoke()
     }
 
     suspend fun connect(raw: String): ServerInfo {
@@ -366,10 +402,8 @@ class AppState(context: Context) {
         val url = serverUrl ?: return
         val anon = WrenTVApi(url)
         val resp = if (createOwner) anon.setupOwner(username, password) else anon.login(username, password)
-        store.setToken(key(url), resp.token)
-        val api = WrenTVApi(url, TokenSource(resp.token))
-        limits = runCatching { api.me() }.getOrNull()?.limits
-        signedIn(api, resp.user)
+        // The token is saved once someone has said who's watching.
+        scope.launch { finishSignIn(url, TokenSource(resp.token), null, key(url), fresh = true) }.join()
     }
 
     /** Wren TV account servers. Returns false when the new account must confirm its email before it can sign in. */
@@ -403,8 +437,7 @@ class AppState(context: Context) {
         val r = WrenTVApi(url).pollPair(p.code, p.secret)
         val token = r.token
         if (r.status != "approved" || token == null) return false
-        store.setToken(key(url), token)
-        finishSignIn(url, TokenSource(token), null)
+        scope.launch { finishSignIn(url, TokenSource(token), null, key(url), fresh = true) }
         return true
     }
 
@@ -476,7 +509,7 @@ class AppState(context: Context) {
             try {
                 val ticket = accounts.serverTicket(serverId, auth.accountToken())
                 val r = WrenTVApi(url).exchange(ticket, deviceName())
-                store.setToken(key, r.token)
+                // Saved once someone has said who's watching.
                 auth.setServerToken(r.token)
             } catch (e: CancellationException) {
                 throw e
@@ -495,7 +528,7 @@ class AppState(context: Context) {
                 return
             }
         }
-        val rejected = finishSignIn(url, auth, session.email, keepAccountOn401 = !retried)
+        val rejected = finishSignIn(url, auth, session.email, key, fresh = saved == null, keepAccountOn401 = !retried)
         if (rejected && !retried) {
             // The server no longer takes its old token (signed out there, or
             // it was reset): ask for a new one, once.
@@ -505,16 +538,19 @@ class AppState(context: Context) {
     }
 
     /** Returns true when the server turned the token down and [keepAccountOn401] left the sign-in alone for the caller to retry. */
-    private suspend fun finishSignIn(url: HttpUrl, auth: TokenSource, email: String?, keepAccountOn401: Boolean = false): Boolean {
+    private suspend fun finishSignIn(
+        url: HttpUrl, auth: TokenSource, email: String?, key: String, fresh: Boolean = false, keepAccountOn401: Boolean = false,
+    ): Boolean {
         val api = WrenTVApi(url, auth)
         accountEmail = email
         try {
             val me = api.me()
             accessIssue = null
-            limits = me.limits
-            signedIn(api, me.user)
-            pickAddress()
+            arrive(api, me, key, fresh)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: WrenTVException) {
+            if (e.profileGone) { profileWasDeleted(api); return false }
             val name = server?.name ?: "this server"
             when (e.status) {
                 401 -> if (keepAccountOn401) return true else clearCredentials()
@@ -528,21 +564,26 @@ class AppState(context: Context) {
         return false
     }
 
-    private fun signedIn(api: WrenTVApi, user: User) {
+    internal fun signedIn(api: WrenTVApi, user: User) {
         this.api = api
         this.user = user
         downloads.connect(api, limits)
         scope.launch { reloadLibraries() }
         scope.launch {
-            runCatching { api.posterSize() }.getOrNull()?.takeIf { it in listOf("small", "medium", "large") }?.let {
-                posterSizeValue = it; store.setString("posterSize", it)
-            }
+            val p = runCatching { api.prefs() }.getOrNull() ?: return@launch
+            if (this@AppState.user?.id != user.id) return@launch
+            // Not the last person's.
+            val size = p.posterSize?.takeIf { it in listOf("small", "medium", "large") } ?: if (profiles.list.size > 1) "medium" else return@launch
+            posterSizeValue = size; store.setString("posterSize", size)
         }
         listen()
+        pickAddress()
     }
 
     private fun clearCredentials() {
         serverUrl?.let { store.setToken(key(it), null) }
+        // The address may have changed since signing in.
+        if (profiles.key.isNotEmpty()) store.setToken(profiles.key, null)
         account?.let { s -> scope.launch { accounts.signOut(s) } }
         store.setSession(accounts.storeKey, null)
         account = null
@@ -611,7 +652,9 @@ class AppState(context: Context) {
         val viaAccount = account != null || server?.usesAccounts == true
         onSignOut?.let { f -> scope.launch { f(appContext) } }
         clearCredentials()
+        val hide = profiles.list.any { it.kids || it.hasPin }
         leaveServer()
+        downloads.signedOut(hide)
         if (viaAccount) {
             serverUrl = null
             server = null
@@ -633,10 +676,18 @@ class AppState(context: Context) {
     suspend fun refreshStatus() {
         val api = api ?: return
         runCatching { api.serverInfo() }.getOrNull()?.let { info -> server = server?.copy(streaming = info.streaming, liveTv = info.liveTv) }
-        runCatching { api.me() }.getOrNull()?.let { me ->
+        try {
+            val me = api.me()
+            // Someone else may have come in meanwhile.
+            if (me.user.id != user?.id) return
             limits = me.limits
-            downloads.connect(api, me.limits)
-        }
+            downloads.connect(this.api ?: api, me.limits)
+            refreshProfiles()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: WrenTVException) {
+            if (e.profileGone && user != null) profileWasDeleted(api)
+        } catch (_: Exception) {}
     }
 
     private fun listen() {

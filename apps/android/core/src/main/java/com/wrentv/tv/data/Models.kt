@@ -93,6 +93,8 @@ data class ServerInfo(
     val liveTv: Boolean? = null,
     /** Account servers also take local (username) accounts the admin added. */
     val localAccounts: Boolean? = null,
+    /** Several people can share an account, each with a profile. */
+    val profiles: Boolean? = null,
 ) {
     /** Signs in with a Wren TV account (email) rather than a server-local username. */
     val usesAccounts: Boolean get() = authMode == "supabase" && supabase != null
@@ -105,7 +107,7 @@ data class ServerInfo(
 data class AuthResponse(val token: String, val user: User)
 
 @Serializable
-data class MeResponse(val user: User, val limits: UserLimitsInfo? = null)
+data class MeResponse(val user: User, val limits: UserLimitsInfo? = null, val profile: Profile? = null)
 
 /** What the signed-in user may do, with server defaults applied. */
 @Serializable
@@ -187,6 +189,8 @@ data class WrenCollection(
     val active: Boolean? = null,
     /** The shelf it sits on with the rest: "Franchises", "Lists", "Charts"… */
     val group: String? = null,
+    /** Up to four posters from it, for its tile. */
+    val posters: List<String>? = null,
 ) {
     val kindLabel: String
         get() = when (kind) {
@@ -245,6 +249,7 @@ data class UserPrefs(
     val continueAfter: Int = 30,
     /** Watched titles are left off the watchlist page. */
     val hideWatched: Boolean = true,
+    val posterSize: String? = null,
 )
 
 /** The choices the settings offer, as on the web. */
@@ -304,8 +309,13 @@ data class TitleView(
     val role: String? = null,
     /** Marked watched on Simkl while the server doesn't have it. */
     val watched: Boolean = false,
+    /** Not out to watch at home yet, so there's nothing to play. */
+    val comingSoon: Boolean? = null,
+    /** The day it will be (YYYY-MM-DD); empty when nobody knows. */
+    val availableOn: String? = null,
 ) {
     val id: String get() = "$mediaType:$tmdbId"
+    val coming: Boolean get() = comingSoon == true
 }
 
 /** An actor or crew member, with rows of what they're in (Known for, In your library, Movies, TV Shows). */
@@ -534,6 +544,27 @@ data class ItemDetail(
     val canDownload: Boolean? = null,
     /** Null on servers from before the watchlist. */
     val onWatchlist: Boolean? = null,
+    /** Not out to watch at home yet, so there's nothing to play. */
+    val comingSoon: Boolean? = null,
+    /** The day it will be (YYYY-MM-DD); empty when nobody knows. */
+    val availableOn: String? = null,
+    /** Versions are still being looked for. */
+    val looking: Boolean? = null,
+    /** A season's episodes that haven't aired. */
+    val upcoming: List<UpcomingEpisode>? = null,
+) {
+    val coming: Boolean get() = comingSoon == true
+}
+
+/** An episode with a date but nothing to play yet. */
+@Serializable
+data class UpcomingEpisode(
+    val seasonNumber: Int = 0,
+    val episodeNumber: Int = 0,
+    val title: String = "",
+    val overview: String? = null,
+    val stillPath: String? = null,
+    val airDate: String = "",
 )
 
 /** A device download link: the original file (or stream) for this device. */
@@ -623,6 +654,19 @@ data class PlayResponse(
     val thumbs: SeekThumbs? = null,
     /** The server can search subtitle sites for this title. */
     val onlineSubtitles: Boolean = false,
+    /** The language the file has no subtitles in, though the viewer wants them. */
+    val autoSubtitles: String? = null,
+)
+
+/** How finding subtitles that fit is going. */
+@Serializable
+data class AutoSubtitles(
+    /** loading, searching, checking, retrying, own, on or none. */
+    val state: String = "",
+    val message: String? = null,
+    /** The subtitle to show, once there is one. */
+    val track: SubtitleTrack? = null,
+    val done: Boolean = false,
 )
 
 /** A subtitle a subtitle site has for the title. */

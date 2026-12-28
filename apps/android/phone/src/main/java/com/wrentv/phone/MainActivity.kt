@@ -28,6 +28,7 @@ class WrenApplication : Application(), SingletonImageLoader.Factory {
         Client.name = "Wren TV for Android"
         Client.platform = "android"
         Client.fallbackDevice = "Android"
+        Client.isTv = false
     }
 
     override fun newImageLoader(context: android.content.Context): ImageLoader = ImageLoader.Builder(context)

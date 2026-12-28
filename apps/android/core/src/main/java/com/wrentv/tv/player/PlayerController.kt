@@ -31,7 +31,9 @@ import com.wrentv.tv.data.DownloadManager
 import com.wrentv.tv.data.Item
 import com.wrentv.tv.data.Markers
 import com.wrentv.tv.data.MediaVersion
-import com.wrentv.tv.data.OnlineSubtitle
+import androidx.media3.common.text.CueGroup
+import com.wrentv.tv.data.AutoSubtitles
+import com.wrentv.tv.data.UserPrefs
 import com.wrentv.tv.data.PlaybackHealth
 import com.wrentv.tv.data.PlayRequest
 import com.wrentv.tv.data.PlayResponse
@@ -57,7 +59,22 @@ import java.io.File
 import java.util.Locale
 
 /** A track the viewer can pick in the audio or subtitle panel. */
-data class TrackOption(val key: String, val label: String)
+data class TrackOption(val key: String, val label: String, val detail: String? = null)
+
+/** What's happening with the subtitles, said over the picture. */
+data class SubtitleNote(val text: String, val done: Boolean = false, val busy: Boolean = true)
+
+/** A subtitle as the menu lists it. */
+data class SubtitleChoice(
+    val key: String,
+    val title: String,
+    val detail: String?,
+    val language: String?,
+    /** Found online, rather than in the file. */
+    val online: Boolean = false,
+    /** Only the lines in another language. */
+    val forced: Boolean = false,
+)
 
 /** Seconds before an unmarked episode ends that the next-episode popup appears. */
 private const val UP_NEXT_LEAD = 30.0
@@ -103,7 +120,11 @@ class PlayerController(
     var subtitleKey by mutableStateOf<String?>(null); private set
     /** A text subtitle from the server is on, drawn by the app: [sideCue] is its line showing now. */
     var sideShowing by mutableStateOf(false); private set
-    var sideCue by mutableStateOf<String?>(null); private set
+    private var sideCue by mutableStateOf<String?>(null)
+    /** A line from the file's own text track, as a download has; pictures of text are left to the player's view. */
+    private var fileCue by mutableStateOf<String?>(null)
+    /** The line to draw now. */
+    val cue: String? get() = if (sideShowing) sideCue else fileCue
     /** The server can search subtitle sites for this title. */
     var onlineSubtitles by mutableStateOf(false); private set
     /** The playing episode, once looked up, for the episode picker. */
@@ -118,6 +139,20 @@ class PlayerController(
     var upNext by mutableStateOf<Item?>(null); private set
     /** Set when playback is over and the screen should close. */
     var closeRequested by mutableStateOf(false); private set
+    /** What's happening with the subtitles, said over the picture. */
+    var subtitleNote by mutableStateOf<SubtitleNote?>(null); private set
+    /** The language the server is finding (or found) subtitles in. */
+    var autoLanguage by mutableStateOf<String?>(null); private set
+    /** A word about versions, said over the picture for a moment. */
+    var notice by mutableStateOf<String?>(null); private set
+    /** Looking for new versions right now. */
+    var looking by mutableStateOf(false); private set
+    /** The viewer's settings, for putting their language first. */
+    var prefs by mutableStateOf<UserPrefs?>(null); private set
+    /** The style is being chosen, so there should be a line to see it on. */
+    var stylingSubtitles by mutableStateOf(false)
+    /** Every subtitle the server lists for this file, and those it found since. */
+    var subtitles by mutableStateOf<List<SubtitleTrack>>(emptyList()); private set
 
     val player: ExoPlayer = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
         .setSeekBackIncrementMs(10_000)
@@ -151,7 +186,7 @@ class PlayerController(
     private var audioIndex: Int? = null
     private var response: PlayResponse? = null
     private var sessionId: String? = null
-    private var markers = Markers()
+    var markers by mutableStateOf(Markers()); private set
     /** The episode after this one, offered during the credits. */
     var nextEpisode by mutableStateOf<Item?>(null); private set
     private var dismissed = mutableSetOf<Skip>()
@@ -161,6 +196,13 @@ class PlayerController(
     private var sideJob: Job? = null
     private var sideUrl: String? = null
     private var stopped = false
+    private var autoJob: Job? = null
+    private var noticeJob: Job? = null
+    private var lookJob: Job? = null
+    /** The subtitle on now was the server's pick for this file. */
+    private var subtitleIsAuto = false
+    /** Whose spot in a download this is, as the app may move on to someone else. */
+    private val viewer = downloads.viewer
     /** Audio codecs the server sent that didn't play here; they're converted to AAC instead. */
     private val failedAudio = mutableSetOf<String>()
     private var startedAt = 0.0
@@ -230,6 +272,13 @@ class PlayerController(
 
             override fun onRenderedFirstFrame() = timing.playing(now())
 
+            override fun onCues(cueGroup: CueGroup) {
+                fileCue = cueGroup.cues.mapNotNull { it.text }.takeIf { it.isNotEmpty() }?.joinToString("\n") { t ->
+                    val lean = (t as? android.text.Spanned)?.getSpans(0, t.length, android.text.style.StyleSpan::class.java).orEmpty().any { it.style and android.graphics.Typeface.ITALIC != 0 }
+                    android.text.TextUtils.htmlEncode(t.toString()).let { if (lean) "<i>$it</i>" else it }
+                }
+            }
+
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!playWhenReady) timing.endStall(now())
             }
@@ -257,7 +306,7 @@ class PlayerController(
                 }
                 if (isOffline) {
                     audioOptions = groups(C.TRACK_TYPE_AUDIO).mapIndexed { i, g -> TrackOption("t$i", formatLabel(g, "Track ${i + 1}")) }
-                    subtitleOptions = groups(C.TRACK_TYPE_TEXT).mapIndexed { i, g -> TrackOption("t$i", formatLabel(g, "Subtitles ${i + 1}")) }
+                    subtitleOptions = groups(C.TRACK_TYPE_TEXT).mapIndexed { i, g -> TrackOption("t$i", formatLabel(g, "Subtitles ${i + 1}"), g.getTrackFormat(0).language) }
                     audioKey = groups(C.TRACK_TYPE_AUDIO).indexOfFirst { it.isSelected }.takeIf { it >= 0 }?.let { "t$it" }
                 }
                 checkAudio(tracks)
@@ -359,13 +408,15 @@ class PlayerController(
         versions = resp.versions.orEmpty()
         watchVersions()
         val audio = resp.info?.audio.orEmpty()
-        audioOptions = audio.map { TrackOption("a${it.typeIndex}", it.label.ifEmpty { "Track ${it.typeIndex + 1}" }) }
+        audioOptions = audio.map { TrackOption("a${it.typeIndex}", plainTrackName(it.label).ifEmpty { "Track ${it.typeIndex + 1}" }) }
         if (audioIndex == null) audioIndex = resp.decision?.audioIndex
         audioKey = audioIndex?.let { "a$it" }
-        subtitleOptions = resp.subtitles.orEmpty().map(::subtitleOption)
+        // A restarted stream may not list what was found for it before.
+        val found = subtitles.filter { it.index >= ONLINE_SUBTITLE_INDEX && resp.subtitles.orEmpty().none { s -> s.index == it.index } }
+        subtitles = resp.subtitles.orEmpty() + found
         onlineSubtitles = resp.onlineSubtitles
         // The viewer's language setting picks the first time; restarts keep their choice.
-        if (!subtitleChosen) {
+        if (!subtitleChosen && !subtitleIsAuto) {
             subtitleKey = resp.subtitleIndex?.takeIf { it >= 0 }?.let { "s$it" }
         }
         duration = resp.duration ?: 0.0
@@ -379,38 +430,228 @@ class PlayerController(
         subtitlePending = true
         if (sideTrack(subtitleKey) != null) applySubtitle()
         play(item.build(), startAt ?: if (fromStart) 0.0 else resp.resumePosition ?: 0.0)
+        if (!subtitleChosen && !subtitleIsAuto) autoStart(resp)
+        if (prefs == null) scope.launch { prefs = runCatching { api.prefs() }.getOrNull() }
         if (nextEpisode == null) nextEpisode = findNextEpisode()
+    }
+
+    /** Finds subtitles where the file has none in the viewer's language, or makes sure that its own load. */
+    private fun autoStart(resp: PlayResponse) {
+        resp.autoSubtitles?.takeIf { it.isNotEmpty() }?.let { return startAuto(it) }
+        val t = resp.subtitles?.firstOrNull { it.index == resp.subtitleIndex } ?: return
+        val lang = t.language?.takeIf { it.isNotEmpty() } ?: return
+        if (isPicture(t.codec)) startAuto(lang, standIn = true) else startAuto(lang, track = t.index)
     }
 
     /** Not there right now (restarting), as opposed to this device being offline. */
     private fun serverAway(e: Exception) =
         (e is java.io.IOException && e !is java.net.UnknownHostException) || awayStatus((e as? WrenTVException)?.status ?: 0)
 
-    private fun subtitleOption(s: SubtitleTrack) = TrackOption("s${s.index}",
-        listOfNotNull(languageName(s.language), s.title?.takeIf { it.isNotEmpty() }, if (s.forced) "Forced" else null)
-            .joinToString(" · ").ifEmpty { "Track ${s.index + 1}" })
+    // Subtitles
 
-    /** Searches the subtitle sites for this title; throws when the search fails. */
-    suspend fun searchOnlineSubtitles(): List<OnlineSubtitle> =
-        api?.searchOnlineSubtitles(itemId)?.results.orEmpty()
+    /** The language subtitles are wanted in: the viewer's setting, or else the device's. */
+    val viewerLanguage: String get() = prefs?.subtitleLanguage?.takeIf { it.isNotEmpty() } ?: autoLanguage ?: Locale.getDefault().language.ifEmpty { "en" }
 
-    /** Downloads a subtitle the search found and shows it. */
-    suspend fun addOnlineSubtitle(sub: OnlineSubtitle) {
-        val api = api ?: return
-        val resp = response ?: return
-        val track = api.fetchOnlineSubtitle(itemId, sub, sessionId)
-        val subs = resp.subtitles.orEmpty().filter { it.index != track.index } + track
-        response = resp.copy(subtitles = subs)
-        subtitleOptions = subs.map(::subtitleOption)
+    /** Everything there is, with what the file has first. */
+    val subtitleChoices: List<SubtitleChoice> get() {
+        if (isOffline) return subtitleOptions.map { SubtitleChoice(it.key, it.label, "In this file", it.detail) }
+        val all = subtitles.map { s ->
+            val name = languageName(s.language)
+            if (s.index >= ONLINE_SUBTITLE_INDEX) {
+                val from = s.title?.replace(" (online)", "")?.takeIf { it.isNotEmpty() }
+                SubtitleChoice("s${s.index}", name ?: "Subtitles", listOfNotNull("Found online", from).joinToString(" · "), s.language, online = true)
+            } else {
+                val forced = s.forced || s.title?.contains("forced", ignoreCase = true) == true
+                val title = listOfNotNull(name, s.title?.takeIf { it.isNotEmpty() }, if (s.forced && s.title?.contains("forced", true) != true) "Forced" else null)
+                SubtitleChoice("s${s.index}", plainTrackName(title.joinToString(" · ")).ifEmpty { "Track ${s.index + 1}" },
+                    if (isPicture(s.codec)) "In this file, as pictures" else "In this file", s.language, forced = forced)
+            }
+        }
+        // The file's own switch to one from online by themselves when they
+        // don't work, so those are only listed for a language the file
+        // doesn't have in full, or while one is on.
+        val own = all.filter { !it.online && !it.forced }
+        return all.filter { s -> !s.online || s.key == subtitleKey || own.none { sameLanguage(it.language, s.language) } }
+    }
+
+    /** The subtitles on now are pictures: they can't be restyled. */
+    val picturesOn: Boolean get() = subtitles.firstOrNull { "s${it.index}" == subtitleKey }?.let { isPicture(it.codec) } == true
+
+    /** The subtitles on now can be swapped for another match. */
+    val canSwapSubtitles: Boolean get() = onlineSubtitles && !isOffline && subtitleKey != null
+
+    private fun byHand() {
         subtitleChosen = true
-        subtitleKey = "s${track.index}"
+        subtitleIsAuto = false
+        autoJob?.cancel()
+        autoLanguage = null
+        subtitleNote = null
+    }
+
+    /** The viewer asked for a language the file doesn't have. */
+    fun findSubtitles(lang: String) {
+        byHand()
+        subtitleChosen = false
+        startAuto(lang)
+    }
+
+    /** The viewer says the subtitles showing are wrong. */
+    fun wrongSubtitles() {
+        val lang = autoLanguage ?: subtitles.firstOrNull { "s${it.index}" == subtitleKey }?.language?.takeIf { it.isNotEmpty() } ?: viewerLanguage
+        subtitleChosen = false
+        dropSubtitle()
+        startAuto(lang, wrong = true)
+    }
+
+    /**
+     * Has the server find subtitles that fit, and shows what it's doing. The
+     * video never waits for it. [standIn]: the file's own is showing and
+     * right, but as pictures, so a text one takes over only once it's known
+     * to fit, and nothing is said.
+     */
+    private fun startAuto(lang: String, track: Int? = null, wrong: Boolean = false, standIn: Boolean = false) {
+        val api = api ?: return
+        val sid = sessionId ?: return
+        if (!onlineSubtitles) return
+        autoJob?.cancel()
+        autoLanguage = lang
+        val id = itemId
+        val name = languageName(lang) ?: lang
+        if (wrong) subtitleNote = SubtitleNote("Finding a better match…")
+        autoJob = scope.launch {
+            var tried = wrong
+            var misses = 0
+            var a = ask { api.startAutoSubtitles(id, sid, lang, track, wrong) }
+            if (a == null) {
+                // A server from before this: whatever the player shows stays.
+                subtitleNote = if (wrong) SubtitleNote("Another match couldn’t be looked for.", busy = false) else null
+                delay(4_000)
+                subtitleNote = null
+                return@launch
+            }
+            while (a != null && sid == sessionId) {
+                val now = a
+                if (!standIn || now.state == "on") when (now.state) {
+                    "loading" -> subtitleNote = SubtitleNote("Loading $name subtitles…")
+                    "searching" -> if (!tried) {
+                        subtitleNote = SubtitleNote(if (track == null) "Finding $name subtitles…" else "Those didn’t load. Finding the best match online…")
+                    }
+                    "checking" -> {
+                        now.track?.let(::showAuto)
+                        subtitleNote = SubtitleNote("Checking they fit this version…")
+                    }
+                    "retrying" -> {
+                        dropSubtitle()
+                        if (!wrong) subtitleNote = SubtitleNote("Those don’t line up. Trying another…")
+                        tried = true
+                    }
+                    "on" -> {
+                        now.track?.let(::showAuto)
+                        subtitleNote = SubtitleNote("$name subtitles are on", done = true, busy = false)
+                    }
+                    "none" -> {
+                        dropSubtitle()
+                        subtitleNote = SubtitleNote(now.message ?: "No subtitles were found.", busy = false)
+                    }
+                    else -> subtitleNote = null
+                }
+                if (now.done) {
+                    delay(if (now.state == "none") 5_000 else 2_200)
+                    break
+                }
+                delay(1_000)
+                val next = ask { api.autoSubtitles(id, sid, lang) }
+                misses = if (next == null) misses + 1 else 0
+                if (misses > 10) break
+                a = next ?: now
+            }
+            subtitleNote = null
+        }
+    }
+
+    private suspend fun ask(f: suspend () -> AutoSubtitles): AutoSubtitles? = try {
+        f()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun showAuto(t: SubtitleTrack) {
+        val key = "s${t.index}"
+        if (subtitles.none { it == t }) subtitles = subtitles.filter { it.index != t.index } + t
+        if (subtitleIsAuto && subtitleKey == key) return
+        subtitleIsAuto = true
+        subtitleKey = key
         applySubtitle()
+    }
+
+    private fun dropSubtitle() {
+        subtitleIsAuto = false
+        subtitleKey = null
+        applySubtitle()
+    }
+
+    /** Says something over the picture for a moment, or until the next word. */
+    private fun say(text: String, ms: Long? = 3_000) {
+        notice = text
+        noticeJob?.cancel()
+        if (ms != null) noticeJob = scope.launch { delay(ms); notice = null }
+    }
+
+    /** This version doesn't work right: the server picks another, from the same spot. */
+    fun tryAnotherVersion() {
+        failedFile = fileId
+        freshLink = true
+        fileId = null
+        forgetFile()
+        restart()
+    }
+
+    /** Looks for new versions while this one keeps playing. */
+    fun lookForVersions() {
+        val api = api ?: return
+        if (looking || isOffline) return
+        looking = true
+        val id = itemId
+        val had = versions.map { it.id }.toSet()
+        say("Looking for new versions…", null)
+        lookJob = scope.launch {
+            try {
+                var r = api.findVersions(id)
+                var misses = 0
+                while (r.looking && misses < 4) {
+                    delay(3_000)
+                    try { r = api.versions(id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { misses++ }
+                }
+                if (r.versions.isNotEmpty()) versions = r.versions
+                val n = versions.count { it.id !in had }
+                say(if (n == 0) "Nothing new was found." else "Found $n new version${if (n == 1) "" else "s"}.")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                say(e.message ?: "Couldn’t look for versions.", 5_000)
+            }
+            looking = false
+        }
+    }
+
+    /** Another file: its tracks are its own, and a subtitle that fitted the last one may not fit this. */
+    private fun forgetFile() {
+        audioIndex = null
+        val found = !subtitleIsAuto && (subtitleKey?.drop(1)?.toIntOrNull() ?: 0) >= ONLINE_SUBTITLE_INDEX
+        // Off stays off, and one picked from online stays on.
+        if (subtitleChosen && (subtitleKey == null || found)) return
+        subtitleChosen = false
+        subtitleIsAuto = false
+        subtitleKey = null
+        subtitles = emptyList()
     }
 
     /** The text subtitle the server sends for a key, or null for none and for picture ones, which are in the stream. */
     private fun sideTrack(key: String?): SubtitleTrack? {
         val index = key?.takeIf { !isOffline }?.removePrefix("s")?.toIntOrNull() ?: return null
-        return response?.subtitles?.firstOrNull { it.index == index && it.url != null }
+        return subtitles.firstOrNull { it.index == index && it.url != null }
     }
 
     /**
@@ -547,7 +788,7 @@ class PlayerController(
     private fun report(pos: Double) {
         val id = itemId
         val dur = duration
-        if (isOffline) downloads.savePosition(id, pos, dur)
+        if (isOffline) downloads.savePosition(id, pos, dur, viewer)
         val held = paused
         val health = health()
         api?.let { a ->
@@ -680,9 +921,12 @@ class PlayerController(
     private var subtitleChosen = false
 
     fun selectSubtitle(key: String?) {
-        subtitleChosen = true
+        byHand()
         subtitleKey = key
         applySubtitle()
+        // One of the file's own: watch that it loads.
+        val t = subtitles.firstOrNull { "s${it.index}" == key && it.index < ONLINE_SUBTITLE_INDEX && !isPicture(it.codec) } ?: return
+        t.language?.takeIf { it.isNotEmpty() }?.let { startAuto(it, track = t.index) }
     }
 
     /** Plays another version of the title from the same spot. */
@@ -690,9 +934,7 @@ class PlayerController(
         if (id == fileId) return
         fileId = id
         // Track numbers differ between files; let the server pick again.
-        audioIndex = null
-        subtitleChosen = false
-        subtitleKey = null
+        forgetFile()
         restart()
     }
 
@@ -705,6 +947,8 @@ class PlayerController(
         dropRecovery()
         // Before the clock first ticks, position is still 0: keep where playback began.
         val pos = position.takeIf { it > 0 } ?: startedAt
+        autoJob?.cancel()
+        subtitleNote = null
         val old = sessionId
         sessionId = null
         player.stop()
@@ -992,6 +1236,15 @@ class PlayerController(
         dropRecovery()
         freshLink = false
         failedFile = null
+        autoJob?.cancel()
+        lookJob?.cancel()
+        noticeJob?.cancel()
+        subtitleNote = null
+        notice = null
+        looking = false
+        autoLanguage = null
+        subtitleIsAuto = false
+        subtitles = emptyList()
         localFile = downloads.item(next.id)?.let { x -> downloads.localFile(x)?.absolutePath }
         val old = sessionId
         sessionId = null
@@ -1035,6 +1288,25 @@ class PlayerController(
         }
         return parts.joinToString(" · ")
     }
+}
+
+/** Pictures of text (Blu-ray, DVD, broadcast). */
+fun isPicture(codec: String?): Boolean = codec in setOf("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub")
+
+/** "en", "eng" and "en-US" are the same language here. */
+fun sameLanguage(a: String?, b: String?): Boolean {
+    if (a.isNullOrEmpty() || b.isNullOrEmpty()) return false
+    fun key(s: String) = runCatching { Locale.forLanguageTag(s.replace('_', '-')).isO3Language }.getOrNull()?.ifEmpty { null } ?: s.lowercase()
+    return key(a) == key(b)
+}
+
+/**
+ * A track's name without what it says twice: files often name a track for its
+ * language, which gives "English · English (SDH)".
+ */
+fun plainTrackName(name: String): String {
+    val parts = name.split(" · ")
+    return parts.filterIndexed { i, p -> parts.drop(i + 1).none { it.equals(p, true) || it.lowercase().startsWith(p.lowercase() + " ") } }.joinToString(" · ")
 }
 
 /** Where the server numbers subtitle-site downloads from. */

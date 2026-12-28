@@ -46,6 +46,9 @@ data class OfflineItem(
     val position: Double = 0.0,
     val duration: Double = 0.0,
     val addedAt: Long = System.currentTimeMillis(),
+    /** The profiles that downloaded it, and where each is in it. Null from before there were profiles. */
+    val owners: List<String>? = null,
+    val places: Map<String, Double>? = null,
 ) {
     @Serializable
     enum class Status { WAITING, PREPARING, DOWNLOADING, PAUSED, DONE, FAILED }
@@ -63,8 +66,14 @@ data class OfflineItem(
  * ranges, and keeps an index so downloads play without a connection.
  */
 class DownloadManager(context: Context, private val scope: CoroutineScope) {
-    var items by mutableStateOf<List<OfflineItem>>(emptyList())
+    private var all by mutableStateOf<List<OfflineItem>>(emptyList())
+    private val store = context.getSharedPreferences("wrentv", Context.MODE_PRIVATE)
+    /** Whose downloads are on show; null shows everyone's. */
+    var viewer by mutableStateOf(store.getString(VIEWER_KEY, null)?.let { runCatching { json.decodeFromString<DownloadViewer>(it) }.getOrNull() })
         private set
+
+    /** The viewer's downloads, each at the place they left it. */
+    val items: List<OfflineItem> get() = viewer?.let { v -> all.mapNotNull { it.seenBy(v) } } ?: all
 
     private var api: WrenTVApi? = null
     private var maxConcurrent = 2
@@ -77,7 +86,7 @@ class DownloadManager(context: Context, private val scope: CoroutineScope) {
     init {
         runCatching { json.decodeFromString<List<OfflineItem>>(index.readText()) }.getOrNull()?.let { saved ->
             // Transfers don't survive the app closing; they resume once signed in.
-            items = saved.map { if (it.active) it.copy(status = OfflineItem.Status.WAITING, message = null) else it }
+            all = saved.map { if (it.active) it.copy(status = OfflineItem.Status.WAITING, message = null) else it }
         }
     }
 
@@ -88,14 +97,31 @@ class DownloadManager(context: Context, private val scope: CoroutineScope) {
         pump()
     }
 
+    /** Shows one profile's downloads. */
+    fun showFor(id: String, main: String, others: List<String>) = look(DownloadViewer(id, main, others.toSet() - id))
+
+    /**
+     * Nobody is signed in, so everything that plays offline is listed. Not
+     * where someone has a PIN or a kids' profile, which signing out would
+     * otherwise be a way around: those wait for someone to sign in.
+     */
+    fun signedOut(hide: Boolean) = look(if (hide) DownloadViewer("", "-", emptySet()) else null)
+
+    private fun look(v: DownloadViewer?) {
+        if (v == viewer) return
+        viewer = v
+        store.edit().apply { if (v == null) remove(VIEWER_KEY) else putString(VIEWER_KEY, json.encodeToString(DownloadViewer.serializer(), v)) }.apply()
+    }
+
     fun disconnect() {
         api = null
         jobs.values.forEach { it.cancel() }
         jobs.clear()
-        items = items.map { if (it.active) it.copy(status = OfflineItem.Status.WAITING) else it }
+        all = all.map { if (it.active) it.copy(status = OfflineItem.Status.WAITING) else it }
     }
 
     fun item(id: String): OfflineItem? = items.firstOrNull { it.id == id }
+    private fun stored(id: String): OfflineItem? = all.firstOrNull { it.id == id }
 
     fun localFile(x: OfflineItem): File? {
         if (x.status != OfflineItem.Status.DONE) return null
@@ -109,15 +135,22 @@ class DownloadManager(context: Context, private val scope: CoroutineScope) {
     /** Queues a movie or episode. `show` names the show for episodes. */
     fun add(it: Item, show: Item?, fileId: String? = null, server: String) {
         if (!it.isPlayable) return
-        item(it.id)?.let { x ->
+        stored(it.id)?.let { x ->
+            viewer?.let { v ->
+                if (!v.has(x.owners)) {
+                    update(it.id) { o -> o.claimedBy(v) }
+                    save()
+                }
+            }
             if (x.status == OfflineItem.Status.FAILED || x.status == OfflineItem.Status.PAUSED) resume(it.id)
             return
         }
-        items = items + OfflineItem(
+        all = all + OfflineItem(
             id = it.id, server = server, kind = it.kind, title = it.title, showId = it.showId ?: show?.id,
             showTitle = show?.title ?: it.showTitle, seasonNumber = it.seasonNumber, episodeNumber = it.episodeNumber,
             year = it.year ?: show?.year, overview = it.overview, runtimeMin = it.runtimeMin,
             posterPath = if (it.kind == "episode") it.stillPath ?: show?.posterPath else it.posterPath, fileId = fileId,
+            owners = viewer?.let { v -> listOf(v.id) },
         )
         save()
         pump()
@@ -136,23 +169,35 @@ class DownloadManager(context: Context, private val scope: CoroutineScope) {
     }
 
     fun remove(id: String) {
+        val v = viewer
+        if (v != null && stored(id)?.owners.orEmpty().any { it in v.others }) {
+            // Someone else's too: it only leaves this list.
+            update(id) { it.copy(owners = it.owners?.minus(v.id), places = it.places?.minus(v.id)) }
+            save()
+            return
+        }
         jobs.remove(id)?.cancel()
-        item(id)?.let { x -> listOfNotNull(x.file, x.poster, partName(x)).forEach { File(folder, it).delete() } }
-        items = items.filterNot { it.id == id }
+        stored(id)?.let { x -> listOfNotNull(x.file, x.poster, partName(x)).forEach { File(folder, it).delete() } }
+        all = all.filterNot { it.id == id }
         save()
         pump()
     }
 
-    fun savePosition(id: String, position: Double, duration: Double) {
-        update(id) { it.copy(position = position, duration = if (duration > 0) duration else it.duration) }
+    /** [who] was watching, as the player may finish after someone else came in. */
+    fun savePosition(id: String, position: Double, duration: Double, who: DownloadViewer? = viewer) {
+        update(id) {
+            val x = if (who != null && it.owners == null && who.isMain) it.claimedBy(who) else it
+            val d = if (duration > 0) duration else x.duration
+            if (who == null) x.copy(position = position, duration = d) else x.copy(places = x.places.orEmpty() + (who.id to position), duration = d)
+        }
         save()
     }
 
     /** Starts waiting downloads up to the per-user limit. */
     private fun pump() {
         if (api == null) return
-        var running = items.count { it.active }
-        for (x in items.filter { it.status == OfflineItem.Status.WAITING }) {
+        var running = all.count { it.active }
+        for (x in all.filter { it.status == OfflineItem.Status.WAITING }) {
             if (running >= maxConcurrent) break
             running++
             start(x.id)
@@ -163,7 +208,7 @@ class DownloadManager(context: Context, private val scope: CoroutineScope) {
 
     private fun start(id: String) {
         val api = api ?: return
-        val x = item(id) ?: return
+        val x = stored(id) ?: return
         update(id) { it.copy(status = OfflineItem.Status.PREPARING, message = null) }
         jobs[id] = scope.launch {
             try {
@@ -198,7 +243,7 @@ class DownloadManager(context: Context, private val scope: CoroutineScope) {
                     jobs.remove(id)
                     save()
                     delay(30_000)
-                    if (item(id)?.status == OfflineItem.Status.PAUSED) resume(id)
+                    if (stored(id)?.status == OfflineItem.Status.PAUSED) resume(id)
                 } else fail(id, e.message ?: "Failed")
             } catch (e: Exception) {
                 fail(id, e.message ?: "Failed")
@@ -208,7 +253,7 @@ class DownloadManager(context: Context, private val scope: CoroutineScope) {
 
     /** Downloads into a .part file, continuing from what's there. */
     private suspend fun transfer(id: String, url: String) = withContext(Dispatchers.IO) {
-        val x = item(id) ?: return@withContext
+        val x = stored(id) ?: return@withContext
         val part = File(folder, partName(x))
         val have = if (part.exists()) part.length() else 0L
         val req = Request.Builder().url(url).apply { if (have > 0) header("Range", "bytes=$have-") }.build()
@@ -256,7 +301,7 @@ class DownloadManager(context: Context, private val scope: CoroutineScope) {
     }
 
     private suspend fun fetchPoster(id: String, api: WrenTVApi) {
-        val x = item(id) ?: return
+        val x = stored(id) ?: return
         if (x.poster != null) return
         val url = api.imageUrl(x.posterPath, if (x.isEpisode) "w300" else "w342") ?: return
         val name = "$id.jpg"
@@ -283,12 +328,45 @@ class DownloadManager(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun update(id: String, f: (OfflineItem) -> OfflineItem) {
-        items = items.map { if (it.id == id) f(it) else it }
+        all = all.map { if (it.id == id) f(it) else it }
     }
 
     private fun save() {
         lastSave = System.currentTimeMillis()
-        val text = json.encodeToString(kotlinx.serialization.builtins.ListSerializer(OfflineItem.serializer()), items)
+        val text = json.encodeToString(kotlinx.serialization.builtins.ListSerializer(OfflineItem.serializer()), all)
         scope.launch(Dispatchers.IO) { runCatching { index.writeText(text) } }
     }
+
+    private companion object {
+        const val VIEWER_KEY = "downloadsViewer"
+    }
 }
+
+/** Whose downloads are on show. */
+@Serializable
+data class DownloadViewer(
+    val id: String,
+    /** The account's main profile. */
+    val main: String,
+    val others: Set<String>,
+) {
+    val isMain: Boolean get() = id == main
+
+    /**
+     * The file is kept once, however many people downloaded it. The main
+     * profile also gets what nobody here downloaded: from before profiles, or
+     * a deleted one's.
+     */
+    fun has(owners: List<String>?): Boolean = id in owners.orEmpty() || (isMain && owners.orEmpty().none { it in others })
+}
+
+/** As one viewer left it. */
+private fun OfflineItem.seenBy(v: DownloadViewer): OfflineItem? = when {
+    !v.has(owners) -> null
+    owners == null -> this
+    else -> copy(position = places?.get(v.id) ?: 0.0)
+}
+
+/** Notes that someone wants it. What was watched before profiles is the main profile's. */
+private fun OfflineItem.claimedBy(v: DownloadViewer): OfflineItem =
+    copy(owners = (owners ?: listOf(v.main)).filter { it != v.id } + v.id, places = if (owners == null) mapOf(v.main to position) else places)

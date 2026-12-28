@@ -11,7 +11,7 @@
 const fs = require('fs'), path = require('path');
 const MON = require('./monsters.js');
 const root = path.dirname(__dirname);
-const OUT = ['apps/ios/Wren Tv/Model/Monsters.json'];
+const OUT = ['apps/ios/Wren Tv/Model/Monsters.json', 'apps/android/core/src/main/res/raw/monsters.json'];
 
 const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
   a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];

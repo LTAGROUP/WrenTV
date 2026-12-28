@@ -79,6 +79,9 @@ class CollectionPager private constructor(val id: String, val sort: String) {
         const val Ahead = 15
         private val pagers = HashMap<String, CollectionPager>()
 
+        /** Before someone else comes in. */
+        fun forgetAll() = pagers.clear()
+
         fun of(id: String, sort: String): CollectionPager = pagers.getOrPut("$id:$sort") { CollectionPager(id, sort) }
     }
 }
