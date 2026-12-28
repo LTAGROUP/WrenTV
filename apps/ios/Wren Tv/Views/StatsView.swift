@@ -94,28 +94,24 @@ struct DashboardView: View {
 /// History's pages: every play, the ones that failed, and totals over time.
 private struct HistoryPages: View {
     @Binding var days: Int
-    @State private var page = "plays"
+    @State private var page = "time"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Picker("History", selection: $page) {
-                Text("Plays").tag("plays")
-                Text("Failed").tag("failed")
-                Text("Over time").tag("time")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Chip("Totals", selected: page == "time") { page = "time" }
+                    Chip("Every play", selected: page == "plays") { page = "plays" }
+                    Chip("Failed", selected: page == "failed") { page = "failed" }
+                    if page == "time" {
+                        ChipMenu(symbol: "calendar", options: [(7, "7 days"), (30, "30 days"), (90, "90 days"), (365, "1 year")], selection: $days)
+                    }
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            .scrollClipDisabled()
             switch page {
             case "failed": FailedPlays()
             case "time":
-                Picker("Period", selection: $days) {
-                    Text("7 days").tag(7)
-                    Text("30 days").tag(30)
-                    Text("90 days").tag(90)
-                    Text("1 year").tag(365)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
                 OverviewTab(days: days)
                 GraphsTab(days: days)
             default: HistoryTab()
@@ -134,28 +130,26 @@ private struct FailedPlays: View {
     @State private var error: String?
 
     var body: some View {
-        StatPanel("Failed plays") {
-            TextField("Search titles", text: $search)
-                .textFieldStyle(.plain)
-                .padding(.horizontal, 10)
-                .frame(height: 36)
-                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
-            if let page {
-                if page.rows.isEmpty {
-                    Text(search.isEmpty ? "Nothing has failed in the last 90 days." : "No failed plays match.").foregroundStyle(.secondary).padding(.vertical, 20)
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(page.rows) { a in
-                            row(a).padding(.vertical, 8)
-                            if a.id != page.rows.last?.id { Divider().opacity(0.5) }
+        VStack(alignment: .leading, spacing: 18) {
+            FindField("Search titles", text: $search)
+            StatPanel("Failed plays") {
+                if let page {
+                    if page.rows.isEmpty {
+                        Text(search.isEmpty ? "Nothing has failed in the last 90 days." : "No failed plays match.").foregroundStyle(Color.wrenMuted).padding(.vertical, 20)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(page.rows) { a in
+                                row(a).padding(.vertical, 8)
+                                if a.id != page.rows.last?.id { Divider().opacity(0.5) }
+                            }
                         }
+                        if page.total > page.rows.count { Button("Show more") { limit += 50 }.font(.callout) }
                     }
-                    if page.total > page.rows.count { Button("Show more") { limit += 50 }.font(.callout) }
+                } else if let error {
+                    Text(error).foregroundStyle(Color.wrenBad)
+                } else {
+                    WrenSpinner().frame(maxWidth: .infinity, minHeight: 120)
                 }
-            } else if let error {
-                Text(error).foregroundStyle(.red)
-            } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
         }
         .task(id: "\(search)|\(limit)|\(state.refreshTick)") {
@@ -173,7 +167,7 @@ private struct FailedPlays: View {
     }
 
     private func reason(_ a: PlayAttempt) -> String {
-        guard let e = a.error, !e.isEmpty else { return "The player didn't say why." }
+        guard let e = a.error, !e.isEmpty else { return "The player didn’t say why." }
         return e.prefix(1).uppercased() + e.dropFirst()
     }
 
@@ -182,9 +176,9 @@ private struct FailedPlays: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(a.title).fontWeight(.semibold).lineLimit(1)
                 Spacer(minLength: 8)
-                Text(Fmt.ago(a.startedAt)).font(.caption).foregroundStyle(.secondary)
+                Text(Fmt.ago(a.startedAt)).font(.caption).foregroundStyle(Color.wrenMuted)
             }
-            Text([a.userName, a.client].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text([a.userName, a.client].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1)
             Text(reason(a)).font(.callout).foregroundStyle(StatColor.transcode)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -224,32 +218,26 @@ private struct ActivityTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if let act {
-                KPIRow(items: totals(act.totals))
-                nowPlaying(act.sessions)
+                nowPlaying(act)
+                if act.sessions.count > 1 { KPIRow(items: totals(act.totals)) }
             } else if let error {
                 LoadFailed(message: error)
             } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 160)
+                WrenSpinner().frame(maxWidth: .infinity, minHeight: 160)
             }
             HStack {
-                Text("Server").font(.heading(.title3))
+                Text("Server").font(.heading(size: 19)).accessibilityAddTraits(.isHeader)
+                if let up = sys?.uptime { Text("Up \(Fmt.uptime(up))").font(.footnote).foregroundStyle(Color.wrenMuted).lineLimit(1) }
                 Spacer()
-                Picker("Range", selection: $range) {
-                    Text("1h").tag("1h")
-                    Text("6h").tag("6h")
-                    Text("24h").tag("24h")
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                Segments([("1h", "1h"), ("6h", "6h"), ("24h", "24h")], selection: $range)
             }
             .padding(.top, 6)
             if let sys {
                 SystemSection(sys: sys)
             } else if sysFailed {
-                Text("System figures are unavailable.").foregroundStyle(.secondary)
+                Text("System figures are unavailable.").foregroundStyle(Color.wrenMuted)
             } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                WrenSpinner().frame(maxWidth: .infinity, minHeight: 120)
             }
         }
         .task(id: "\(range)|\(state.refreshTick)") { await poll() }
@@ -260,7 +248,7 @@ private struct ActivityTab: View {
         } message: { s in
             Text("Stop \(who(s))? Their player stops and shows your message.")
         }
-        .alert("Couldn't stop the stream", isPresented: Binding(get: { stopError != nil }, set: { if !$0 { stopError = nil } })) {
+        .alert("Couldn’t stop the stream", isPresented: Binding(get: { stopError != nil }, set: { if !$0 { stopError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(stopError ?? "")
@@ -312,17 +300,22 @@ private struct ActivityTab: View {
             KPI(value: Fmt.num(t.streams), label: t.streams == 1 ? "Stream" : "Streams", sub: split.isEmpty ? "Nobody is watching" : split),
             KPI(value: Fmt.rate(t.kbps), label: "Bandwidth",
                 sub: t.kbps > 0 ? "\(Fmt.rate(t.lanKbps)) local · \(Fmt.rate(t.wanKbps)) remote" : "Nothing streaming"),
-            KPI(value: Fmt.num(t.transcode), label: "Converting", sub: t.transcode > 0 ? "Using the server's CPU or GPU" : "None running"),
+            KPI(value: Fmt.num(t.transcode), label: "Converting", sub: t.transcode > 0 ? "Using the server’s CPU or GPU" : "None running"),
         ]
     }
 
     @ViewBuilder
-    private func nowPlaying(_ list: [NowPlaying]) -> some View {
+    private func nowPlaying(_ act: ActivityResponse) -> some View {
+        let list = act.sessions
         if list.isEmpty {
             StatPanel("Now playing") {
-                Text("Nobody is watching right now.").foregroundStyle(.secondary)
+                Text("Nobody is watching right now.").foregroundStyle(Color.wrenMuted)
             }
         } else {
+            StatHeading("Now playing") {
+                Text("\(list.count) watching · \(Fmt.rate(act.totals.kbps))").font(.footnote.monospacedDigit()).foregroundStyle(Color.wrenMuted)
+            }
+            .padding(.bottom, -8)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 280 : 360), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
                 ForEach(list) { s in
                     NowPlayingCard(session: s, skew: skew) { stopping = s }
@@ -337,50 +330,52 @@ private struct NowPlayingCard: View {
     let session: NowPlaying
     let skew: Double
     let stop: () -> Void
+    @State private var open = false
 
     private var n: NowPlaying { session }
     private var method: String { n.audioOnly ? "audio transcode" : n.method }
     private var color: Color { StatColor.method(n.method) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            head
-            details
-            footer
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(alignment: .top) {
+        VStack(alignment: .leading, spacing: 0) {
             if let url = state.api?.imageURL(n.backdropPath, size: "w780") {
-                RemoteImage(url: url)
-                    .frame(height: 150)
-                    .frame(maxWidth: .infinity)
+                Color.clear.aspectRatio(21 / 9, contentMode: .fit)
+                    .overlay { RemoteImage(url: url) }
                     .clipped()
-                    .opacity(0.22)
-                    .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
                     .allowsHitTesting(false)
             }
+            VStack(alignment: .leading, spacing: 12) {
+                head
+                footer
+                if open { details }
+                HStack(spacing: 8) {
+                    Button("Stop", systemImage: "stop.fill", action: stop).buttonStyle(.glassCapsule)
+                    Button(open ? "Hide details" : "Details", systemImage: "info.circle") { withAnimation(.wren(0.25)) { open.toggle() } }.buttonStyle(.glassCapsule)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 14)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
         .statCard()
     }
 
     private var head: some View {
         HStack(alignment: .top, spacing: 12) {
-            artwork
+            if n.isLive || n.backdropPath == nil { artwork }
             VStack(alignment: .leading, spacing: 3) {
                 ItemLink(id: n.isLive ? nil : n.itemId) {
-                    Text(n.title).font(.headline).lineLimit(2)
+                    Text(n.title).font(.heading(size: 17)).lineLimit(2)
                 }
                 if let sub = n.subtitle, !sub.isEmpty {
-                    Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(sub).font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1)
                 } else if let y = n.year {
-                    Text(String(y)).font(.caption).foregroundStyle(.secondary)
+                    Text(String(y)).font(.caption).foregroundStyle(Color.wrenMuted)
                 }
-                Text("\(Text(n.userName).bold()) \(Text("· \(n.client.isEmpty ? "Unknown player" : n.client)").foregroundStyle(.secondary))")
+                Text("\(Text(n.userName).bold()) \(Text("· \(n.client.isEmpty ? "Unknown player" : n.client)").foregroundStyle(Color.wrenMuted))")
                     .font(.caption).lineLimit(1).padding(.top, 4)
                 if let ip = n.ip, !ip.isEmpty {
-                    Text("\(ip) · \(n.local == true ? "Local" : "Remote")").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text("\(ip) · \(n.local == true ? "Local" : "Remote")").font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1)
                 }
                 tags.padding(.top, 4)
             }
@@ -428,7 +423,7 @@ private struct NowPlayingCard: View {
     private var rows: [Row] {
         var r: [Row] = []
         let dot = Text(Image(systemName: "circle.fill")).font(.system(size: 7)).foregroundStyle(color)
-        let engine = n.engine == "mpv" ? Text(" · mpv").foregroundStyle(.secondary) : Text("")
+        let engine = n.engine == "mpv" ? Text(" · mpv").foregroundStyle(Color.wrenMuted) : Text("")
         r.append(Row(label: "Stream", value: Text("\(dot) \(Fmt.method(method))\(engine)"), tip: (n.reasons ?? []).joined(separator: "; ")))
         if !n.isLive {
             let s = n.source ?? TrackInfo(), o = n.stream ?? TrackInfo()
@@ -439,10 +434,10 @@ private struct NowPlayingCard: View {
             if !n.quality.isEmpty { r.append(Row(label: "Version", value: Text(n.quality))) }
         }
         let rate = n.stream?.kbps ?? n.delivery?.kbps
-        let file = n.source?.kbps.flatMap { $0 != rate ? Text(" · file \(Fmt.rate($0))").foregroundStyle(.secondary) : nil } ?? Text("")
+        let file = n.source?.kbps.flatMap { $0 != rate ? Text(" · file \(Fmt.rate($0))").foregroundStyle(Color.wrenMuted) : nil } ?? Text("")
         r.append(Row(label: "Bitrate", value: Text("\(Fmt.rate(rate))\(file)")))
         if let d = n.delivery, let bytes = d.bytes, bytes > 0 {
-            let now = d.kbps.map { Text(" · \(Fmt.rate($0)) now").foregroundStyle(.secondary) } ?? Text("")
+            let now = d.kbps.map { Text(" · \(Fmt.rate($0)) now").foregroundStyle(Color.wrenMuted) } ?? Text("")
             r.append(Row(label: "Sent", value: Text("\(Fmt.size(bytes))\(now)")))
         }
         if n.method == "transcode", let d = n.delivery {
@@ -469,10 +464,10 @@ private struct NowPlayingCard: View {
         if o.video == "transcode" {
             let out = [Fmt.codec(o.videoCodec), Fmt.res(o.width, o.height), o.kbps.map(Fmt.rate) ?? "", n.tonemap == true ? "tone-mapped to SDR" : ""]
                 .filter { !$0.isEmpty }.joined(separator: " · ")
-            return Text("\(src)\n\(Text("→").foregroundStyle(.secondary)) \(out)")
+            return Text("\(src)\n\(Text("→").foregroundStyle(Color.wrenMuted)) \(out)")
         }
         let how = o.video == "copy" ? (n.stripDolbyVision == true ? "Copied, Dolby Vision removed" : "Copied") : "Direct"
-        return Text("\(src) \(Text("· \(how)").foregroundStyle(.secondary))")
+        return Text("\(src) \(Text("· \(how)").foregroundStyle(Color.wrenMuted))")
     }
 
     private func audioLine(_ s: TrackInfo, _ o: TrackInfo) -> Text {
@@ -480,16 +475,16 @@ private struct NowPlayingCard: View {
             .filter { !$0.isEmpty }.joined(separator: " · ")
         if o.audio == "transcode" {
             let out = [Fmt.codec(o.audioCodec), Fmt.channels(o.audioChannels, o.audioLayout)].filter { !$0.isEmpty }.joined(separator: " · ")
-            return Text("\(src)\n\(Text("→").foregroundStyle(.secondary)) \(out)")
+            return Text("\(src)\n\(Text("→").foregroundStyle(Color.wrenMuted)) \(out)")
         }
-        return Text("\(src) \(Text("· \(o.audio == "copy" ? "Copied" : "Direct")").foregroundStyle(.secondary))")
+        return Text("\(src) \(Text("· \(o.audio == "copy" ? "Copied" : "Direct")").foregroundStyle(Color.wrenMuted))")
     }
 
     private var details: some View {
         Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 5) {
             ForEach(rows, id: \.label) { row in
                 GridRow {
-                    Text(row.label).foregroundStyle(.secondary)
+                    Text(row.label).foregroundStyle(Color.wrenMuted)
                     row.value.fixedSize(horizontal: false, vertical: true)
                         .help(row.tip ?? "")
                 }
@@ -507,26 +502,24 @@ private struct NowPlayingCard: View {
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
                         Capsule().fill(.white.opacity(0.1))
-                        Capsule().fill(color).frame(width: g.size.width * fraction)
+                        Capsule().fill(Color.wrenEmber).frame(width: g.size.width * fraction)
                     }
                 }
                 .frame(height: 4)
                 HStack(spacing: 8) {
                     Label(n.isPaused ? "Paused" : "Playing", systemImage: n.isPaused ? "pause.fill" : "play.fill")
                         .labelStyle(.titleAndIcon)
-                        .foregroundStyle(n.isPaused ? Color.secondary : Color.primary)
+                        .foregroundStyle(n.isPaused ? Color.wrenMuted : Color.primary)
                     if n.isLive {
                         Text("Watching for \(formatClock(pos))").monospacedDigit()
                     } else {
                         Text("\(formatClock(pos)) / \(formatClock(n.duration))").monospacedDigit()
                         if n.duration > 0, !n.isPaused {
                             Text("ends \(ctx.date.addingTimeInterval(n.duration - pos).formatted(date: .omitted, time: .shortened))")
-                                .foregroundStyle(.secondary).lineLimit(1)
+                                .foregroundStyle(Color.wrenMuted).lineLimit(1)
                         }
                     }
                     Spacer(minLength: 0)
-                    Button("Stop", role: .destructive, action: stop)
-                        .controlSize(.small)
                 }
                 .font(.caption)
             }
@@ -550,22 +543,27 @@ private struct SystemSection: View {
         VStack(alignment: .leading, spacing: 18) {
             KPIRow(items: kpis)
             PanelGrid(minimum: 360) {
-                StatPanel("CPU") { chart(cpu: true) }
-                StatPanel("Memory") { chart(cpu: false) }
-                StatPanel("Server") { facts }
                 StatPanel("Storage") { disks }
+                StatPanel("Processor over time") { chart(cpu: true) }
+                StatPanel("Memory over time") { chart(cpu: false) }
+                StatPanel("About this server") { facts }
             }
         }
     }
 
     private var kpis: [KPI] {
-        guard let last = samples.last else { return [KPI(value: "—", label: "CPU"), KPI(value: "—", label: "Memory used")] }
-        return [
-            KPI(value: "\(Int(last.cpu.rounded()))%", label: "CPU",
-                sub: info?.procCpuAvailable == false ? "" : "\(proc) \(String(format: "%.1f", last.procCpu))%"),
-            KPI(value: Fmt.size(last.mem), label: "Memory used",
-                sub: "\(proc) \(Fmt.size(last.procMem, zero: "0 B")) of \(Fmt.size(info?.memTotal))"),
+        guard let last = samples.last else { return [KPI(value: "—", label: "Processor"), KPI(value: "—", label: "Memory")] }
+        var out = [
+            KPI(value: "\(Int(last.cpu.rounded()))%", label: "Processor", line: samples.map(\.cpu), top: 100, color: .wrenEmberText),
+            KPI(value: "\(Fmt.size(last.mem)) of \(Fmt.size(info?.memTotal))", label: "Memory",
+                line: samples.map { Double($0.mem) }, top: Double(info?.memTotal ?? 0), color: Color(red: 0.42, green: 0.66, blue: 0.94)),
         ]
+        if let down = last.netDown, let up = last.netUp {
+            let mbps = { (b: Double) in Fmt.rate(Int(b * 8 / 1000)) }
+            out.append(KPI(value: mbps(down), label: "Download", line: samples.map { $0.netDown ?? 0 }, color: .wrenGood))
+            out.append(KPI(value: mbps(up), label: "Upload", line: samples.map { $0.netUp ?? 0 }, color: Color(red: 0.89, green: 0.66, blue: 0.23)))
+        }
+        return out
     }
 
     private func lines(cpu: Bool) -> [LineSeries] {
@@ -590,7 +588,7 @@ private struct SystemSection: View {
                           format: { Fmt.size(Int64($0), zero: "0 B") }, axis: { Fmt.gigabytes($0) })
             }
         } else {
-            Text("Collecting samples…").foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 120)
+            Text("Collecting samples…").foregroundStyle(Color.wrenMuted).frame(maxWidth: .infinity, minHeight: 120)
         }
     }
 
@@ -610,7 +608,7 @@ private struct SystemSection: View {
         return Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 7) {
             ForEach(rows, id: \.0) { k, v in
                 GridRow {
-                    Text(k).foregroundStyle(.secondary)
+                    Text(k).foregroundStyle(Color.wrenMuted)
                     Text(v).textSelection(.enabled)
                 }
             }
@@ -622,7 +620,7 @@ private struct SystemSection: View {
     private var disks: some View {
         let list = sys.disks ?? []
         if list.isEmpty {
-            Text("No disks found.").foregroundStyle(.secondary)
+            Text("No disks found.").foregroundStyle(Color.wrenMuted)
         } else {
             VStack(alignment: .leading, spacing: 14) {
                 ForEach(list, id: \.path) { d in
@@ -632,12 +630,12 @@ private struct SystemSection: View {
                         HStack {
                             Text(d.label).fontWeight(.semibold).lineLimit(1)
                             Spacer()
-                            Text("\(Fmt.size(d.free)) free of \(Fmt.size(d.total))").monospacedDigit().foregroundStyle(.secondary)
+                            Text("\(Fmt.size(d.free)) free of \(Fmt.size(d.total))").monospacedDigit().foregroundStyle(Color.wrenMuted)
                         }
-                        Meter(fraction: pct, color: pct > 0.9 ? StatColor.transcode : StatColor.a)
+                        Meter(fraction: pct, color: pct > 0.9 ? Color.wrenBad : Color.wrenEmber)
                             .accessibilityLabel("\(d.label) used")
                             .accessibilityValue("\(Int((pct * 100).rounded())) percent")
-                        Text("\(d.path) · \(Int((pct * 100).rounded()))% used").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        Text("\(d.path) · \(Int((pct * 100).rounded()))% used").font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1).truncationMode(.middle)
                     }
                     .font(.callout)
                 }
@@ -663,7 +661,7 @@ private struct StatsLoader<Content: View>: View {
             } else if let error {
                 LoadFailed(message: error)
             } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+                WrenSpinner().frame(maxWidth: .infinity, minHeight: 200)
             }
         }
         .task(id: "\(days)|\(state.refreshTick)") {
@@ -687,19 +685,23 @@ private struct OverviewTab: View {
             VStack(alignment: .leading, spacing: 18) {
                 KPIRow(items: kpis(s))
                 PanelGrid(minimum: 320) {
-                    StatPanel("Most watched movies") { TopList(rows: s.topMovies ?? []) }
-                    StatPanel("Most popular movies") { TopList(rows: s.popularMovies ?? [], byUsers: true) }
                     StatPanel("Most watched shows") { TopList(rows: s.topShows ?? []) }
+                    StatPanel("Most watched movies") { TopList(rows: s.topMovies ?? []) }
+                    StatPanel("Apps") {
+                        HBars(rows: (s.byClient ?? []).map { StatCount(name: $0.name.replacingOccurrences(of: "Wren TV for ", with: ""), count: $0.count) })
+                    }
                     StatPanel("Most popular shows") { TopList(rows: s.popularShows ?? [], byUsers: true) }
+                    StatPanel("Most popular movies") { TopList(rows: s.popularMovies ?? [], byUsers: true) }
                     StatPanel("Top viewers") { TopUsers(rows: s.topUsers ?? []) }
-                    StatPanel("Top players") {
-                        HBars(rows: s.byClient ?? [])
-                        Text("Libraries").font(.headline).padding(.top, 10)
+                    StatPanel("Libraries") {
                         HBars(rows: (s.byLibrary ?? []).filter { $0.plays > 0 }.map { StatCount(name: $0.name, count: $0.plays) })
                     }
                 }
                 if let added = d.recentlyAdded, !added.isEmpty {
-                    StatPanel("Recently added") { RecentlyAddedRow(items: added) }
+                    VStack(alignment: .leading, spacing: 10) {
+                        StatHeading("Recently added") {}
+                        RecentlyAddedRow(items: added)
+                    }
                 }
                 StatPanel("Recent plays", accessory: {
                     Button("Full history") { nav.tab = .history }.buttonStyle(.borderless).font(.callout)
@@ -717,7 +719,7 @@ private struct OverviewTab: View {
             KPI(value: Fmt.hours(s.hours), label: "Hours watched",
                 sub: s.hours > 0 ? "\(Fmt.hours(s.movieHours ?? 0)) h movies · \(Fmt.hours(s.episodeHours ?? 0)) h TV" : ""),
             KPI(value: Fmt.num(s.users), label: "Active viewers"),
-            KPI(value: Fmt.num(s.titles), label: "Titles watched"),
+            KPI(value: Fmt.num(s.titles), label: "Titles"),
             KPI(value: Fmt.num(s.peakStreams ?? 0), label: "Most at once",
                 sub: s.peakAt.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted(.dateTime.month(.abbreviated).day().hour().minute()) } ?? ""),
             KPI(value: s.plays > 0 ? "\(Int((Double(transcodes) / Double(s.plays) * 100).rounded()))%" : "—", label: "Converted",
@@ -730,28 +732,49 @@ private struct RecentlyAddedRow: View {
     @Environment(AppState.self) private var state
     let items: [RecentlyAdded]
 
+    private struct Card: Identifiable {
+        let id: String
+        let title: String
+        let sub: String
+        let poster: String?
+    }
+
+    /// A season that arrives together is one card, not one for each episode.
+    private var cards: [Card] {
+        var order: [String] = []
+        var groups: [String: [RecentlyAdded]] = [:]
+        for a in items {
+            let id = a.kind == "episode" ? (a.showId ?? a.itemId) : a.itemId
+            if groups[id] == nil { order.append(id) }
+            groups[id, default: []].append(a)
+        }
+        return order.compactMap { id in
+            guard let list = groups[id], let a = list.first else { return nil }
+            let episode = a.kind == "episode"
+            let sub = !episode ? a.year.map(String.init) ?? "" : list.count > 1 ? "\(list.count) new episodes" : "S\(a.season ?? 0) · E\(a.episode ?? 0)"
+            return Card(id: id, title: episode ? (a.showTitle ?? a.title) : a.title, sub: sub, poster: a.posterPath)
+        }
+    }
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 12) {
-                ForEach(items, id: \.itemId) { a in
-                    let episode = a.kind == "episode"
-                    let title = episode ? (a.showTitle ?? a.title) : a.title
-                    let sub = episode ? "S\(a.season ?? 0) · E\(a.episode ?? 0)" : a.year.map(String.init) ?? ""
-                    ItemLink(id: episode ? (a.showId ?? a.itemId) : a.itemId) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            RemoteImage(url: state.api?.imageURL(a.posterPath, size: "w185"))
-                                .frame(width: 100, height: 150)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                            Text(title).font(.caption.weight(.semibold)).lineLimit(1)
-                            Text([sub, Fmt.ago(a.addedAt)].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                ForEach(cards) { c in
+                    ItemLink(id: c.id) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            RemoteImage(url: state.api?.imageURL(c.poster, size: "w342"))
+                                .frame(width: 112, height: 168)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .padding(.bottom, 4)
+                            Text(c.title).font(.footnote.weight(.semibold)).lineLimit(1)
+                            Text(c.sub).font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1)
                         }
-                        .frame(width: 100, alignment: .leading)
+                        .frame(width: 112, alignment: .leading)
                     }
-                    .help(episode ? "\(title) — \(a.title)" : title)
                 }
             }
         }
+        .scrollClipDisabled()
     }
 }
 
@@ -869,19 +892,21 @@ private struct HistoryTab: View {
 
     var body: some View {
         @Bindable var nav = nav
-        StatPanel("History") {
-            filters(user: $nav.historyUser)
-            if let page {
-                if page.rows.isEmpty {
-                    Text("No plays match.").foregroundStyle(.secondary).padding(.vertical, 20)
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 12) { filters(user: $nav.historyUser) }
+            StatPanel("Every play") {
+                if let page {
+                    if page.rows.isEmpty {
+                        Text("No plays match.").foregroundStyle(Color.wrenMuted).padding(.vertical, 20)
+                    } else {
+                        HistoryTable(rows: page.rows, full: true)
+                    }
+                    pager(page)
+                } else if let error {
+                    Text(error).foregroundStyle(Color.wrenBad)
                 } else {
-                    HistoryTable(rows: page.rows, full: true)
+                    WrenSpinner().frame(maxWidth: .infinity, minHeight: 120)
                 }
-                pager(page)
-            } else if let error {
-                Text(error).foregroundStyle(.red)
-            } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
         }
         .task { viewers = (try? await state.api?.viewers()) ?? [] }
@@ -902,42 +927,17 @@ private struct HistoryTab: View {
 
     @ViewBuilder
     private func filters(user: Binding<String>) -> some View {
-        let field = TextField("Search titles, players or addresses", text: $search)
-            .textFieldStyle(.plain)
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
+        let field = FindField("Search titles, players or addresses", text: $search)
         let menus = HStack(spacing: 8) {
-            Picker("Period", selection: $days) {
-                Text("All time").tag(0)
-                Text("Last 24 hours").tag(1)
-                Text("Last 7 days").tag(7)
-                Text("Last 30 days").tag(30)
-                Text("Last 90 days").tag(90)
-                Text("Last year").tag(365)
-            }
-            Picker("Viewer", selection: user) {
-                Text("All viewers").tag("")
-                ForEach(viewers) { v in Text(v.name).tag(v.userId) }
-            }
-            Picker("Type", selection: $kind) {
-                Text("Everything").tag("")
-                Text("Movies").tag("movie")
-                Text("TV episodes").tag("episode")
-            }
-            Picker("Stream type", selection: $method) {
-                Text("Any playback").tag("")
-                Text("Original").tag("direct")
-                Text("Repackaged").tag("remux")
-                Text("Converted").tag("transcode")
-            }
+            ChipMenu(symbol: "calendar", options: [(0, "All time"), (1, "Last 24 hours"), (7, "Last 7 days"), (30, "Last 30 days"), (90, "Last 90 days"), (365, "Last year")], selection: $days)
+            ChipMenu(symbol: "person", options: [("", "All viewers")] + viewers.map { ($0.userId, $0.name) }, selection: user)
+            ChipMenu(symbol: "film", options: [("", "Everything"), ("movie", "Movies"), ("episode", "TV episodes")], selection: $kind)
+            ChipMenu(symbol: "play.circle", options: [("", "Any playback"), ("direct", "Original"), ("remux", "Repackaged"), ("transcode", "Converted")], selection: $method)
         }
-        .pickerStyle(.menu)
-        .labelsHidden()
         .fixedSize()
         if compact {
             field
-            ScrollView(.horizontal, showsIndicators: false) { menus }
+            ScrollView(.horizontal, showsIndicators: false) { menus }.scrollClipDisabled()
         } else {
             HStack(spacing: 10) {
                 field.frame(minWidth: 200)
@@ -950,7 +950,7 @@ private struct HistoryTab: View {
         let end = min(page.total, offset + page.rows.count)
         return HStack {
             if page.total > 0 {
-                Text("\(Fmt.num(offset + 1))–\(Fmt.num(end)) of \(Fmt.num(page.total))").font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                Text("\(Fmt.num(offset + 1))–\(Fmt.num(end)) of \(Fmt.num(page.total))").font(.callout).foregroundStyle(Color.wrenMuted).monospacedDigit()
             }
             Spacer()
             Button("Previous") { offset = max(0, offset - limit) }.disabled(offset == 0)
@@ -972,7 +972,7 @@ private struct HistoryTable: View {
 
     var body: some View {
         if rows.isEmpty {
-            Text("Plays show up here as people watch.").foregroundStyle(.secondary)
+            Text("Plays show up here as people watch.").foregroundStyle(Color.wrenMuted)
         } else if compact {
             VStack(spacing: 0) {
                 ForEach(rows) { h in
@@ -993,7 +993,7 @@ private struct HistoryTable: View {
                     Text("When")
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.wrenMuted)
                 ForEach(rows) { h in
                     Divider().opacity(0.5)
                     GridRow {
@@ -1024,7 +1024,7 @@ private struct HistoryTable: View {
                         Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(StatColor.direct).help("Finished")
                     }
                 }
-                if let q = h.quality, !q.isEmpty { Text(q).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if let q = h.quality, !q.isEmpty { Text(q).font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1) }
             }
         }
     }
@@ -1041,7 +1041,7 @@ private struct HistoryTable: View {
                 Circle().fill(StatColor.method(h.method)).frame(width: 7, height: 7)
                 Text(Fmt.method(methodName(h)))
             }
-            if let res = resolution(h) { Text(res).foregroundStyle(.secondary) }
+            if let res = resolution(h) { Text(res).foregroundStyle(Color.wrenMuted) }
         }
         .font(.caption)
         .lineLimit(1)
@@ -1051,7 +1051,7 @@ private struct HistoryTable: View {
     private func when(_ h: HistoryRow) -> some View {
         let date = Date(timeIntervalSince1970: TimeInterval(h.startedAt))
         return Text(full ? date.formatted(.dateTime.month(.abbreviated).day().hour().minute()) : Fmt.ago(h.startedAt))
-            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            .font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1)
             .help(date.formatted(date: .complete, time: .shortened))
     }
 
@@ -1073,7 +1073,7 @@ private struct HistoryTable: View {
                         .lineLimit(1)
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.wrenMuted)
             }
             Spacer(minLength: 0)
         }
@@ -1135,7 +1135,7 @@ struct ViewerDetailView: View {
             } else if let error {
                 LoadFailed(message: error)
             } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+                WrenSpinner().frame(maxWidth: .infinity, minHeight: 200)
             }
         }
         .task(id: "\(id)|\(state.refreshTick)") {
@@ -1150,10 +1150,10 @@ struct ViewerDetailView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(d.name.isEmpty ? d.client : d.name).fontWeight(.semibold).lineLimit(1)
-                        Text([d.client, d.version ?? ""].filter { !$0.isEmpty }.joined(separator: " ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text([d.client, d.version ?? ""].filter { !$0.isEmpty }.joined(separator: " ")).font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1)
                     }
                     Spacer()
-                    Text(Fmt.ago(d.lastSeen)).font(.caption).foregroundStyle(.secondary)
+                    Text(Fmt.ago(d.lastSeen)).font(.caption).foregroundStyle(Color.wrenMuted)
                 }
                 .padding(.vertical, 8)
                 if d.id != devices.last?.id { Divider().opacity(0.5) }
@@ -1163,7 +1163,7 @@ struct ViewerDetailView: View {
 
     private func header(_ v: ViewerDetail) -> some View {
         HStack(spacing: 14) {
-            Avatar(name: v.name, size: 54)
+            Avatar(name: v.name, size: 54, hue: id)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(v.name).font(.heading(.title2))
@@ -1171,7 +1171,7 @@ struct ViewerDetailView: View {
                 }
                 Text([v.joined > 0 ? "Joined \(Date(timeIntervalSince1970: TimeInterval(v.joined)).formatted(date: .abbreviated, time: .omitted))" : nil,
                       v.lastSeen.map { "Last seen \(Fmt.ago($0))" }].compactMap { $0 }.joined(separator: " · "))
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(Color.wrenMuted)
             }
         }
     }
@@ -1184,7 +1184,7 @@ private struct UsedTable: View {
 
     var body: some View {
         if rows.isEmpty {
-            Text("Nothing yet.").foregroundStyle(.secondary)
+            Text("Nothing yet.").foregroundStyle(Color.wrenMuted)
         } else {
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
                 GridRow {
@@ -1195,17 +1195,17 @@ private struct UsedTable: View {
                     Text("Last used")
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.wrenMuted)
                 ForEach(rows, id: \.name) { u in
                     GridRow {
                         HStack(spacing: 6) {
                             Text(u.name).fontWeight(.semibold).lineLimit(1).monospacedDigit()
-                            if addresses { Text(Fmt.isPrivate(u.name) ? "Local" : "Remote").font(.caption).foregroundStyle(.secondary) }
+                            if addresses { Text(Fmt.isPrivate(u.name) ? "Local" : "Remote").font(.caption).foregroundStyle(Color.wrenMuted) }
                         }
                         if addresses { Text(u.detail ?? "—").font(.caption).lineLimit(1) }
                         Text(Fmt.num(u.plays)).monospacedDigit()
                         Text(Fmt.hours(u.hours)).monospacedDigit()
-                        Text(Fmt.ago(u.lastSeen)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(Fmt.ago(u.lastSeen)).font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1)
                     }
                     .font(.callout)
                 }
@@ -1221,12 +1221,23 @@ private struct LibrariesTab: View {
     @Environment(\.statsCompact) private var compact
     @State private var lib: LibraryStats?
     @State private var scanned: [String: Int64] = [:]
+    @State private var pages: [String: Library] = [:]
+    @State private var added: [RecentlyAdded] = []
     @State private var error: String?
 
     var body: some View {
         Group {
             if let lib {
                 VStack(alignment: .leading, spacing: 18) {
+                    if !added.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            StatHeading("Recently added") {}
+                            RecentlyAddedRow(items: added)
+                        }
+                    }
+                    if let libs = lib.libraries, !libs.isEmpty {
+                        StatPanel("Libraries") { libraries(libs) }
+                    }
                     KPIRow(items: [
                         KPI(value: Fmt.num(lib.movies), label: "Movies"),
                         KPI(value: Fmt.num(lib.shows), label: "Shows"),
@@ -1234,33 +1245,30 @@ private struct LibrariesTab: View {
                         KPI(value: Fmt.size(lib.bytes, zero: "0 B"), label: "On disk", sub: "\(Fmt.num(lib.files)) files"),
                         KPI(value: Fmt.hours(lib.hours), label: "Hours of media"),
                     ])
-                    if let libs = lib.libraries, !libs.isEmpty {
-                        StatPanel("Libraries") { libraries(libs) }
-                    }
                     PanelGrid(minimum: 360) {
-                        StatPanel("Resolution") {
-                            HBars(rows: lib.resolutions ?? [])
-                            Text("Dynamic range").font(.headline).padding(.top, 10)
-                            HBars(rows: lib.hdr ?? [])
-                        }
-                        StatPanel("Video codec") {
-                            HBars(rows: lib.videoCodecs ?? [])
-                            Text("Container").font(.headline).padding(.top, 10)
-                            HBars(rows: lib.containers ?? [])
-                        }
+                        StatPanel("Resolution") { HBars(rows: lib.resolutions ?? []) }
+                        StatPanel("Dynamic range") { HBars(rows: lib.hdr ?? []) }
+                        StatPanel("Video codec") { HBars(rows: lib.videoCodecs ?? []) }
+                        StatPanel("Container") { HBars(rows: lib.containers ?? []) }
                     }
                 }
             } else if let error {
                 LoadFailed(message: error)
             } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+                WrenSpinner().frame(maxWidth: .infinity, minHeight: 200)
             }
         }
         .task(id: state.refreshTick) {
             if let libs = try? await state.api?.libraries() {
+                pages = Dictionary(libs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 scanned = Dictionary(libs.compactMap { l in l.lastScanAt.map { (l.id, $0) } }, uniquingKeysWith: { a, _ in a })
             }
-            do { lib = try await state.api?.stats(days: 30).library; error = nil } catch { if lib == nil { self.error = statsError(error) } }
+            do {
+                let s = try await state.api?.stats(days: 30)
+                lib = s?.library
+                added = s?.recentlyAdded ?? []
+                error = nil
+            } catch { if lib == nil { self.error = statsError(error) } }
         }
     }
 
@@ -1269,16 +1277,18 @@ private struct LibrariesTab: View {
         if compact {
             VStack(spacing: 0) {
                 ForEach(libs, id: \.id) { l in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(l.name).fontWeight(.semibold)
-                            Text(libSummary(l)).font(.caption).foregroundStyle(.secondary)
+                    libraryLink(l) {
+                        HStack(spacing: 13) {
+                            Image(systemName: l.type == "shows" ? "tv" : "film").font(.system(size: 17)).foregroundStyle(Color.wrenMuted).frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l.name).fontWeight(.semibold)
+                                Text(libSummary(l)).font(.footnote).foregroundStyle(Color.wrenMuted)
+                                Text("\(Fmt.num(l.plays ?? 0)) plays · \(Fmt.hours(l.hours ?? 0)) hours").font(.footnote).foregroundStyle(Color.wrenMuted)
+                            }
+                            Spacer(minLength: 0)
+                            if pages[l.id] != nil { Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Color.wrenFaint) }
                         }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text("\(Fmt.num(l.plays ?? 0)) plays").font(.callout.monospacedDigit())
-                            Text("\(Fmt.hours(l.hours ?? 0)) h").font(.caption).foregroundStyle(.secondary)
-                        }
+                        .contentShape(Rectangle())
                     }
                     .padding(.vertical, 8)
                     if l.id != libs.last?.id { Divider().opacity(0.5) }
@@ -1297,12 +1307,12 @@ private struct LibrariesTab: View {
                     Text("Last played")
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.wrenMuted)
                 ForEach(libs, id: \.id) { l in
                     Divider().opacity(0.5)
                     GridRow {
                         Text(l.name).fontWeight(.semibold).lineLimit(1)
-                        Text(l.type == "shows" ? "Shows" : "Movies").foregroundStyle(.secondary)
+                        Text(l.type == "shows" ? "Shows" : "Movies").foregroundStyle(Color.wrenMuted)
                         Text(Fmt.num(l.items)).monospacedDigit()
                         Text(l.type == "shows" ? Fmt.num(l.episodes ?? 0) : "—").monospacedDigit()
                         Text(l.bytes > 0 ? Fmt.size(l.bytes) : "—").monospacedDigit()
@@ -1310,13 +1320,23 @@ private struct LibrariesTab: View {
                         Text(Fmt.hours(l.hours ?? 0)).monospacedDigit()
                         VStack(alignment: .leading, spacing: 1) {
                             Text(l.lastPlayed ?? "—").lineLimit(1)
-                            if let at = l.lastPlayedAt { Text(Fmt.ago(at)).font(.caption).foregroundStyle(.secondary) }
+                            if let at = l.lastPlayedAt { Text(Fmt.ago(at)).font(.caption).foregroundStyle(Color.wrenMuted) }
                         }
                         .frame(maxWidth: 240, alignment: .leading)
                     }
                     .font(.callout)
                 }
             }
+        }
+    }
+
+    /// To the library's own page, when it can be opened.
+    @ViewBuilder
+    private func libraryLink<Row: View>(_ l: LibraryStats.Lib, @ViewBuilder row: () -> Row) -> some View {
+        if let page = pages[l.id] {
+            NavigationLink(value: LibraryPageRoute(library: page), label: row).buttonStyle(.plain)
+        } else {
+            row()
         }
     }
 
@@ -1335,6 +1355,11 @@ private struct KPI: Hashable {
     var value: String
     var label: String
     var sub: String = ""
+    /// How it's been going, drawn small under the number.
+    var line: [Double] = []
+    /// What the line is measured against; its own highest point when it's 0.
+    var top: Double = 0
+    var color = Color.wrenEmber
 }
 
 private struct KPIRow: View {
@@ -1342,24 +1367,80 @@ private struct KPIRow: View {
     let items: [KPI]
 
     var body: some View {
-        // A phone wraps the tiles; wider windows give each one an equal share.
-        let columns = compact ? [GridItem(.adaptive(minimum: 140), spacing: 14)] : Array(repeating: GridItem(.flexible(), spacing: 14), count: max(items.count, 1))
-        LazyVGrid(columns: columns, spacing: 14) {
-            ForEach(items, id: \.label) { k in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(k.value).font(.system(size: compact ? 24 : 28, weight: .bold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
-                    Text(k.label.uppercased()).font(.caption.weight(.semibold)).kerning(0.6).foregroundStyle(.secondary).lineLimit(1)
-                    Text(k.sub.isEmpty ? " " : k.sub).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        // Two to a line on a phone, where an odd one out takes the whole line.
+        let across = compact ? 2 : max(items.count, 1)
+        VStack(spacing: 10) {
+            ForEach(Array(stride(from: 0, to: items.count, by: across)), id: \.self) { i in
+                HStack(spacing: 10) {
+                    ForEach(items[i..<min(i + across, items.count)], id: \.label) { tile($0) }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .statCard(cornerRadius: 10)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func tile(_ k: KPI) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(k.label).font(.footnote).foregroundStyle(Color.wrenMuted).lineLimit(1)
+            Text(k.value).font(.heading(size: 21).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+            if !k.sub.isEmpty { Text(k.sub).font(.footnote).foregroundStyle(Color.wrenMuted).lineLimit(1).minimumScaleFactor(0.8) }
+            if k.line.count > 1 {
+                Spark(values: k.line, top: k.top).stroke(k.color, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    .frame(height: 34).accessibilityHidden(true)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .statCard()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A line through a handful of values.
+private struct Spark: Shape {
+    let values: [Double]
+    var top: Double = 0
+
+    func path(in r: CGRect) -> Path {
+        // A day of samples is more than a small line can show: average them down.
+        let step = max(1, values.count / 48)
+        let v = stride(from: 0, to: values.count, by: step).map { i in
+            let part = values[i..<min(i + step, values.count)]
+            return part.reduce(0, +) / Double(part.count)
+        }
+        let high = max(top, v.max() ?? 0)
+        guard v.count > 1, high > 0 else {
+            return Path { $0.move(to: CGPoint(x: r.minX, y: r.maxY - 1)); $0.addLine(to: CGPoint(x: r.maxX, y: r.maxY - 1)) }
+        }
+        return Path { p in
+            for (i, x) in v.enumerated() {
+                let at = CGPoint(x: r.minX + r.width * Double(i) / Double(v.count - 1), y: r.maxY - 1 - (r.height - 2) * min(1, x / high))
+                if i == 0 { p.move(to: at) } else { p.addLine(to: at) }
             }
         }
     }
 }
 
-/// A titled card.
+/// The words over a card, and what goes at the other end of their line.
+struct StatHeading<Accessory: View>: View {
+    let title: String
+    let accessory: Accessory
+
+    init(_ title: String, @ViewBuilder accessory: () -> Accessory) {
+        self.title = title
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        HStack {
+            Text(title).font(.heading(size: 19)).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            accessory
+        }
+    }
+}
+
+/// A card with its title over it.
 struct StatPanel<Accessory: View, Content: View>: View {
     let title: String
     @ViewBuilder var accessory: Accessory
@@ -1372,17 +1453,13 @@ struct StatPanel<Accessory: View, Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(title).font(.headline)
-                Spacer(minLength: 8)
-                accessory
-            }
-            content
+        VStack(alignment: .leading, spacing: 10) {
+            StatHeading(title) { accessory }
+            VStack(alignment: .leading, spacing: 12) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 14)
+                .statCard()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .statCard()
     }
 }
 
@@ -1408,14 +1485,14 @@ struct LoadFailed: View {
     let message: String
 
     var body: some View {
-        ContentUnavailableView("Couldn't load stats", systemImage: "exclamationmark.triangle", description: Text(message))
+        ContentUnavailableView("Couldn’t load stats", systemImage: "exclamationmark.triangle", description: Text(message))
             .frame(maxWidth: .infinity)
             .padding(.top, 60)
     }
 }
 
 private struct EmptyChart: View {
-    var body: some View { Text("No plays in this period yet.").foregroundStyle(.secondary) }
+    var body: some View { Text("No plays in this period yet.").foregroundStyle(Color.wrenMuted) }
 }
 
 struct Tag: View {
@@ -1428,20 +1505,8 @@ struct Tag: View {
             .font(.caption2.weight(.semibold))
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .foregroundStyle(color == nil ? Color.secondary : Color.white)
+            .foregroundStyle(color == nil ? Color.wrenMuted : Color.white)
             .background(color?.opacity(0.85) ?? Color.white.opacity(plain ? 0.06 : 0.12), in: Capsule())
-    }
-}
-
-struct Avatar: View {
-    let name: String
-    let size: CGFloat
-
-    var body: some View {
-        Circle()
-            .fill(Color.white.opacity(0.1))
-            .frame(width: size, height: size)
-            .overlay(Text(name.first.map { String($0).uppercased() } ?? "?").font(.system(size: size * 0.42, weight: .semibold)))
     }
 }
 
@@ -1454,7 +1519,7 @@ private struct Legend: View {
                 ForEach(items, id: \.0) { name, color in
                     HStack(spacing: 5) {
                         RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 10, height: 10)
-                        Text(name).font(.caption).foregroundStyle(.secondary)
+                        Text(name).font(.caption).foregroundStyle(Color.wrenMuted)
                     }
                 }
             }
@@ -1497,7 +1562,7 @@ private struct HBars: View {
 
     var body: some View {
         if rows.isEmpty {
-            Text("Nothing in this period yet.").foregroundStyle(.secondary)
+            Text("Nothing in this period yet.").foregroundStyle(Color.wrenMuted)
         } else {
             let maxCount = max(rows.map(\.count).max() ?? 1, 1)
             let total = max(rows.map(\.count).reduce(0, +), 1)
@@ -1505,9 +1570,9 @@ private struct HBars: View {
                 ForEach(rows, id: \.name) { r in
                     let name = Fmt.method(r.name)
                     HStack(spacing: 10) {
-                        Text(name).lineLimit(1).frame(width: 130, alignment: .leading)
-                        Meter(fraction: Double(r.count) / Double(maxCount), color: StatColor.a)
-                        Text(Fmt.num(r.count)).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 34, alignment: .trailing)
+                        Text(name).lineLimit(1).frame(width: 118, alignment: .leading)
+                        Meter(fraction: Double(r.count) / Double(maxCount), color: .wrenEmber)
+                        Text(Fmt.num(r.count)).monospacedDigit().foregroundStyle(Color.wrenMuted).frame(minWidth: 44, alignment: .trailing)
                     }
                     .font(.callout)
                     .help("\(name): \(r.count) (\(Int((Double(r.count) / Double(total) * 100).rounded()))%)")
@@ -1523,7 +1588,7 @@ private struct SplitBars: View {
 
     var body: some View {
         if rows.isEmpty {
-            Text("Nothing in this period yet.").foregroundStyle(.secondary)
+            Text("Nothing in this period yet.").foregroundStyle(Color.wrenMuted)
         } else {
             let maxTotal = max(rows.map(\.total).max() ?? 1, 1)
             VStack(spacing: 7) {
@@ -1543,7 +1608,7 @@ private struct SplitBars: View {
                             }
                         }
                         .frame(height: 8)
-                        Text(Fmt.num(r.total)).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 34, alignment: .trailing)
+                        Text(Fmt.num(r.total)).monospacedDigit().foregroundStyle(Color.wrenMuted).frame(minWidth: 34, alignment: .trailing)
                     }
                     .font(.callout)
                     .help("\(r.name): \(r.direct) original, \(r.remux) repackaged, \(r.transcode) converted")
@@ -1560,33 +1625,28 @@ private struct TopList: View {
     /// One viewer's list: no viewer counts.
     var own = false
 
+    private func line(_ t: TopTitle) -> String {
+        let plays = "\(Fmt.num(t.plays)) play\(t.plays == 1 ? "" : "s")", viewers = "\(Fmt.num(t.users)) viewer\(t.users == 1 ? "" : "s")"
+        return (own ? [plays] : byUsers ? [viewers, plays] : [plays, viewers]).joined(separator: " · ") + " · \(Fmt.hours(t.hours)) h"
+    }
+
     var body: some View {
         if rows.isEmpty {
-            Text("Nothing in this period yet.").foregroundStyle(.secondary)
+            Text("Nothing in this period yet.").foregroundStyle(Color.wrenMuted)
         } else {
             VStack(spacing: 10) {
                 ForEach(Array(rows.prefix(10).enumerated()), id: \.offset) { i, t in
                     ItemLink(id: t.itemId) {
                         HStack(spacing: 12) {
-                            Text("\(i + 1)").font(.callout.monospacedDigit()).foregroundStyle(.secondary).frame(width: 20)
-                            RemoteImage(url: state.api?.imageURL(t.posterPath, size: "w92"))
-                                .frame(width: 34, height: 51)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                            Text("\(i + 1)").font(.heading(size: 15).monospacedDigit()).foregroundStyle(Color.wrenFaint).frame(width: 18)
+                            RemoteImage(url: state.api?.imageURL(t.posterPath, size: "w185"))
+                                .frame(width: 38, height: 57)
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(t.title).fontWeight(.semibold).lineLimit(1)
-                                Text([t.year.map(String.init), own ? nil : "\(t.users) viewer\(t.users == 1 ? "" : "s")"].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.caption).foregroundStyle(.secondary)
+                                Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                Text(line(t)).font(.footnote.monospacedDigit()).foregroundStyle(Color.wrenMuted).lineLimit(1)
                             }
-                            Spacer(minLength: 4)
-                            VStack(alignment: .trailing, spacing: 2) {
-                                if byUsers {
-                                    Text("\(Fmt.num(t.users)) viewer\(t.users == 1 ? "" : "s")").font(.callout.monospacedDigit())
-                                    Text("\(Fmt.num(t.plays)) plays").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                } else {
-                                    Text("\(Fmt.num(t.plays)) play\(t.plays == 1 ? "" : "s")").font(.callout.monospacedDigit())
-                                    Text("\(Fmt.hours(t.hours)) h").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                }
-                            }
+                            Spacer(minLength: 0)
                         }
                         .contentShape(Rectangle())
                     }
@@ -1602,22 +1662,22 @@ private struct TopUsers: View {
 
     var body: some View {
         if rows.isEmpty {
-            Text("Nothing in this period yet.").foregroundStyle(.secondary)
+            Text("Nothing in this period yet.").foregroundStyle(Color.wrenMuted)
         } else {
             VStack(spacing: 10) {
                 ForEach(Array(rows.prefix(10).enumerated()), id: \.offset) { i, u in
                     Button { nav.openViewer(u.userId) } label: {
                         HStack(spacing: 12) {
-                            Text("\(i + 1)").font(.callout.monospacedDigit()).foregroundStyle(.secondary).frame(width: 20)
-                            Avatar(name: u.name, size: 32)
+                            Text("\(i + 1)").font(.heading(size: 15).monospacedDigit()).foregroundStyle(Color.wrenFaint).frame(width: 18)
+                            Avatar(name: u.name, size: 36, hue: u.userId)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(u.name).fontWeight(.semibold).lineLimit(1)
-                                Text(u.lastPlayed).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text(u.lastPlayed).font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1)
                             }
                             Spacer(minLength: 4)
                             VStack(alignment: .trailing, spacing: 2) {
                                 Text("\(Fmt.num(u.plays)) play\(u.plays == 1 ? "" : "s")").font(.callout.monospacedDigit())
-                                Text("\(Fmt.hours(u.hours)) h").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                Text("\(Fmt.hours(u.hours)) h").font(.caption.monospacedDigit()).foregroundStyle(Color.wrenMuted)
                             }
                         }
                         .contentShape(Rectangle())
@@ -1713,7 +1773,7 @@ private struct StackedBars: View {
                     Text(Fmt.num(p.values[i])).monospacedDigit().bold()
                 }
             }
-            if let note = p.note { Text(note).foregroundStyle(.secondary) }
+            if let note = p.note { Text(note).foregroundStyle(Color.wrenMuted) }
         }
         .font(.caption)
         .padding(8)
@@ -1901,9 +1961,9 @@ private extension View {
             .allowsHitTesting(false)
     }
 
-    func statCard(cornerRadius: CGFloat = 12) -> some View {
-        background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(.white.opacity(0.08)))
+    func statCard(cornerRadius: CGFloat = 16) -> some View {
+        background(Color.wrenPanel, in: RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(.white.opacity(0.06)))
     }
 }
 

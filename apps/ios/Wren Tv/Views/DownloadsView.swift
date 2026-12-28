@@ -17,69 +17,69 @@ struct DownloadsView: View {
                                        description: Text("Use Download on a movie, episode or season to watch it without a connection."))
                     .frame(maxWidth: .infinity, minHeight: 360)
                     .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
             if !movies.isEmpty {
-                Section("Movies") { ForEach(movies) { row($0) } }
+                Section { ForEach(movies) { row($0) } } header: { RowsHeading("Movies") }
             }
             ForEach(shows, id: \.key) { show, eps in
-                Section(show) {
+                Section {
                     ForEach(eps.sorted { ($0.seasonNumber, $0.episodeNumber) < ($1.seasonNumber, $1.episodeNumber) }) { row($0) }
-                }
+                } header: { RowsHeading(show) }
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Downloads")
-        .navigationSubtitleIfAvailable(downloads.usedBytes > 0 ? ByteCountFormatter.string(fromByteCount: downloads.usedBytes, countStyle: .file) + " on this device" : "")
-        .confirmationDialog("Remove \(confirmRemove?.displayTitle ?? "")?", isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } })) {
-            Button("Remove Download", role: .destructive) {
-                if let x = confirmRemove { downloads.remove(x.id) }
-            }
-        } message: {
-            Text("The copy on this device is deleted. It stays on the server.")
-        }
+        .navigationSubtitleIfAvailable(downloads.usedBytes > 0 ? ByteCountFormatter.string(fromByteCount: downloads.usedBytes, countStyle: .file) + " on this \(UIDevice.current.model)" : "")
+        .scrollContentBackground(.hidden)
+        .background(Color.wrenBackground.ignoresSafeArea())
+        .removeDownloadAlert($confirmRemove)
     }
 
     private func row(_ x: OfflineItem) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             poster(x)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(x.isEpisode ? "S\(x.seasonNumber) · E\(x.episodeNumber) — \(x.title)" : x.title).font(.headline).lineLimit(1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(x.isEpisode ? "S\(x.seasonNumber) · E\(x.episodeNumber) · \(x.title)" : x.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 statusLine(x)
                 if x.active || x.status == .paused, x.size > 0 {
-                    ProgressView(value: x.fraction).frame(maxWidth: 320).tint(Color.wrenEmber)
+                    ProgressView(value: x.fraction).tint(Color.wrenEmber).padding(.top, 3)
                 }
             }
-            Spacer()
+            Spacer(minLength: 4)
             actions(x)
+            MenuButton(width: 240, style: { RoundStyle(size: 38, on: $0) }) {
+                if x.status == .done {
+                    MenuRow("Play", symbol: "play.fill") { play(x) }
+                    MenuRow("Start over", symbol: "arrow.counterclockwise") { play(x, fromStart: true) }
+                    MenuDivider()
+                }
+                MenuRow("Remove download", symbol: "trash", destructive: true) { confirmRemove = x }
+            } label: { Image(systemName: "ellipsis") }
+                .accessibilityLabel("More")
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 3)
         .contentShape(Rectangle())
         .onTapGesture { if x.status == .done { play(x) } }
-        .contextMenu {
-            if x.status == .done {
-                Button { play(x) } label: { Label("Play", systemImage: "play") }
-                Button { play(x, fromStart: true) } label: { Label("Start over", systemImage: "arrow.counterclockwise") }
-                Divider()
-            }
-            Button(role: .destructive) { confirmRemove = x } label: { Label("Remove Download", systemImage: "trash") }
-        }
+        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+        .listRowBackground(Color.wrenPanel)
         .swipeActions {
-            Button(role: .destructive) { confirmRemove = x } label: { Label("Remove", systemImage: "trash") }
+            // Not `.destructive`: that takes the row away before the question is answered.
+            Button { confirmRemove = x } label: { Label("Remove", systemImage: "trash") }.tint(.wrenEmber)
         }
     }
 
     private func poster(_ x: OfflineItem) -> some View {
-        let w: CGFloat = x.isEpisode ? 112 : 46
+        let w: CGFloat = x.isEpisode ? 104 : 46
         return Group {
             if let url = downloads.posterURL(x), let img = UIImage(contentsOfFile: url.path) {
                 Image(uiImage: img).resizable().aspectRatio(contentMode: .fill)
             } else {
-                Rectangle().fill(.white.opacity(0.06))
-                    .overlay(Image(systemName: x.isEpisode ? "tv" : "film").foregroundStyle(.secondary))
+                Color.wrenRaised.overlay(Image(systemName: x.isEpisode ? "tv" : "film").foregroundStyle(Color.wrenMuted))
             }
         }
-        .frame(width: w, height: x.isEpisode ? 63 : 69)
-        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .frame(width: w, height: x.isEpisode ? 59 : 69)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     @ViewBuilder
@@ -99,32 +99,29 @@ struct DownloadsView: View {
             case .paused:
                 Text(x.message ?? "Paused")
             case .failed:
-                Text(x.message ?? "Failed").foregroundStyle(.red)
+                Text(x.message ?? "Failed").foregroundStyle(Color.wrenBad)
             }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .font(.footnote)
+        .foregroundStyle(Color.wrenMuted)
         .lineLimit(1)
     }
 
     @ViewBuilder
     private func actions(_ x: OfflineItem) -> some View {
-        HStack(spacing: 8) {
-            switch x.status {
-            case .done:
-                Button { play(x) } label: { Image(systemName: "play.fill") }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.circle)
-            case .downloading, .preparing, .waiting:
-                Button { downloads.pause(x.id) } label: { Image(systemName: "pause.fill") }
-                    .help("Pause")
-            case .paused, .failed:
-                Button { downloads.resume(x.id) } label: { Image(systemName: x.status == .failed ? "arrow.clockwise" : "arrow.down") }
-                    .help(x.status == .failed ? "Retry" : "Resume")
-                    .disabled(state.api == nil)
+        switch x.status {
+        case .done:
+            Button { play(x) } label: {
+                Image(systemName: "play.fill").font(.system(size: 14)).foregroundStyle(Color.wrenInk).offset(x: 1)
+                    .frame(width: 38, height: 38).background(Color.wrenCream, in: Circle())
             }
+            .buttonStyle(PlainPress())
+            .accessibilityLabel("Play")
+        case .downloading, .preparing, .waiting: RoundButton("pause.fill", "Pause", size: 38) { downloads.pause(x.id) }
+        case .paused, .failed:
+            RoundButton(x.status == .failed ? "arrow.clockwise" : "arrow.down.to.line", x.status == .failed ? "Try again" : "Resume", size: 38) { downloads.resume(x.id) }
+                .disabled(state.api == nil)
         }
-        .buttonStyle(.borderless)
     }
 
     private func play(_ x: OfflineItem, fromStart: Bool = false) {
@@ -140,45 +137,54 @@ struct DownloadButton: View {
     let item: Item
     var show: Item?
     var fileId: String?
+    @State private var confirmRemove: OfflineItem?
 
     var body: some View {
         let x = state.downloads.item(item.id)
-        Group {
-            if let x, x.status == .done {
-                Menu {
-                    Button("Play Downloaded Copy") { playLocal(x) }
-                    Divider()
-                    Button("Remove Download", role: .destructive) { state.downloads.remove(x.id) }
-                } label: {
-                    Label("Downloaded", systemImage: "checkmark.circle.fill")
-                }
-                .buttonStyle(.glassCapsule)
-                .fixedSize()
-            } else if let x, x.active || x.status == .waiting {
+        if let x, x.status == .done {
+            ActionCaption("Downloaded") {
+                MenuButton(width: 260, style: { _ in RoundStyle(size: 46, on: true) }) {
+                    MenuRow("Play the download", symbol: "play.fill") { state.play(x) }
+                    MenuRow("Remove download", symbol: "trash", destructive: true) { confirmRemove = x }
+                } label: { Image(systemName: "arrow.down.to.line") }
+                .accessibilityLabel("Downloaded")
+            }
+            .removeDownloadAlert($confirmRemove)
+        } else if let x, x.active || x.status == .waiting {
+            ActionCaption(x.status == .downloading ? "\(Int(x.fraction * 100))%" : "Preparing") {
                 Button { state.downloads.pause(x.id) } label: {
-                    HStack(spacing: 8) {
-                        ProgressView(value: x.status == .downloading ? x.fraction : nil)
-                            .progressViewStyle(.circular).controlSize(.small)
-                        Text(x.status == .downloading ? "\(Int(x.fraction * 100))%" : (x.message ?? "Preparing…")).monospacedDigit()
-                    }
+                    Image(systemName: "pause.fill")
+                        .frame(width: 46, height: 46)
+                        .overlay { Circle().trim(from: 0, to: x.status == .downloading ? x.fraction : 0).stroke(Color.wrenEmber, lineWidth: 3).rotationEffect(.degrees(-90)).padding(1.5) }
                 }
-                .buttonStyle(.glassCapsule)
-                .help("Downloading to this device — tap to pause")
-            } else {
-                Button {
-                    state.downloads.add(item, show: show, fileId: fileId, server: state.server?.name ?? "")
-                } label: {
-                    Label(x?.status == .failed ? "Retry Download" : x?.status == .paused ? "Resume Download" : "Download",
-                          systemImage: "arrow.down.circle")
-                }
-                .buttonStyle(.glassCapsule)
-                .help(x?.message ?? "Save to this device to watch without a connection")
+                .buttonStyle(RoundStyle(size: 46))
+                .accessibilityLabel("Downloading. Pause")
+            }
+        } else {
+            ActionButton(symbol: x?.status == .failed ? "arrow.clockwise" : "arrow.down.to.line",
+                         name: x?.status == .failed ? "Try the download again" : x?.status == .paused ? "Resume download" : "Download", caption: "Download") {
+                state.download(item, show: show, fileId: fileId)
             }
         }
     }
+}
 
-    private func playLocal(_ x: OfflineItem) {
-        guard let url = state.downloads.localURL(x) else { return }
-        state.play(PlayTarget(itemId: x.id, title: x.displayTitle, subtitle: x.subtitle, localFile: url.path, localPosition: x.position))
+private extension View {
+    /// Asks before a download goes, in the middle of the screen: the system's
+    /// other question is a bubble that points at whatever it's attached to.
+    func removeDownloadAlert(_ item: Binding<OfflineItem?>) -> some View { modifier(RemoveDownloadAlert(item: item)) }
+}
+
+private struct RemoveDownloadAlert: ViewModifier {
+    @Environment(AppState.self) private var state
+    @Binding var item: OfflineItem?
+
+    func body(content: Content) -> some View {
+        content.alert("Remove this download?", isPresented: Binding(get: { item != nil }, set: { if !$0 { item = nil } }), presenting: item) { x in
+            Button("Remove", role: .destructive) { state.downloads.remove(x.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { x in
+            Text("\(x.subtitle.map { "\(x.displayTitle), \($0)" } ?? x.displayTitle) is deleted from this \(UIDevice.current.model). It stays on the server.")
+        }
     }
 }

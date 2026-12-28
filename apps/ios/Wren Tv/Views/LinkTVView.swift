@@ -8,6 +8,7 @@ import VisionKit
 /// <server>/link?code=… instead. Scan either, or type the code.
 struct LinkTVView: View {
     @Environment(AppState.self) private var state
+    @Environment(\.metrics) private var m
     @State private var code = ""
     @State private var scanning = false
     @State private var pending: Pending?
@@ -15,52 +16,74 @@ struct LinkTVView: View {
     @State private var error: String?
     @State private var busy = false
 
+    private func card(@ViewBuilder _ content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) { content() }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.wrenPanel, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    /// The camera, once it's asked for.
+    private var camera: some View {
+        Group {
+            if scanning {
+                QRScanner { text in
+                    scanning = false
+                    if let c = Self.code(from: text) { lookUp(c) } else { error = "That isn’t a Wren TV sign-in code." }
+                }
+            } else {
+                Button { scanning = true } label: {
+                    VStack(spacing: 18) {
+                        Image(systemName: "qrcode.viewfinder").font(.system(size: 64, weight: .light))
+                        Text("Scan the code on your TV").font(.callout.weight(.medium)).foregroundStyle(Color.wrenMuted)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PlainPress())
+            }
+        }
+        .frame(height: 300)
+        .background(Color.wrenRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
     private var canScan: Bool { DataScannerViewController.isSupported && DataScannerViewController.isAvailable }
 
     var body: some View {
-        Form {
-            if let linked {
-                Section {
-                    Label("\(linked) is signed in as \(state.user?.displayName ?? "you").", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Button("Link Another TV") { self.linked = nil; code = "" }
-                }
-            } else {
-                if canScan {
-                    Section {
-                        Button { scanning = true } label: { Label("Scan the Code on Your TV", systemImage: "qrcode.viewfinder") }
-                    } footer: {
-                        Text("On the TV, choose Sign in with your phone.")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let linked {
+                    card {
+                        Label("\(linked) is signed in as \(state.user?.displayName ?? "you")", systemImage: "checkmark.circle.fill").font(.body.weight(.semibold)).foregroundStyle(Color.wrenGood)
+                        Button("Sign in another TV") { self.linked = nil; code = "" }.buttonStyle(.glassCapsule).padding(.top, 14)
+                    }
+                } else {
+                    if canScan { camera }
+                    card {
+                        RowName(canScan ? "Or type the code" : "Type the code on your TV", "On the TV, choose Sign in with your phone.")
+                        HStack(spacing: 10) {
+                            TextField("Code", text: $code, prompt: Text("ABCD-EFGH").foregroundStyle(Color.wrenFaint))
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                                .font(.body.weight(.semibold).monospaced())
+                                .padding(.horizontal, 14).frame(height: 46)
+                                .background(Color.wrenBackground, in: RoundedRectangle(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.12)))
+                                .onSubmit { lookUp(code) }
+                            Button("Continue") { lookUp(code) }.buttonStyle(.primaryCapsule).disabled(Self.normalize(code).count < 8 || busy)
+                        }
+                        .padding(.top, 12)
+                        if let error { Text(error).font(.footnote).foregroundStyle(Color.wrenBad).padding(.top, 10) }
                     }
                 }
-                Section {
-                    TextField("ABCD-EFGH", text: $code)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                        .font(.title3.monospaced())
-                        .onSubmit { lookUp(code) }
-                    Button("Continue") { lookUp(code) }
-                        .disabled(Self.normalize(code).count < 8 || busy)
-                } header: {
-                    Text("Or type the code")
-                } footer: {
-                    if let error { Text(error).foregroundStyle(.red) }
-                }
             }
+            .frame(maxWidth: 560)
+            .padding(.horizontal, m.gutter).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: m.compact ? .center : .leading)
         }
-        .navigationTitle("Link a TV")
-        .sheet(isPresented: $scanning) {
-            NavigationStack {
-                QRScanner { text in
-                    scanning = false
-                    if let c = Self.code(from: text) { lookUp(c) } else { error = "That isn't a Wren TV sign-in code." }
-                }
-                .ignoresSafeArea()
-                .navigationTitle("Scan the TV's Code")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { scanning = false } } }
-            }
-        }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle("Sign in a TV")
         .alert("Sign in this TV?", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }), presenting: pending) { p in
             Button("Sign In") { approve(p) }
             Button("Cancel", role: .cancel) {}

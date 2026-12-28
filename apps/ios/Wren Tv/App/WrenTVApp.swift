@@ -9,6 +9,12 @@ struct WrenTVApp: App {
 
     init() {
         WrenFonts.register()
+        // The pages' titles in the brand's typeface.
+        let cream = UIColor(Color.wrenCream)
+        if let large = UIFont(name: "Figtree-Bold", size: 32), let small = UIFont(name: "Figtree-Bold", size: 17) {
+            UINavigationBar.appearance().largeTitleTextAttributes = [.font: UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: large, maximumPointSize: 44), .foregroundColor: cream]
+            UINavigationBar.appearance().titleTextAttributes = [.font: small, .foregroundColor: cream]
+        }
         URLCache.shared = URLCache(memoryCapacity: 96 << 20, diskCapacity: 1 << 30)
     }
 

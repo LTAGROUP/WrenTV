@@ -1,9 +1,9 @@
 import SwiftUI
 
 /*
- * Home, Movies, TV Shows, libraries and hubs are built from the server's
+ * Home, Movies, TV Shows, libraries and hubs are built from the server’s
  * layout rows, the same rows every Wren TV shows, under a hero of the
- * page's first titles.
+ * page’s first titles.
  */
 
 /// Opens Movies' or TV Shows' whole catalog.
@@ -38,34 +38,71 @@ struct LayoutPageView<Fallback: View>: View {
 
     private var content: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 30) {
+            LazyVStack(alignment: .leading, spacing: 28) {
                 if let p = page {
-                    LayoutHero(rows: p.rows)
-                    PageActions(scope: scope, title: title, browseAll: browseAll)
-                    LayoutRows(rows: p.rows)
+                    let slides = heroSlides(p)
+                    if slides.isEmpty { Color.clear.frame(height: 110) } else { RotatingHero(slides: slides, label: heroLabel(p)) }
+                    let genres = browseAll == nil ? nil : p.rows.first { $0.id.hasPrefix("category:genres:") }
+                    let shown = p.rows.filter { $0.id != genres?.id }
+                    let start = shown.first?.id == "continue" ? 1 : 0
+                    LayoutRows(rows: Array(shown.prefix(start)))
+                    if let browseAll { BrowseRow(title: "All \(title)", browse: browseAll, genres: genres?.hubs ?? [], posters: posters(p)) }
+                    LayoutRows(rows: Array(shown.dropFirst(start)))
                     if p.nextOffset != nil {
-                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20)
+                        WrenSpinner().frame(maxWidth: .infinity).padding(.vertical, 20)
                             .task(id: p.nextOffset) { await loadMore() }
+                    }
+                    if p.nextOffset == nil, !p.rows.isEmpty {
+                        NavigationLink(value: LayoutEditorRoute(scope: scope, title: title)) { Label("Edit \(title)", systemImage: "slider.horizontal.3") }
+                            .buttonStyle(.softCapsule).frame(maxWidth: .infinity)
                     }
                     if p.rows.isEmpty {
                         ContentUnavailableView("Nothing here yet", systemImage: "film.stack",
-                                               description: Text(state.isAdmin ? "Add a library in the server's web console." : "Ask the server owner to share a library."))
+                                               description: Text(state.isAdmin ? "Add a library in the server’s web console." : "Ask the server owner to share a library."))
                             .padding(.top, 120)
                     }
                 } else if let error {
-                    ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
+                    ContentUnavailableView("Couldn’t load", systemImage: "exclamationmark.triangle", description: Text(error))
                         .padding(.top, 120)
                 } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 200)
+                    WrenSpinner().frame(maxWidth: .infinity).padding(.top, 200)
                 }
             }
             .padding(.bottom, 24)
         }
         .ignoresSafeArea(edges: .top)
+        .artworkPage()
         .navigationTitle(title)
         .modifier(RootChrome(root: root))
         .refreshable { await load() }
         .task(id: "\(scope)|\(state.refreshTick)") { await load() }
+    }
+
+    /// Home opens on what's being watched, then what's trending.
+    private func heroSlides(_ p: LayoutPage) -> [HeroEntry] {
+        var out: [HeroEntry] = []
+        if scope == "home", let c = p.rows.first(where: { $0.id == "continue" })?.items?.first(where: { $0.backdropPath != nil }) { out.append(c.heroEntry) }
+        var picks = (titled(p)?.titles ?? []).filter { $0.backdropPath != nil }.map(\.heroEntry)
+        if picks.isEmpty {
+            picks = p.rows.filter { $0.kind == "items" || $0.kind == "collection" }.flatMap { $0.items ?? [] }
+                .filter { $0.backdropPath != nil && $0.kind != "episode" }.map(\.heroEntry)
+        }
+        for e in picks where !out.contains(where: { $0.title == e.title }) && out.count < 6 { out.append(e) }
+        return out
+    }
+
+    private func titled(_ p: LayoutPage) -> LayoutRow? {
+        p.rows.first { $0.id == "trending" } ?? p.rows.first { $0.kind == "titles" && ($0.titles?.count ?? 0) > 2 }
+    }
+
+    private func heroLabel(_ p: LayoutPage) -> String { titled(p)?.title ?? title }
+
+    /// A few posters from the page, for the tile that opens everything.
+    private func posters(_ p: LayoutPage) -> [String] {
+        var seen = Set<String>()
+        return p.rows.filter { $0.id != "continue" }
+            .flatMap { ($0.titles ?? []).compactMap(\.posterPath) + ($0.items ?? []).compactMap(\.posterPath) }
+            .filter { seen.insert($0).inserted }.prefix(5).map { $0 }
     }
 
     private func load() async {
@@ -111,56 +148,47 @@ private struct RootChrome: ViewModifier {
     }
 }
 
-/// "Browse all" and "Edit page", under a page's banner.
-private struct PageActions: View {
-    @Environment(\.metrics) private var m
-    let scope: String
-    let title: String
-    let browseAll: (any Hashable)?
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if let browseAll {
-                NavigationLink(value: browseAll) { ChipLabel("Browse all", symbol: "square.grid.3x3") }
-            }
-            NavigationLink(value: LayoutEditorRoute(scope: scope, title: title)) { ChipLabel("Edit page", symbol: "slider.horizontal.3") }
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, m.gutter)
-    }
-}
-
-/// The page's banner: its first titles with artwork, taking turns.
-private struct LayoutHero: View {
+/// Everything, then each genre.
+private struct BrowseRow: View {
     @Environment(AppState.self) private var state
-    let rows: [LayoutRow]
+    @Environment(\.metrics) private var m
+    let title: String
+    let browse: any Hashable
+    let genres: [HubCard]
+    let posters: [String]
 
     var body: some View {
-        let titles = heroTitles
-        if !titles.isEmpty {
-            DiscoverHero(titles: titles, play: play)
-        } else if !heroItems.isEmpty {
-            FeatureHero(items: heroItems, play: play)
-        } else {
-            Color.clear.frame(height: 110)
+        Shelf(title: "Browse") {
+            NavigationLink(value: browse) { all }.buttonStyle(PlainPress())
+            ForEach(genres) { HubTile(hub: $0) }
         }
     }
 
-    /// Titles from the first row of titles (trending, popular) with artwork.
-    private var heroTitles: [TitleView] {
-        let row = rows.first { $0.kind == "titles" && !($0.titles ?? []).isEmpty }
-        return Array((row?.titles ?? []).uniqued().filter { $0.backdropPath != nil }.prefix(6))
-    }
-
-    /// Library titles with artwork, for servers that don't stream.
-    private var heroItems: [Item] {
-        let pool = rows.filter { $0.kind == "items" || $0.kind == "collection" }.flatMap { $0.items ?? [] }
-        return Array(pool.uniqued().filter { $0.backdropPath != nil && $0.kind != "episode" }.prefix(6))
-    }
-
-    private func play(_ item: Item) {
-        state.play(PlayTarget(itemId: item.id, title: item.showTitle ?? item.title,
-                              subtitle: item.kind == "episode" ? "\(item.episodeLabel) — \(item.title)" : nil))
+    private var all: some View {
+        let size = m.hub
+        return ZStack {
+            Color.wrenRaised
+            HStack(spacing: 5) {
+                ForEach(Array(posters.enumerated()), id: \.offset) { i, p in
+                    RemoteImage(url: state.api?.imageURL(p, size: "w185"))
+                        .frame(width: size.width / 4.4, height: size.height * 1.5)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .offset(y: i % 2 == 1 ? 16 : 0)
+                }
+            }
+            .rotationEffect(.degrees(-8))
+            .frame(width: size.width, height: size.height)
+            Color.wrenBackground.opacity(0.62)
+            HStack(spacing: 6) {
+                Text(title).font(.heading(.subheadline)).lineLimit(1)
+                Image(systemName: "chevron.right").font(.caption.bold())
+            }
+            .padding(.horizontal, 8)
+        }
+        .foregroundStyle(Color.wrenCream)
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.1)))
     }
 }
 
@@ -180,17 +208,18 @@ struct HubView: View {
                     LayoutRows(rows: p.rows)
                     if p.rows.isEmpty {
                         ContentUnavailableView("Nothing here yet", systemImage: "film.stack",
-                                               description: Text("None of this hub's shelves found any titles."))
+                                               description: Text("None of this hub’s shelves found any titles."))
                     }
                 } else if let error {
-                    ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
+                    ContentUnavailableView("Couldn’t load", systemImage: "exclamationmark.triangle", description: Text(error))
                 } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+                    WrenSpinner().frame(maxWidth: .infinity).padding(.top, 60)
                 }
             }
             .padding(.bottom, 24)
         }
         .ignoresSafeArea(edges: .top)
+        .artworkPage()
         .navigationTitle(route.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -206,23 +235,12 @@ struct HubView: View {
     }
 
     private var header: some View {
-        ZStack(alignment: .bottomLeading) {
-            RemoteImage(url: state.api?.imageURL(page?.hub.backdropPath, size: "w1280"))
-                .frame(height: m.compact ? 300 : 380)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .overlay(LinearGradient(colors: [.clear, .black.opacity(0.4), .wrenBackground], startPoint: .top, endPoint: .bottom))
-                .ignoresSafeArea(edges: .horizontal)
-            VStack(alignment: .leading, spacing: 6) {
-                if let hub = page?.hub {
-                    Text(hub.kindLabel.uppercased()).font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
-                }
-                Text(route.name).font(.heading(size: m.heroTitle))
-                if let t = page?.hub.tagline, !t.isEmpty {
-                    Text(t).font(.callout).foregroundStyle(.secondary).lineLimit(3)
-                }
+        HeroBox(backdrop: page?.hub.backdropPath, small: true) {
+            if let hub = page?.hub { Eyebrow(hub.kindLabel) }
+            Text(route.name).font(.heading(size: m.heroTitle))
+            if let t = page?.hub.tagline, !t.isEmpty {
+                Text(t).font(.subheadline).foregroundStyle(Color.wrenCream.opacity(0.86)).lineLimit(3).padding(.top, 8)
             }
-            .padding(.horizontal, m.gutter)
         }
     }
 }
@@ -234,14 +252,14 @@ struct LayoutRows: View {
 
     var body: some View {
         ForEach(rows) { row in
-            // A collection's title opens it, so the shelf needs no "View All" when it shows everything.
+            // A collection's title opens it, so the shelf needs no "View all" when it shows everything.
             Shelf(title: row.title, subtitle: row.subtitle, link: row.collection) {
                 switch row.kind {
                 case "landscape":
                     ForEach((row.items ?? []).uniqued()) { item in
-                        Button { play(item) } label: { LandscapeCard(item: item) }
-                            .buttonStyle(.plain)
-                            .contextMenu { ItemContextMenu(item: item) }
+                        Button { state.play(item) } label: { LandscapeCard(item: item) }
+                            .buttonStyle(PlainPress())
+                            .contextMenu { ItemContextMenu(item: item, continuing: row.id == "continue") }
                     }
                 case "hubs":
                     ForEach((row.hubs ?? []).uniqued()) { HubTile(hub: $0, logos: row.style == "logos") }
@@ -259,7 +277,7 @@ struct LayoutRows: View {
                 }
                 // A collection's or hub's row leads to the rest of it.
                 if let c = row.collection, row.more == true {
-                    MoreCard(label: "View All", value: c)
+                    MoreCard(label: "View all", value: c)
                 } else if let hub = row.hubId {
                     MoreCard(label: "Open \(row.title)", value: HubRoute(id: hub, name: row.title))
                 }
@@ -267,10 +285,6 @@ struct LayoutRows: View {
         }
     }
 
-    private func play(_ item: Item) {
-        state.play(PlayTarget(itemId: item.id, title: item.showTitle ?? item.title,
-                              subtitle: item.kind == "episode" ? "\(item.episodeLabel) — \(item.title)" : nil))
-    }
 }
 
 /// A hub's tile: its artwork with the name over it, or a service's icon and name.
@@ -282,20 +296,23 @@ struct HubTile: View {
 
     var body: some View {
         NavigationLink(value: HubRoute(id: hub.id, name: hub.name)) {
-            ZStack(alignment: .bottomLeading) {
+            let size = m.hub
+            ZStack {
                 if logos, let logo = hub.logoPath {
-                    ServiceFace(name: hub.name, color: hub.color, logo: state.api?.imageURL(logo, size: "w300"), height: m.landscape * 9 / 16,
-                                font: m.compact ? .caption : .subheadline)
+                    ServiceFace(name: hub.name, color: hub.color, logo: state.api?.imageURL(logo, size: "w500"), height: size.height)
                 } else {
-                    RemoteImage(url: state.api?.imageURL(hub.backdropPath, size: "w780"))
-                    LinearGradient(colors: [.clear, (Color(hex: hub.color) ?? .black).opacity(0.85)], startPoint: .center, endPoint: .bottom)
-                    Text(hub.name).font(.headline.bold()).foregroundStyle(.white).lineLimit(2).padding(12)
+                    Color.wrenRaised
+                    RemoteImage(url: state.api?.imageURL(hub.backdropPath, size: "w500"))
+                    Color.wrenBackground.opacity(0.5)
+                    Text(hub.name).font(.heading(.subheadline)).foregroundStyle(Color.wrenCream).multilineTextAlignment(.center).lineLimit(2).padding(.horizontal, 8)
                 }
             }
-            .frame(width: m.landscape, height: m.landscape * 9 / 16)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.1)))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlainPress())
+        .accessibilityLabel(hub.name)
     }
 }
 
@@ -337,22 +354,25 @@ struct LayoutsView: View {
 
     var body: some View {
         List {
-            Section {
-                NavigationLink(value: LayoutEditorRoute(scope: "home", title: "Home")) { Label("Home", systemImage: "house") }
-                if state.canStream {
-                    NavigationLink(value: LayoutEditorRoute(scope: "movies", title: "Movies")) { Label("Movies", systemImage: "film") }
-                    NavigationLink(value: LayoutEditorRoute(scope: "shows", title: "TV Shows")) { Label("TV Shows", systemImage: "tv") }
+            Group {
+                Section {
+                    PageLink(title: "Home", symbol: "house", value: LayoutEditorRoute(scope: "home", title: "Home"))
+                    if state.canStream {
+                        PageLink(title: "Movies", symbol: "film", value: LayoutEditorRoute(scope: "movies", title: "Movies"))
+                        PageLink(title: "TV Shows", symbol: "tv", value: LayoutEditorRoute(scope: "shows", title: "TV Shows"))
+                    }
+                } footer: {
+                    Text("Choose which rows each page shows, and in what order.")
                 }
-            } footer: {
-                Text("Choose which rows each page shows, and in what order.")
-            }
-            if !state.canStream && !state.libraries.isEmpty {
-                Section("Libraries") {
-                    ForEach(state.libraries) { lib in
-                        NavigationLink(value: LayoutEditorRoute(scope: "library:\(lib.id)", title: lib.name)) { Label(lib.name, systemImage: lib.symbol) }
+                if !state.canStream && !state.libraries.isEmpty {
+                    Section("Libraries") {
+                        ForEach(state.libraries) { lib in
+                            PageLink(title: lib.name, symbol: lib.symbol, value: LayoutEditorRoute(scope: "library:\(lib.id)", title: lib.name))
+                        }
                     }
                 }
             }
+            .listRowBackground(Color.wrenPanel)
         }
         .navigationTitle("Page layouts")
     }
@@ -368,64 +388,58 @@ struct LayoutEditorView: View {
 
     var body: some View {
         List {
-            if let c = config {
-                Section {
-                    ForEach(Array(c.entries.enumerated()), id: \.element.id) { i, e in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(e.title ?? e.ref).foregroundStyle(e.isHidden ? .secondary : .primary)
-                                if let d = e.detail { Text(d).font(.caption).foregroundStyle(.secondary) }
-                            }
-                            Spacer()
-                            Button { toggle(i) } label: { Image(systemName: e.isHidden ? "eye.slash" : "eye") }
-                                .buttonStyle(.borderless)
-                                .foregroundStyle(e.isHidden ? .secondary : Color.wrenEmber)
-                                .accessibilityLabel(e.isHidden ? "Show" : "Hide")
-                        }
-                        .swipeActions {
-                            Button(role: .destructive) { remove(i) } label: { Label("Remove", systemImage: "trash") }
-                        }
-                        .contextMenu {
-                            if i > 0 { Button { move(i, to: 0) } label: { Label("Move to Top", systemImage: "arrow.up.to.line") } }
-                            Button { toggle(i) } label: { Label(e.isHidden ? "Show" : "Hide", systemImage: e.isHidden ? "eye" : "eye.slash") }
-                            Button(role: .destructive) { remove(i) } label: { Label("Remove", systemImage: "trash") }
-                        }
-                    }
-                    .onMove { from, to in
-                        guard var e = config?.entries else { return }
-                        e.move(fromOffsets: from, toOffset: to)
-                        save(e)
-                    }
-                    if let options = available, !options.isEmpty {
-                        Menu {
-                            ForEach(options) { o in
-                                Button { add(o) } label: { Text([o.title ?? o.ref, o.detail].compactMap { $0 }.joined(separator: " — ")) }
-                            }
-                        } label: {
-                            Label("Add a Row…", systemImage: "plus")
-                        }
-                    }
-                } header: {
-                    Text("Rows")
-                } footer: {
-                    if c.custom != true {
-                        Text(c.hasDefault == true ? "Showing the server's default. Changing anything makes it your own."
-                                                               : "Showing Wren TV's built-in layout.")
-                    }
-                }
-                if c.custom == true {
+            Group {
+                if let c = config {
                     Section {
-                        Button(c.hasDefault == true ? "Use the Default Layout" : "Back to the Built-in Layout", role: .destructive) { reset() }
+                        ForEach(Array(c.entries.enumerated()), id: \.element.id) { i, e in
+                            Toggle(isOn: Binding(get: { !e.isHidden }, set: { _ in toggle(i) })) { RowName(e.title ?? e.ref, e.detail) }
+                                .tint(.wrenEmber)
+                            .swipeActions {
+                                Button(role: .destructive) { remove(i) } label: { Label("Remove", systemImage: "trash") }
+                            }
+                            .contextMenu {
+                                if i > 0 { Button { move(i, to: 0) } label: { Label("Move to Top", systemImage: "arrow.up.to.line") } }
+                                Button { toggle(i) } label: { Label(e.isHidden ? "Show" : "Hide", systemImage: e.isHidden ? "eye" : "eye.slash") }
+                                Button(role: .destructive) { remove(i) } label: { Label("Remove", systemImage: "trash") }
+                            }
+                        }
+                        .onMove { from, to in
+                            guard var e = config?.entries else { return }
+                            e.move(fromOffsets: from, toOffset: to)
+                            save(e)
+                        }
+                        if let options = available, !options.isEmpty {
+                            Menu {
+                                ForEach(options) { o in
+                                    Button { add(o) } label: { Text([o.title ?? o.ref, o.detail].compactMap { $0 }.joined(separator: " — ")) }
+                                }
+                            } label: {
+                                Label("Add a Row…", systemImage: "plus")
+                            }
+                        }
+                    } footer: {
+                        if c.custom == true {
+                            Text("Only you see these changes.")
+                        } else {
+                            Text(c.hasDefault == true ? "Showing the server’s default. Changing anything makes it your own."
+                                                                   : "Showing Wren TV's built-in layout.")
+                        }
                     }
+                    if c.custom == true {
+                        Section {
+                            Button(c.hasDefault == true ? "Use the Default Layout" : "Back to the Built-in Layout", role: .destructive) { reset() }
+                        }
+                    }
+                } else if let error {
+                    Text(error).foregroundStyle(Color.wrenBad)
+                } else {
+                    WrenSpinner().frame(maxWidth: .infinity)
                 }
-            } else if let error {
-                Text(error).foregroundStyle(.red)
-            } else {
-                ProgressView().frame(maxWidth: .infinity)
             }
+            .listRowBackground(Color.wrenPanel)
         }
         .environment(\.editMode, .constant(.active))
-        .navigationTitle(route.title)
+        .navigationTitle("Edit \(route.title)")
         .task(id: "\(route.scope)") { await load() }
     }
 
@@ -494,37 +508,4 @@ struct LayoutEditorView: View {
             }
         }
     }
-}
-
-/// A streaming service's tile face: its icon, ringed so it stands off any
-/// colour, over its name on a dark wash of its colour. The same for every
-/// service, on every app.
-struct ServiceFace: View {
-    let name: String
-    let color: String?
-    let logo: URL?
-    let height: CGFloat
-    var font: Font = .caption
-
-    var body: some View {
-        let side = height * 0.46
-        let shape = RoundedRectangle(cornerRadius: side * 0.22, style: .continuous)
-        ZStack {
-            Color(hex: color) ?? Color(red: 0.23, green: 0.21, blue: 0.25)
-            LinearGradient(colors: [Self.ink.opacity(0.45), Self.ink.opacity(0.84)], startPoint: .topLeading, endPoint: .bottomTrailing)
-            RadialGradient(colors: [.white.opacity(0.08), .clear], center: .top, startRadius: 0, endRadius: height * 0.9)
-            VStack(spacing: height * 0.07) {
-                RemoteImage(url: logo)
-                    .frame(width: side, height: side)
-                    .clipShape(shape)
-                    .overlay(shape.strokeBorder(.white.opacity(0.22), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.45), radius: side * 0.12, y: side * 0.07)
-                Text(name).font(font.weight(.semibold)).foregroundStyle(.white.opacity(0.94)).lineLimit(1)
-                    .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
-            }
-            .padding(.horizontal, 10)
-        }
-    }
-
-    private static let ink = Color(red: 0.047, green: 0.043, blue: 0.063)
 }

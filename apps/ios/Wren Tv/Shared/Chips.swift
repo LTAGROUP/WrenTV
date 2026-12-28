@@ -48,7 +48,7 @@ struct Chip: View {
         Button(title, action: action).buttonStyle(ChipStyle(on: selected)).accessibilityAddTraits(selected ? .isSelected : [])
         #else
         Button(action: action) {
-            Text(title).font(.callout)
+            Text(title).font(.subheadline.weight(selected ? .semibold : .medium))
                 .chipPadding()
                 .foregroundStyle(selected ? Color.wrenInk : Color.wrenText)
                 .background(selected ? AnyShapeStyle(Color.wrenText) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
@@ -74,7 +74,7 @@ struct ChipLabel: View {
             Image(systemName: symbol)
             Text(title)
         }
-        .font(.callout)
+        .font(.subheadline.weight(.medium))
         .chipPadding()
         .background(.white.opacity(0.08), in: Capsule())
         .contentShape(Capsule())
@@ -103,7 +103,7 @@ struct ChipMenu<Value: Hashable>: View {
                 Text(options.first { $0.0 == selection }?.1 ?? options.first?.1 ?? "")
                 Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(Color.wrenMuted)
             }
-            .font(.callout)
+            .font(.subheadline.weight(.medium))
             .chipPadding()
             .background(.white.opacity(0.08), in: Capsule())
             .contentShape(Capsule())

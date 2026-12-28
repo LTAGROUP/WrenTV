@@ -11,7 +11,9 @@ struct Metrics {
     var poster: CGFloat { (compact ? 112 : 150) * PosterSize.current.scale }
     var landscape: CGFloat { (compact ? 250 : 280) * PosterSize.current.scale }
     var heroHeight: CGFloat { compact ? 500 : 560 }
-    var heroTitle: CGFloat { compact ? 32 : 44 }
+    var heroTitle: CGFloat { compact ? 33 : 44 }
+    /// Tiles for genres and services.
+    var hub: CGSize { compact ? CGSize(width: 148, height: 84) : CGSize(width: 184, height: 104) }
     var cardSpacing: CGFloat { compact ? 12 : 16 }
     /// Columns for grids of posters.
     var columns: [GridItem] {
@@ -49,7 +51,8 @@ struct RemoteImage: View {
             if let image {
                 Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: contentMode)
             } else {
-                Rectangle().fill(Color.white.opacity(0.06))
+                // A logo's box would show as a bar.
+                Rectangle().fill(Color.white.opacity(contentMode == .fill ? 0.06 : 0))
             }
         }
         .task(id: url) {
@@ -69,6 +72,9 @@ final class ArtworkCache: @unchecked Sendable {
     private let cache = NSCache<NSURL, CGImage>()
     private let lock = NSLock()
     private var loads: [URL: Task<CGImage?, Never>] = [:]
+    /// The first posters loaded, for behind the sign-in pages.
+    private var kept: [CGImage] = []
+    var posters: [CGImage] { lock.withLock { kept } }
 
     init() { cache.totalCostLimit = 200 << 20 }
 
@@ -84,6 +90,9 @@ final class ArtworkCache: @unchecked Sendable {
                       (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400,
                       let img = Self.decode(data) else { return nil }
                 cache.setObject(img, forKey: url as NSURL, cost: img.bytesPerRow * img.height)
+                if abs(Double(img.height) / Double(max(img.width, 1)) - 1.5) < 0.05 {
+                    lock.withLock { if kept.count < 32 { kept.append(img) } }
+                }
                 return img
             }
             loads[url] = t
@@ -99,20 +108,19 @@ final class ArtworkCache: @unchecked Sendable {
     }
 }
 
-/// Playback progress as a thin bar floating over the bottom of artwork, the
-/// way the TV app shows it.
+/// Playback progress along the bottom of artwork.
 struct ProgressStrip: View {
     let fraction: Double
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.3))
-                Capsule().fill(.white).frame(width: max(g.size.width * fraction, 4))
+                Capsule().fill(.white.opacity(0.28))
+                Capsule().fill(Color.wrenEmber).frame(width: max(g.size.width * min(fraction, 1), 4))
             }
         }
         .frame(height: 4)
-        .padding(.horizontal, 10)
-        .padding(.bottom, 9)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
         .shadow(color: .black.opacity(0.4), radius: 3)
     }
 }
@@ -122,40 +130,6 @@ func timeLeft(_ p: WatchState) -> String? {
     let left = p.duration - p.position
     guard p.duration > 0, left > 60, !p.watched else { return nil }
     return "\(formatDuration(left)) left"
-}
-
-/// The main action: a white capsule with dark text, like Play in the TV app.
-struct PrimaryCapsuleStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .foregroundStyle(.black)
-            .padding(.horizontal, 22).padding(.vertical, 9)
-            .background(.white.opacity(configuration.isPressed ? 0.75 : 1), in: Capsule())
-            .contentShape(Capsule())
-    }
-}
-
-/// Secondary actions over artwork: frosted glass capsules.
-struct GlassCapsuleStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16).padding(.vertical, 9)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().fill(.white.opacity(configuration.isPressed ? 0.15 : 0)))
-            .environment(\.colorScheme, .dark)
-            .contentShape(Capsule())
-    }
-}
-
-extension ButtonStyle where Self == PrimaryCapsuleStyle {
-    static var primaryCapsule: PrimaryCapsuleStyle { PrimaryCapsuleStyle() }
-}
-
-extension ButtonStyle where Self == GlassCapsuleStyle {
-    static var glassCapsule: GlassCapsuleStyle { GlassCapsuleStyle() }
 }
 
 struct PosterCard: View {
@@ -183,23 +157,20 @@ struct PosterCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .hoverLift(cornerRadius: 10)
                 if item.isWatched {
-                    Image(systemName: "checkmark.circle.fill")
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, Color.wrenEmber)
-                        .padding(6)
+                    WatchedTick().padding(7)
                 } else if let n = item.unwatchedCount, n > 0 {
                     Text("\(n)")
-                        .font(.caption.bold())
-                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .font(.caption.bold()).foregroundStyle(.white)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(Color.wrenEmber, in: Capsule())
                         .padding(6)
                 }
             }
-            Text(item.displayTitle).font(.callout).lineLimit(1)
+            Text(item.displayTitle).font(.subheadline.weight(.medium)).lineLimit(1)
             if item.kind == "show", let n = item.childCount, n > 0 {
-                Text("\(n) episode\(n == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                Text("\(n) episode\(n == 1 ? "" : "s")").font(.footnote).foregroundStyle(Color.wrenMuted)
             } else if let y = item.year, item.kind != "season" {
-                Text(String(y)).font(.caption).foregroundStyle(.secondary)
+                Text(String(y)).font(.footnote).foregroundStyle(Color.wrenMuted)
             }
         }
         .frame(width: fill ? nil : (width ?? m.poster))
@@ -227,13 +198,13 @@ struct LandscapeCard: View {
                 .hoverLift(cornerRadius: 10)
             let left = item.progress.flatMap(timeLeft)
             if item.kind == "episode" {
-                Text(item.showTitle ?? item.title).font(.callout.weight(.medium)).lineLimit(1)
+                Text(item.showTitle ?? item.title).font(.subheadline.weight(.medium)).lineLimit(1)
                 Text([item.episodeLabel + " · " + item.title, left].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.footnote).foregroundStyle(Color.wrenMuted).lineLimit(1)
             } else {
-                Text(item.title).font(.callout.weight(.medium)).lineLimit(1)
+                Text(item.title).font(.subheadline.weight(.medium)).lineLimit(1)
                 Text([item.year.map { String($0) }, left].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(Color.wrenMuted)
             }
         }
         .frame(width: fill ? nil : (width ?? m.landscape))
@@ -302,7 +273,7 @@ struct Shelf<Content: View>: View {
     @ViewBuilder
     private var heading: some View {
         Text(title).font(.heading(.title3))
-        if let subtitle { Text(subtitle).font(.callout).foregroundStyle(.secondary) }
+        if let subtitle { Text(subtitle).font(.footnote).foregroundStyle(Color.wrenMuted) }
     }
 }
 

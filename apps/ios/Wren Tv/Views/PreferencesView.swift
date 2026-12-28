@@ -4,159 +4,221 @@ import SwiftUI
 /// follow the user to every device and the web app.
 struct PreferencesView: View {
     @Environment(AppState.self) private var state
-    @State private var audioLanguage = "en"
-    @State private var subtitleLanguage = ""
-    @State private var forcedSubtitles = true
-    @State private var foreignAudioSubtitles = true
-    @State private var watchedPercent = 90
-    @State private var continueAfter = 30
+    @Environment(\.metrics) private var m
+    @Environment(\.openURL) private var openURL
+    @State private var prefs = UserPrefs(audioLanguage: "en", subtitleLanguage: "", forcedSubtitles: true, foreignAudioSubtitles: true,
+                                         watchedPercent: 90, continueAfter: 30)
     @State private var loaded = false
-    @State private var status: String?
     @State private var links = TrackerLinks()
     @State private var confirmSignOut = false
+    @State private var part = Part.account
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
 
-    /// ISO 639-1 codes the server understands, shown in the user's language.
-    private static let languages = ["en", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "hi", "ru", "ar", "nl", "sv", "no", "da", "fi",
-                                    "pl", "tr", "el", "he", "th", "vi", "id", "cs", "hu", "ro", "uk", "ta", "te", "tl", "fa"]
-
-    private var options: [(String, String)] {
-        Self.languages
-            .map { ($0, Locale.current.localizedString(forLanguageCode: $0) ?? $0) }
-            .sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
+    private enum Part: String, CaseIterable {
+        case account = "Account", playback = "Playback", subtitles = "Subtitle style", watching = "Watching", trackers = "Trackers", browsing = "Browsing", device
+        var name: String { self == .device ? "This \(UIDevice.current.model)" : rawValue }
+        var symbol: String {
+            switch self {
+            case .account: "person"
+            case .playback: "play"
+            case .subtitles: "captions.bubble"
+            case .watching: "checkmark"
+            case .trackers: "arrow.triangle.2.circlepath"
+            case .browsing: "square.grid.2x2"
+            case .device: "arrow.down.to.line"
+            }
+        }
     }
 
+    private var tracked: Bool { Tracker.allCases.contains { links.status[$0].map { $0.available || $0.linked } ?? false } }
+
     var body: some View {
-        Form {
-            Section("Account") {
-                LabeledContent("Signed in as", value: state.accountEmail ?? state.user?.displayName ?? "")
-                if let server = state.server { LabeledContent("Server", value: server.name) }
-                if state.account != nil {
-                    Button("Switch server") { state.switchServer() }
-                }
-                NavigationLink(value: PageRoute.linkTV) { Text("Sign in a TV") }
-            }
-            Section {
-                Picker("Audio", selection: $audioLanguage) {
-                    Text("File's default track").tag("")
-                    Divider()
-                    ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
-                }
-                .disabled(!loaded || state.api == nil)
-                Picker("Subtitles", selection: $subtitleLanguage) {
-                    Text("Off").tag("")
-                    Divider()
-                    ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
-                }
-                .disabled(!loaded || state.api == nil)
-                Toggle("Forced subtitles", isOn: $forcedSubtitles)
-                    .disabled(!loaded || state.api == nil)
-                Toggle("Subtitles with foreign audio", isOn: $foreignAudioSubtitles)
-                    .disabled(!loaded || state.api == nil)
-            } header: {
-                Text("Playback")
-            } footer: {
-                Text(status ?? "Movies and episodes start with audio and subtitles in these languages when they have them. Forced subtitles cover only foreign-language lines and signs, and show even with subtitles off. With foreign audio, subtitles in your audio language turn on. Saved to your account, so it applies on every device.")
-                    .foregroundStyle(.secondary)
-            }
-            Section {
-                Picker("Counts as watched at", selection: $watchedPercent) {
-                    ForEach(UserPrefs.watchedPercents, id: \.self) { Text("\($0)%").tag($0) }
-                }
-                .disabled(!loaded || state.api == nil)
-                Picker("Add to Continue Watching after", selection: $continueAfter) {
-                    ForEach(UserPrefs.continueAfters, id: \.0) { Text($0.1).tag($0.0) }
-                    if !UserPrefs.continueAfters.contains(where: { $0.0 == continueAfter }) {
-                        Text("\(continueAfter) seconds").tag(continueAfter)
+        ScrollViewReader { proxy in
+            HStack(alignment: .top, spacing: 0) {
+                if !m.compact {
+                    VStack(spacing: 2) {
+                        ForEach(Part.allCases.filter { $0 != .trackers || tracked }, id: \.self) { p in
+                            sideTab(p) {
+                                part = p
+                                withAnimation(.wren(0.4)) { proxy.scrollTo(p, anchor: .top) }
+                            }
+                        }
                     }
+                    .frame(width: 190)
+                    .padding(.leading, m.gutter).padding(.top, 24)
                 }
-                .disabled(!loaded || state.api == nil)
-            } header: {
-                Text("Watching")
-            } footer: {
-                Text("How far in a movie or episode counts as watched, and how long you watch before it's on Continue Watching.")
-                    .foregroundStyle(.secondary)
+                form.frame(maxWidth: m.compact ? .infinity : 660)
+                if !m.compact { Spacer(minLength: 0) }
             }
-            Section {
-                NavigationLink(value: LayoutsRoute()) { Text("Page layouts") }
-                Picker("Poster size", selection: $posterSize) {
-                    ForEach(PosterSize.allCases) { Text($0.label).tag($0.rawValue) }
-                }
-            } header: {
-                Text("Browsing")
-            } footer: {
-                Text("How big posters and tiles are. Saved to your account, so every app you sign in to uses it.").foregroundStyle(.secondary)
-            }
-            ForEach(Tracker.allCases) { TrackerSection(tracker: $0, links: links) }
-            Section {
-                Button("Sign out", role: .destructive) { confirmSignOut = true }
-            } header: {
-                Text("This device")
-            } footer: {
-                Text("Downloads stay on this device.")
-            }
-            if state.account != nil {
-                Section {
-                    DeleteAccountButton()
-                } footer: {
-                    Text("Permanently deletes your Wren TV account.")
-                }
-            }
-            Section("About") { TMDBCredit() }
         }
         .navigationTitle("Settings")
-        .confirmationDialog(state.account != nil ? "Sign out of your Wren TV account?" : "Sign out of \(state.server?.name ?? "this server")?",
-                            isPresented: $confirmSignOut, titleVisibility: .visible) {
+        .alert(state.account != nil ? "Sign out of your Wren TV account?" : "Sign out of \(state.server?.name ?? "this server")?",
+               isPresented: $confirmSignOut) {
             Button("Sign out", role: .destructive) { state.signOut() }
+            Button("Cancel", role: .cancel) {}
         }
         .task(id: "\(state.user?.id ?? "") \(links.tick)") { await links.watch(state.api) }
         .task(id: state.user?.id) {
-            guard let api = state.api else { return }
-            if let p = try? await api.prefs() {
-                audioLanguage = p.audioLanguage
-                subtitleLanguage = p.subtitleLanguage ?? ""
-                forcedSubtitles = p.forcedSubtitles ?? true
-                foreignAudioSubtitles = p.foreignAudioSubtitles ?? true
-                watchedPercent = p.watchedPercent ?? 90
-                continueAfter = p.continueAfter ?? 30
-                if let size = p.posterSize, PosterSize(rawValue: size) != nil { posterSize = size }
-            }
+            guard let api = state.api, let p = try? await api.prefs() else { return }
+            prefs = p
+            if let size = p.posterSize, PosterSize(rawValue: size) != nil { posterSize = size }
             loaded = true
-        }
-        .onChange(of: audioLanguage) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: subtitleLanguage) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: forcedSubtitles) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: foreignAudioSubtitles) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: watchedPercent) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: continueAfter) { old, new in
-            if old != new { save() }
-        }
-        .onChange(of: posterSize) { old, new in
-            if old != new { save() }
         }
     }
 
-    private func save() {
-        guard loaded, let api = state.api else { return }
-        let prefs = UserPrefs(audioLanguage: audioLanguage, subtitleLanguage: subtitleLanguage,
-                              forcedSubtitles: forcedSubtitles, foreignAudioSubtitles: foreignAudioSubtitles,
-                              watchedPercent: watchedPercent, continueAfter: continueAfter, posterSize: posterSize)
+    private func sideTab(_ p: Part, _ go: @escaping () -> Void) -> some View {
+        let on = part == p
+        return Button(action: go) {
+            HStack(spacing: 11) {
+                Image(systemName: p.symbol).frame(width: 20)
+                Text(p.name)
+                Spacer(minLength: 0)
+            }
+            .font(.subheadline.weight(on ? .semibold : .regular))
+            .foregroundStyle(Color.wrenCream.opacity(on ? 1 : 0.72))
+            .padding(.horizontal, 12).frame(height: 42)
+            .background(Color.wrenEmber.opacity(on ? 0.2 : 0), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var form: some View {
+        Form {
+            Group {
+                account
+                playback.disabled(!loaded)
+                Section {
+                    SubtitlePreview().listRowInsets(EdgeInsets(top: 12, leading: 14, bottom: 6, trailing: 14)).listRowSeparator(.hidden).id(Part.subtitles)
+                    SubtitleStyleRows()
+                } header: { RowsHeading("Subtitle style") } footer: {
+                    Text("Kept on this \(UIDevice.current.model). Subtitles that are pictures, from Blu-rays and DVDs, keep their own look.")
+                }
+                watching.disabled(!loaded)
+                ForEach(Tracker.allCases) { t in
+                    if t == Tracker.allCases.first { TrackerSection(tracker: t, links: links, anchor: Part.trackers) } else { TrackerSection(tracker: t, links: links) }
+                }
+                browsing
+                device
+            }
+            .listRowBackground(Color.wrenPanel)
+        }
+        .tint(Color.wrenEmberText)
+        .toggleStyle(SwitchToggleStyle(tint: .wrenEmber))
+    }
+
+    // MARK: Parts
+
+    private var account: some View {
+        Section {
+            HStack(spacing: 14) {
+                Avatar(name: state.user?.displayName ?? "", size: 50)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(state.user?.displayName ?? "").font(.heading(size: 18))
+                    Text(state.accountEmail ?? state.user?.username ?? "").font(.footnote).foregroundStyle(Color.wrenMuted).lineLimit(1)
+                }
+            }
+            .padding(.vertical, 4)
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+            .id(Part.account)
+            HStack {
+                RowName("Server", state.server.map { "\($0.name), connected" })
+                Spacer()
+                if state.account != nil { Button("Switch") { state.switchServer() }.buttonStyle(.softCapsule) }
+            }
+            if state.isAdmin, let url = state.api?.baseURL {
+                HStack {
+                    RowName("Manage server", "Opens the web console")
+                    Spacer()
+                    Button { openURL(url) } label: { Label("Open", systemImage: "arrow.up.right.square") }.buttonStyle(.softCapsule)
+                }
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+            }
+            NavigationLink(value: PageRoute.linkTV) { RowName("Sign in a TV", "With the code it shows") }
+        } header: { RowsHeading("Account") }
+    }
+
+    private var playback: some View {
+        Section {
+            Picker(selection: bind(\.audioLanguage)) {
+                Text("The file’s own").tag("")
+                ForEach(Languages.all, id: \.0) { Text($0.1).tag($0.0) }
+            } label: { RowName("Audio language", "What movies and episodes start in") }
+                .id(Part.playback)
+            Picker(selection: bind(\.subtitleLanguage, "")) {
+                Text("Off").tag("")
+                ForEach(Languages.all, id: \.0) { Text($0.1).tag($0.0) }
+            } label: { RowName("Subtitles", "Found online when a file has none that fit") }
+            Toggle(isOn: bind(\.forcedSubtitles, true)) { RowName("Forced subtitles", "Foreign-language lines and signs, even with subtitles off") }
+            Toggle(isOn: bind(\.foreignAudioSubtitles, true)) { RowName("Subtitles with foreign audio", "In your audio language, when a title plays in another") }
+        } header: { RowsHeading("Playback") } footer: { Text("Saved to your account, so it applies on every device.") }
+    }
+
+    private var watching: some View {
+        let after = prefs.continueAfter ?? 30
+        return Section {
+            Picker(selection: bind(\.watchedPercent, 90)) {
+                ForEach(UserPrefs.watchedPercents, id: \.self) { Text("\($0)%").tag($0) }
+            } label: { RowName("Counts as watched at", "How far in a movie or episode is done") }
+                .id(Part.watching)
+            Picker(selection: bind(\.continueAfter, 30)) {
+                ForEach(UserPrefs.continueAfters, id: \.0) { Text($0.1).tag($0.0) }
+                if !UserPrefs.continueAfters.contains(where: { $0.0 == after }) { Text("\(after) seconds").tag(after) }
+            } label: { RowName("Continue Watching after", "How long you watch before it’s there") }
+        } header: { RowsHeading("Watching") }
+    }
+
+    private var browsing: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                RowName("Poster size", "How big posters and tiles are, in every app you sign in to")
+                Segments(PosterSize.allCases.map { ($0.rawValue, $0.label) },
+                         selection: Binding(get: { posterSize }, set: { v in posterSize = v; save { $0.posterSize = v } }))
+            }
+            .padding(.vertical, 4)
+            .id(Part.browsing)
+            NavigationLink(value: LayoutsRoute()) { RowName("Page layouts", "The rows on Home, Movies and TV Shows, and their order") }
+        } header: { RowsHeading("Browsing") }
+    }
+
+    @ViewBuilder
+    private var device: some View {
+        let used = state.downloads.usedBytes
+        Section {
+            NavigationLink(value: PageRoute.downloads) {
+                RowName("Downloads", used > 0 ? ByteCountFormatter.string(fromByteCount: used, countStyle: .file) : "None")
+            }
+            .id(Part.device)
+            Button("Sign out", role: .destructive) { confirmSignOut = true }.font(.subheadline.weight(.semibold))
+            if state.account != nil { DeleteAccountButton().font(.subheadline.weight(.semibold)) }
+        } header: { RowsHeading(Part.device.name) } footer: {
+            Text(state.account != nil ? "Downloads stay on this device when you sign out. Deleting your account is permanent." : "Downloads stay on this device when you sign out.")
+        }
+        Section { TMDBCredit() } header: { RowsHeading("About") }
+    }
+
+    // MARK: Saving
+
+    /// A choice, saved to the account as it's made.
+    private func bind<V: Equatable>(_ key: WritableKeyPath<UserPrefs, V?>, _ usual: V) -> Binding<V> {
+        Binding(get: { prefs[keyPath: key] ?? usual }, set: { v in save { $0[keyPath: key] = v } })
+    }
+
+    private func bind<V: Equatable>(_ key: WritableKeyPath<UserPrefs, V>) -> Binding<V> {
+        Binding(get: { prefs[keyPath: key] }, set: { v in save { $0[keyPath: key] = v } })
+    }
+
+    private func save(_ change: (inout UserPrefs) -> Void) {
+        guard loaded, let api = state.api else { return state.say("Your settings haven’t loaded yet") }
+        let before = prefs
+        change(&prefs)
+        let next = prefs
         Task {
-            do {
-                _ = try await api.setPrefs(prefs)
-                status = "Saved."
-            } catch {
-                status = "Couldn't save: \(error.localizedDescription)"
+            do { _ = try await api.setPrefs(next) } catch {
+                prefs = before
+                state.say("Couldn’t save: \(error.localizedDescription)")
             }
         }
     }
@@ -190,6 +252,8 @@ final class TrackerLinks {
 struct TrackerSection: View {
     let tracker: Tracker
     let links: TrackerLinks
+    /// What the settings page scrolls to.
+    var anchor: AnyHashable?
     @Environment(AppState.self) private var state
     @Environment(\.openURL) private var openURL
     @State private var error: String?
@@ -199,7 +263,7 @@ struct TrackerSection: View {
             Section {
                 rows(s)
             } header: {
-                Text(tracker.name)
+                RowsHeading(tracker.name).id(anchor ?? AnyHashable(tracker))
             } footer: {
                 Text(error ?? footer(s)).foregroundStyle(error == nil ? Color.secondary : Color.red)
             }
@@ -244,7 +308,7 @@ struct TrackerSection: View {
             if let e = p.error, !e.isEmpty { return e }
             return "Open the link and enter the code. Waiting for you to approve it on \(tracker.name)…"
         }
-        return "Link your \(tracker.name) account to import what you've already watched and keep \(tracker.name) up to date as you watch here."
+        return "Link your \(tracker.name) account to import what you’ve already watched and keep \(tracker.name) up to date as you watch here."
     }
 
     private func act(_ f: @escaping (WrenTVAPI) async throws -> Void) {

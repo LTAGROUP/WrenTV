@@ -5,7 +5,7 @@ enum AppTab: Hashable {
     case home, movies, shows, library, liveTV, collections, calendar, watchlist, downloads, dashboard, settings, more
 }
 
-/// Five tabs on iPhone, with the rest under More; on iPad every page is in the sidebar.
+/// Five tabs on iPhone, with the rest under More; on iPad a menu along the top.
 struct MainView: View {
     @Environment(AppState.self) private var state
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -14,57 +14,102 @@ struct MainView: View {
     /// What each tab has open, kept here so folding a phone can move it to another tab.
     @State private var paths: [AppTab: OpenPages] = [:]
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
+    @State private var search = ""
+    @State private var scroll = PageScrollState()
 
     /// A big phone held sideways is wide but short, and keeps the phone's tabs:
     /// swapping them as it turns crashes UIKit's tab bar.
     private var compact: Bool { sizeClass == .compact || heightClass == .compact }
 
     var body: some View {
-        TabView(selection: $tab) {
-            Tab("Home", systemImage: "house", value: AppTab.home) {
-                TabStack(path: path(.home)) { LayoutPageView(scope: "home", title: "Home", root: true) { HomeView() } }
-            }
-            if state.canStream {
-                // Everything plays, so there are no libraries to pick from:
-                // just movies and shows.
-                Tab("Movies", systemImage: "film", value: AppTab.movies) {
-                    TabStack(path: path(.movies)) { LayoutPageView(scope: "movies", title: "Movies", root: true, browseAll: CatalogRoute(type: "movie")) { CatalogView(type: "movie") } }
-                }
-                Tab("TV Shows", systemImage: "tv", value: AppTab.shows) {
-                    TabStack(path: path(.shows)) { LayoutPageView(scope: "shows", title: "TV Shows", root: true, browseAll: CatalogRoute(type: "show")) { CatalogView(type: "show") } }
-                }
-            } else {
-                Tab("Library", systemImage: "square.stack", value: AppTab.library) {
-                    TabStack(path: path(.library)) { LibrariesView() }
-                }
-            }
-            if state.hasLiveTV {
-                Tab("Live TV", systemImage: "antenna.radiowaves.left.and.right", value: AppTab.liveTV) {
-                    TabStack(path: path(.liveTV)) { LiveTVView() }
-                }
-            }
-            if compact {
-                Tab("More", systemImage: "ellipsis.circle", value: AppTab.more) {
-                    TabStack(path: path(.more)) { MoreView() }
-                }
-            } else {
-                Tab("Collections", systemImage: "rectangle.stack", value: AppTab.collections) { TabStack(path: path(.collections)) { CollectionsView() } }
-                Tab("Calendar", systemImage: "calendar", value: AppTab.calendar) { TabStack(path: path(.calendar)) { CalendarView() } }
-                Tab("Watchlist", systemImage: "bookmark", value: AppTab.watchlist) { TabStack(path: path(.watchlist)) { WatchlistView() } }
-                Tab("Downloads", systemImage: "arrow.down.circle", value: AppTab.downloads) { TabStack(path: path(.downloads)) { DownloadsView() } }
-                    .badge(state.downloads.items.filter(\.active).count)
-                if state.isAdmin {
-                    Tab("Dashboard", systemImage: "chart.bar", value: AppTab.dashboard) { TabStack(path: path(.dashboard)) { DashboardView() } }
-                }
-                Tab("Settings", systemImage: "gearshape", value: AppTab.settings) { TabStack(path: path(.settings)) { PreferencesView() } }
-            }
+        Group {
+            if compact { phone } else { wide }
         }
-        .tabViewStyle(.sidebarAdaptable)
-        .minimizesTabBarOnScroll()
         // A tab this width doesn't have would leave nothing selected.
         .onChange(of: compact) { keepPlace() }
         // Card sizes are read as pages draw, so a new size redraws them.
         .id(posterSize)
+        .environment(\.openTab, go)
+        .overlay { ToastLayer() }
+        .sheet(item: Bindable(state).collecting) { CollectSheet(item: $0) }
+    }
+
+    private var phone: some View {
+        TabView(selection: $tab) {
+            Tab("Home", systemImage: "house", value: AppTab.home) { TabStack(path: path(.home)) { root(.home) } }
+            if state.canStream {
+                // Everything plays, so there are no libraries to pick from:
+                // just movies and shows.
+                Tab("Movies", systemImage: "film", value: AppTab.movies) { TabStack(path: path(.movies)) { root(.movies) } }
+                Tab("TV Shows", systemImage: "tv", value: AppTab.shows) { TabStack(path: path(.shows)) { root(.shows) } }
+            } else {
+                Tab("Library", systemImage: "square.stack", value: AppTab.library) { TabStack(path: path(.library)) { root(.library) } }
+            }
+            if state.hasLiveTV {
+                Tab("Live TV", systemImage: "antenna.radiowaves.left.and.right", value: AppTab.liveTV) { TabStack(path: path(.liveTV)) { root(.liveTV) } }
+            }
+            Tab("More", systemImage: "ellipsis", value: AppTab.more) { TabStack(path: path(.more)) { root(.more) } }
+        }
+        .minimizesTabBarOnScroll()
+        .tint(Color.wrenEmberText)
+    }
+
+    private var wide: some View {
+        TabStack(path: path(tab)) {
+            if search.isEmpty {
+                root(tab)
+            } else {
+                SearchView(query: search.trimmingCharacters(in: .whitespaces))
+                    .toolbar(.hidden, for: .navigationBar)
+            }
+        }
+        .id(tab)
+        // The pages' own bars, with Back in them, start under the menu.
+        .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: TopMenu.height) }
+        .overlay(alignment: .top) {
+            TopMenu(items: items, tab: tab, searching: !search.isEmpty, search: $search, open: go)
+        }
+        .environment(\.topMenu, true)
+        .environment(scroll)
+        // Typing again goes back to the results from a page they led to.
+        .onChange(of: search) { if !search.isEmpty { paths[tab] = nil } }
+    }
+
+    /// The same pages in the same order as every Wren TV app.
+    private var items: [TabItem] {
+        var out = [TabItem(tab: .home, title: "Home")]
+        if state.canStream {
+            out += [TabItem(tab: .movies, title: "Movies"), TabItem(tab: .shows, title: "TV Shows")]
+        } else {
+            out.append(TabItem(tab: .library, title: "Library"))
+        }
+        if state.hasLiveTV { out.append(TabItem(tab: .liveTV, title: "Live TV")) }
+        return out + [TabItem(tab: .collections, title: "Collections"), TabItem(tab: .calendar, title: "Calendar"), TabItem(tab: .watchlist, title: "Watchlist")]
+    }
+
+    @ViewBuilder
+    private func root(_ tab: AppTab) -> some View {
+        switch tab {
+        case .home: LayoutPageView(scope: "home", title: "Home", root: true) { HomeView() }
+        case .movies: LayoutPageView(scope: "movies", title: "Movies", root: true, browseAll: CatalogRoute(type: "movie")) { CatalogView(type: "movie") }
+        case .shows: LayoutPageView(scope: "shows", title: "TV Shows", root: true, browseAll: CatalogRoute(type: "show")) { CatalogView(type: "show") }
+        case .library: LibrariesView()
+        case .liveTV: LiveTVView()
+        case .more: MoreView()
+        default: PageRoute(tab: tab)?.page
+        }
+    }
+
+    /// Opens a page of the menu's from its start.
+    private func go(_ to: AppTab) {
+        search = ""
+        if compact, let page = PageRoute(tab: to) {
+            paths[.more] = OpenPages([page])
+            tab = .more
+        } else {
+            paths[to] = nil
+            tab = to
+        }
     }
 
     private func path(_ tab: AppTab) -> Binding<OpenPages> {
@@ -74,6 +119,7 @@ struct MainView: View {
     /// Folding or opening a phone, or resizing an iPad window, swaps More for
     /// tabs of its pages or back. The open page moves to where it is now.
     private func keepPlace() {
+        search = ""
         if compact {
             guard let page = PageRoute(tab: tab) else { return }
             paths[.more] = OpenPages([page] + (paths[tab]?.values ?? []))
@@ -121,7 +167,7 @@ struct TabStack<Root: View>: View {
 
     var body: some View {
         NavigationStack(path: $path.path) {
-            root.wrenDestinations { path.opened($0) }
+            root.wrenPage().wrenDestinations { path.opened($0) }
         }
     }
 }
@@ -175,6 +221,12 @@ extension View {
     func wrenDestinations(opened: @escaping (AnyHashable) -> Void) -> some View {
         page(Item.self, opened) { ItemDetailView(itemId: $0.id, seed: $0) }
             .page(ItemIDRoute.self, opened) { ItemDetailView(itemId: $0.id) }
+            .page(AnyRoute.self, opened) {
+                switch $0 {
+                case .item(let i): ItemDetailView(itemId: i.id, seed: i)
+                case .show(let id): ItemDetailView(itemId: id)
+                }
+            }
             .page(WrenCollection.self, opened) { CollectionDetailView(seed: $0) }
             .page(GenreRoute.self, opened) { GenreItemsView(route: $0) }
             .page(StreamTitleRoute.self, opened) { StreamTitleView(route: $0) }
@@ -189,10 +241,17 @@ extension View {
             .page(PageRoute.self, opened) { $0.page }
     }
 
+    /// Every page's ground, under the system's lists too.
+    func wrenPage() -> some View {
+        frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollContentBackground(.hidden)
+            .background(Color.wrenBackground.ignoresSafeArea())
+    }
+
     private func page<Value: Hashable>(_ type: Value.Type, _ opened: @escaping (AnyHashable) -> Void,
                                        @ViewBuilder _ content: @escaping (Value) -> some View) -> some View {
         navigationDestination(for: type) { value in
-            content(value).onAppear { opened(AnyHashable(value)) }
+            content(value).wrenPage().onAppear { opened(AnyHashable(value)) }
         }
     }
 }
@@ -213,7 +272,7 @@ struct LibrariesView: View {
 
     var body: some View {
         List(state.libraries) { lib in
-            NavigationLink(value: LibraryPageRoute(library: lib)) { Label(lib.name, systemImage: lib.symbol) }
+            PageLink(title: lib.name, symbol: lib.symbol, value: LibraryPageRoute(library: lib)).listRowBackground(Color.wrenPanel)
         }
         .overlay {
             if state.libraries.isEmpty {
@@ -229,28 +288,36 @@ struct LibrariesView: View {
 struct MoreView: View {
     @Environment(AppState.self) private var state
     @State private var watching = 0
+    @State private var saved: Int?
+    @State private var today = 0
 
     var body: some View {
+        let loading = state.downloads.items.filter(\.active).count
         List {
-            if state.isAdmin {
+            Group {
+                if state.isAdmin {
+                    Section { PageLink(title: "Dashboard", symbol: "chart.bar", note: watching > 0 ? "\(watching) watching" : nil, value: PageRoute.dashboard) }
+                }
                 Section {
-                    NavigationLink(value: PageRoute.dashboard) { Label("Dashboard", systemImage: "chart.bar") }
-                        .badge(watching > 0 ? Text("\(watching) watching") : nil)
+                    PageLink(title: "Collections", symbol: "rectangle.stack", value: PageRoute.collections)
+                    PageLink(title: "Calendar", symbol: "calendar", note: today > 0 ? "\(today) today" : nil, value: PageRoute.calendar)
+                    PageLink(title: "Watchlist", symbol: "bookmark", note: saved.flatMap { $0 > 0 ? "\($0)" : nil }, value: PageRoute.watchlist)
+                    PageLink(title: "Downloads", symbol: "arrow.down.to.line", note: loading > 0 ? "\(loading) now" : nil, value: PageRoute.downloads)
+                }
+                Section {
+                    PageLink(title: "Settings", symbol: "gearshape", value: PageRoute.preferences)
+                    PageLink(title: "Sign in a TV", symbol: "tv", value: PageRoute.linkTV)
                 }
             }
-            Section {
-                NavigationLink(value: PageRoute.collections) { Label("Collections", systemImage: "rectangle.stack") }
-                NavigationLink(value: PageRoute.calendar) { Label("Calendar", systemImage: "calendar") }
-                NavigationLink(value: PageRoute.watchlist) { Label("Watchlist", systemImage: "bookmark") }
-                NavigationLink(value: PageRoute.downloads) { Label("Downloads", systemImage: "arrow.down.circle") }
-                    .badge(state.downloads.items.filter(\.active).count)
-            }
-            Section {
-                NavigationLink(value: PageRoute.preferences) { Label("Settings", systemImage: "gearshape") }
-                NavigationLink(value: PageRoute.linkTV) { Label("Sign in a TV", systemImage: "tv.badge.wifi") }
-            }
+            .listRowBackground(Color.wrenPanel)
         }
+        .listSectionSpacing(14)
         .navigationTitle("More")
+        .task(id: state.refreshTick) {
+            saved = (try? await state.api?.watchlist())?.count
+            let day = CalendarEntry.today
+            today = (try? await state.api?.calendar(from: day, to: day))?.all.count ?? 0
+        }
         .task {
             // Counted only while the page is open.
             while state.isAdmin, !Task.isCancelled {
@@ -265,6 +332,7 @@ struct MoreView: View {
 /// results over the page, which stays as it was underneath; the arrow goes
 /// back to it.
 private struct InPlaceSearch: ViewModifier {
+    @Environment(\.topMenu) private var topMenu
     @State private var query = ""
     @FocusState private var focused: Bool
 
@@ -274,7 +342,13 @@ private struct InPlaceSearch: ViewModifier {
     private var open: Bool { focused || !query.isEmpty }
 
     func body(content: Content) -> some View {
+        if topMenu { content } else { searching(content) }
+    }
+
+    private func searching(_ content: Content) -> some View {
         content
+            // The page stays where it is under the keyboard.
+            .ignoresSafeArea(.keyboard)
             .accessibilityHidden(showsResults)
             .overlay {
                 if showsResults {
@@ -289,22 +363,27 @@ private struct InPlaceSearch: ViewModifier {
                         .onTapGesture(perform: close)
                 }
             }
-            .overlay(alignment: .top) { bar }
+            .overlay(alignment: .top) {
+                HStack(spacing: 10) {
+                    if open {
+                        RoundButton("chevron.left", "Close search", action: close)
+                            .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    }
+                    bar
+                    AccountButton()
+                }
+                .frame(maxWidth: 620)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+            }
             .animation(.easeOut(duration: 0.18), value: showsResults)
             .animation(.easeOut(duration: 0.18), value: open)
     }
 
     private var bar: some View {
         HStack(spacing: 8) {
-            if open {
-                Button(action: close) {
-                    Image(systemName: "chevron.backward").fontWeight(.semibold).frame(width: 28, height: 42).contentShape(Rectangle())
-                }
-                .accessibilityLabel("Close Search")
-            } else {
-                Image(systemName: "magnifyingglass")
-            }
-            TextField("Search movies and shows", text: $query)
+            Image(systemName: "magnifyingglass")
+            TextField("Search movies and shows", text: $query, prompt: Text("Search movies and shows").foregroundStyle(Color.wrenCream.opacity(0.7)))
                 .focused($focused)
                 .submitLabel(.search)
                 .autocorrectionDisabled()
@@ -318,14 +397,12 @@ private struct InPlaceSearch: ViewModifier {
         }
         .buttonStyle(.plain)
         .font(.body)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.wrenCream.opacity(0.8))
         .padding(.horizontal, 14)
-        .frame(maxWidth: 560, minHeight: 42)
+        .frame(maxWidth: .infinity, minHeight: 44)
         .searchCapsuleBackground()
         .contentShape(Capsule())
         .onTapGesture { focused = true }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
     }
 
     /// Swiping in from the left edge goes back, as it does on a pushed page.
@@ -348,9 +425,9 @@ private extension View {
     @ViewBuilder
     func searchCapsuleBackground() -> some View {
         if #available(iOS 26, *) {
-            glassEffect(.regular.interactive(), in: Capsule())
+            glassEffect(.regular.tint(Color.wrenRaised.opacity(0.7)).interactive(), in: Capsule())
         } else {
-            background(.ultraThinMaterial, in: Capsule())
+            background(Color.wrenRaised.opacity(0.72), in: Capsule())
         }
     }
 }

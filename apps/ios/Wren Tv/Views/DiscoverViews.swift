@@ -18,6 +18,7 @@ struct TitleCard: View {
         } else if state.canStream {
             NavigationLink(value: StreamTitleRoute(tmdbId: title.tmdbId, mediaType: title.mediaType, title: title.title)) { card }
                 .buttonStyle(.plain)
+                .contextMenu { TitleContextMenu(title: title) }
         } else {
             Link(destination: title.tmdbURL) { card }
                 .buttonStyle(.plain)
@@ -45,18 +46,14 @@ struct TitleCard: View {
                     }
                 }
                 .overlay(alignment: .topTrailing) {
-                    if title.item == nil && title.watched == true {
-                        Image(systemName: "checkmark.circle.fill")
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.white, Color.wrenEmber)
-                            .padding(6)
+                    if title.item?.isWatched == true || title.item == nil && title.watched == true {
+                        WatchedTick().padding(7)
                     }
                 }
                 .overlay(alignment: .bottom) {
                     if title.item == nil && !state.canStream {
-                        Text("NOT IN LIBRARY")
-                            .font(.system(size: 9, weight: .bold))
-                            .kerning(0.6)
+                        Text("Not in library")
+                            .font(.caption2.weight(.semibold))
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity)
                             .background(.black.opacity(0.7))
@@ -64,12 +61,16 @@ struct TitleCard: View {
                         ProgressStrip(fraction: p.fraction)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
                 .opacity(title.item == nil && !state.canStream ? 0.8 : 1)
                 .hoverLift()
-            Text(title.title).font(.callout).lineLimit(1)
+            Text(title.title).font(.subheadline.weight(.medium)).lineLimit(1)
             let sub = [title.role ?? "", title.year.map(String.init) ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-            if !sub.isEmpty { Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            if title.comingSoon == true {
+                Text(comingDay(title.availableOn).map { "At home \($0)" } ?? "Coming soon").font(.footnote).foregroundStyle(Color.wrenWarn).lineLimit(1)
+            } else if !sub.isEmpty {
+                Text(sub).font(.footnote).foregroundStyle(Color.wrenMuted).lineLimit(1)
+            }
         }
         .frame(width: fill ? nil : (width ?? m.poster))
         .frame(maxWidth: fill ? .infinity : nil, alignment: .leading)
@@ -82,51 +83,22 @@ struct RatingsRow: View {
     let ratings: Ratings
 
     var body: some View {
-        HStack(spacing: 8) {
-            if let rt = ratings.rottenTomatoes, rt > 0 {
-                pill {
-                    Image(systemName: rt >= 60 ? "circle.fill" : "burst.fill")
-                        .foregroundStyle(rt >= 60 ? Color.wrenEmber : .green)
-                        .font(.caption)
-                    Text("\(rt)%").bold()
-                }
-                .help("Rotten Tomatoes (critics)")
-            }
-            if let imdb = ratings.imdb, imdb > 0 {
-                pill {
-                    Text("IMDb").font(.caption2.weight(.heavy)).foregroundStyle(.black)
-                        .padding(.horizontal, 4).padding(.vertical, 1)
-                        .background(Color(red: 0.96, green: 0.77, blue: 0.09), in: RoundedRectangle(cornerRadius: 3))
-                    Text(String(format: "%.1f", imdb)).bold()
-                    if let v = ratings.imdbVotes, v > 0 { Text(compact(v)).foregroundStyle(.secondary).font(.caption) }
-                }
-            }
-            if let mc = ratings.metacritic, mc > 0 {
-                pill {
-                    Text("MC").font(.caption2.weight(.heavy))
-                    Text("\(mc)").bold()
-                }
-                .help("Metacritic")
-            }
-            if let t = ratings.tmdb, t > 0 {
-                pill {
-                    Text("TMDB").font(.caption2.weight(.heavy)).foregroundStyle(Color(red: 0.0, green: 0.82, blue: 0.85))
-                    Text("\(Int((t * 10).rounded()))%").bold()
-                }
-            }
+        HStack(spacing: 16) {
+            if let i = ratings.imdb, i > 0 { score("IMDb", String(format: "%.1f", i)) }
+            if let rt = ratings.rottenTomatoes, rt > 0 { score("Rotten Tomatoes", "\(rt)%") }
+            if let mc = ratings.metacritic, mc > 0 { score("Metacritic", "\(mc)") }
+            if ratings.imdb ?? 0 == 0, let t = ratings.tmdb, t > 0 { score("TMDB", String(format: "%.1f", t)) }
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
     }
 
-    private func pill<C: View>(@ViewBuilder _ c: () -> C) -> some View {
-        HStack(spacing: 5) { c() }
-            .font(.callout)
-            .padding(.horizontal, 9).padding(.vertical, 5)
-            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(.white.opacity(0.12)))
-    }
-
-    private func compact(_ n: Int) -> String {
-        n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1e6) : n >= 1000 ? "\(n / 1000)K" : "\(n)"
+    private func score(_ name: String, _ value: String) -> some View {
+        HStack(spacing: 5) {
+            Text(name).font(.footnote).foregroundStyle(Color.wrenMuted)
+            Text(value).font(.subheadline.weight(.bold))
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -200,14 +172,15 @@ struct PersonView: View {
                     }
                     .padding(.vertical, 20)
                 } else if let error {
-                    ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
+                    ContentUnavailableView("Couldn’t load", systemImage: "exclamationmark.triangle", description: Text(error))
                 } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+                    WrenSpinner().frame(maxWidth: .infinity).padding(.top, 60)
                 }
             }
         }
         .ignoresSafeArea(edges: .top)
-        .navigationTitle(person?.name ?? route.name)
+        .artworkPage()
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .task(id: route.id) {
@@ -235,31 +208,15 @@ struct PersonView: View {
     }
 
     private var hero: some View {
-        ZStack(alignment: .bottomLeading) {
-            RemoteImage(url: state.api?.imageURL(person?.backdropPath, size: "w1280"))
-                .frame(height: m.heroHeight)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .overlay(LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.55), location: 0.75),
-                                                .init(color: Color.black, location: 1)],
-                                        startPoint: .top, endPoint: .bottom))
-                .overlay(LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .leading, endPoint: .center))
-                .ignoresSafeArea(edges: .horizontal)
-            HStack(alignment: .bottom, spacing: 18) {
-                RemoteImage(url: state.api?.imageURL(person?.profilePath, size: "w500"))
-                    .frame(width: m.poster, height: m.poster * 1.5)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.12)))
-                VStack(alignment: .leading, spacing: 8) {
-                    Text((person?.knownFor ?? "").uppercased()).font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
-                    Text(person?.name ?? route.name).font(.heading(size: m.heroTitle)).lineLimit(2)
-                    ForEach((person?.facts ?? []).filter { !$0.hasPrefix("Known for") }, id: \.self) {
-                        Text($0).font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .padding(.horizontal, m.gutter)
-            .padding(.bottom, 16)
+        HeroBox(backdrop: person?.backdropPath, small: true) {
+            let face = RemoteImage(url: state.api?.imageURL(person?.profilePath, size: "w500"))
+                .frame(width: 116, height: 116).clipShape(Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.14)))
+            face.padding(.bottom, 16)
+            if let k = person?.knownFor, !k.isEmpty { Eyebrow(k) }
+            Text(person?.name ?? route.name).font(.heading(size: m.heroTitle)).lineLimit(2)
+            let facts = (person?.facts ?? []).filter { !$0.hasPrefix("Known for") }
+            if !facts.isEmpty { Text(facts.joined(separator: " · ")).font(.subheadline).foregroundStyle(Color.wrenCream.opacity(0.8)).padding(.top, 8) }
         }
     }
 }
@@ -310,7 +267,7 @@ struct StudioTiles: View {
     let studios: [Studio]
 
     var body: some View {
-        Shelf(title: "Production") {
+        Shelf(title: "Studios") {
             ForEach(studios) { s in
                 NavigationLink(value: StudioRoute(id: s.id, name: s.name)) { StudioLogo(studio: s, width: 160) }
                     .buttonStyle(.plain)
@@ -369,14 +326,15 @@ struct StudioView: View {
                     }
                     .padding(.vertical, 20)
                 } else if let error {
-                    ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
+                    ContentUnavailableView("Couldn’t load", systemImage: "exclamationmark.triangle", description: Text(error))
                 } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+                    WrenSpinner().frame(maxWidth: .infinity).padding(.top, 60)
                 }
             }
         }
         .ignoresSafeArea(edges: .top)
-        .navigationTitle(company?.name ?? route.name)
+        .artworkPage()
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .task(id: route.id) {
@@ -393,27 +351,12 @@ struct StudioView: View {
     }
 
     private var hero: some View {
-        ZStack(alignment: .bottomLeading) {
-            RemoteImage(url: state.api?.imageURL(company?.backdropPath, size: "w1280"))
-                .frame(height: m.heroHeight)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .overlay(LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.55), location: 0.75),
-                                                .init(color: Color.black, location: 1)],
-                                        startPoint: .top, endPoint: .bottom))
-                .overlay(LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .leading, endPoint: .center))
-                .ignoresSafeArea(edges: .horizontal)
-            HStack(alignment: .bottom, spacing: 18) {
-                StudioLogo(studio: Studio(id: route.id, name: company?.name ?? route.name, logoPath: company?.logoPath), width: m.poster * 1.4)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("STUDIO").font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
-                    Text(company?.name ?? route.name).font(.heading(size: m.heroTitle)).lineLimit(2)
-                    let facts = [company?.headquarters, company?.originCountry].compactMap { $0 }.filter { !$0.isEmpty }
-                    if !facts.isEmpty { Text(facts.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary) }
-                }
-            }
-            .padding(.horizontal, m.gutter)
-            .padding(.bottom, 16)
+        HeroBox(backdrop: company?.backdropPath, small: true) {
+            StudioLogo(studio: Studio(id: route.id, name: company?.name ?? route.name, logoPath: company?.logoPath), width: 170).padding(.bottom, 16)
+            Eyebrow("Studio")
+            Text(company?.name ?? route.name).font(.heading(size: m.heroTitle)).lineLimit(2)
+            let facts = [company?.headquarters, company?.originCountry].compactMap { $0 }.filter { !$0.isEmpty }
+            if !facts.isEmpty { Text(facts.joined(separator: " · ")).font(.subheadline).foregroundStyle(Color.wrenCream.opacity(0.8)).padding(.top, 8) }
         }
     }
 }

@@ -25,9 +25,10 @@ struct DeleteAccountView: View {
 
     var body: some View {
         Form {
+            Group {
             Section {
-                Text("This permanently deletes \(state.accountEmail ?? "your account") and can't be undone.")
-                Text("Servers you own are removed from Wren TV accounts, and the people you share them with lose access. Your media files aren't touched.")
+                Text("This permanently deletes \(state.accountEmail ?? "your account") and can’t be undone.")
+                Text("Servers you own are removed from Wren TV accounts, and the people you share them with lose access. Your media files aren’t touched.")
                 Text("Servers other people shared with you keep the watch history you have there. Ask their owners to remove it.")
             }
             Section {
@@ -39,7 +40,7 @@ struct DeleteAccountView: View {
                 Text("Enter your password to confirm")
             } footer: {
                 if let error {
-                    Text(error).foregroundStyle(.red)
+                    Text(error).foregroundStyle(Color.wrenBad)
                 } else {
                     Text("Forgot it? Reset it at watch.wrentv.com first.")
                 }
@@ -56,7 +57,14 @@ struct DeleteAccountView: View {
                 Button("Cancel") { dismiss() }.disabled(busy)
                 #endif
             }
+            }
+            #if os(iOS)
+            .listRowBackground(Color.wrenPanel)
+            #endif
         }
+        #if os(iOS)
+        .wrenForm()
+        #endif
         .navigationTitle("Delete account")
         .interactiveDismissDisabled(busy)
         #if os(tvOS)

@@ -17,21 +17,15 @@ struct CollectionsView: View {
             if let collections {
                 if collections.isEmpty {
                     ContentUnavailableView("No collections yet", systemImage: "square.stack",
-                                           description: Text(state.isAdmin ? "Create collections in the server's web console: hand-picked, smart rules, or synced from TMDB." : "Collections the server owner makes show up here."))
+                                           description: Text(state.isAdmin ? "Create collections in the server’s web console: hand-picked, smart rules, or synced from TMDB." : "Collections the server owner makes show up here."))
                         .padding(.top, 100)
                 } else if !embedded {
-                    // A shelf per kind: the server's own, franchises, lists, charts and smart collections.
-                    LazyVStack(alignment: .leading, spacing: 30) {
-                        ForEach(grouped(collections), id: \.name) { g in
-                            Shelf(title: g.name, subtitle: "\(g.collections.count) collection\(g.collections.count == 1 ? "" : "s")") {
-                                ForEach(g.collections) { c in
-                                    NavigationLink(value: c) { CollectionTile(collection: c) }
-                                        .buttonStyle(.plain)
-                                }
-                            }
-                        }
+                    let films = collections.filter { $0.group == "Franchises" }, lists = collections.filter { $0.group != "Franchises" }
+                    VStack(alignment: .leading, spacing: 30) {
+                        tiles("Lists and charts", lists)
+                        tiles("Franchises", films)
                     }
-                    .padding(.vertical, 20)
+                    .padding(.vertical, 12)
                 } else {
                     LazyVGrid(columns: m.columns, alignment: .leading, spacing: m.rowSpacing) {
                         ForEach(collections) { c in
@@ -42,10 +36,10 @@ struct CollectionsView: View {
                     .padding(m.gutter)
                 }
             } else if let error {
-                ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
+                ContentUnavailableView("Couldn’t load", systemImage: "exclamationmark.triangle", description: Text(error))
                     .padding(.top, 100)
             } else {
-                ProgressView().frame(maxWidth: .infinity).padding(.top, 160)
+                WrenSpinner().frame(maxWidth: .infinity).padding(.top, 160)
             }
         }
         .modifier(TitleIfStandalone(title: "Collections", standalone: !embedded))
@@ -53,47 +47,62 @@ struct CollectionsView: View {
             do { collections = try await state.api?.collections(library: libraryId) } catch { self.error = error.localizedDescription }
         }
     }
-}
 
-/// In the server's order, which already puts the groups in theirs.
-private func grouped(_ list: [WrenCollection]) -> [(name: String, collections: [WrenCollection])] {
-    var out: [(name: String, collections: [WrenCollection])] = []
-    for c in list {
-        let g = c.group ?? "Collections"
-        if let i = out.firstIndex(where: { $0.name == g }) { out[i].collections.append(c) } else { out.append((g, [c])) }
+    @ViewBuilder
+    private func tiles(_ title: String, _ list: [WrenCollection]) -> some View {
+        if !list.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title).font(.heading(.title3))
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: m.compact ? 280 : 230), spacing: 16)], alignment: .leading, spacing: 20) {
+                    ForEach(list) { c in NavigationLink(value: c) { CollectionTile(collection: c) }.buttonStyle(PlainPress()) }
+                }
+            }
+            .padding(.horizontal, m.gutter)
+        }
     }
-    return out
 }
 
-/// A collection's wide tile: its artwork with the name over it.
+/// A collection's artwork, with its first few posters fanned over it.
 struct CollectionTile: View {
     @Environment(AppState.self) private var state
-    @Environment(\.metrics) private var m
     let collection: WrenCollection
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .bottomLeading) {
-                RemoteImage(url: state.api?.imageURL(collection.backdropPath ?? collection.posterPath, size: "w780"))
-                LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .center, endPoint: .bottom)
-                Text(collection.name).font(.headline.bold()).foregroundStyle(.white).lineLimit(2).padding(12)
-            }
-            .frame(width: m.landscape, height: m.landscape * 9 / 16)
-            .overlay(alignment: .topLeading) {
-                if collection.active == false {
-                    Text("OUT OF SEASON")
-                        .font(.system(size: 9, weight: .bold)).kerning(0.6).foregroundStyle(.white)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(.black.opacity(0.7), in: Capsule())
-                        .padding(8)
+        VStack(alignment: .leading, spacing: 2) {
+            Color.wrenRaised.aspectRatio(16 / 9, contentMode: .fit)
+                .overlay { RemoteImage(url: state.api?.imageURL(collection.backdropPath ?? collection.posterPath, size: "w780")) }
+                .overlay {
+                    if let posters = collection.posters, posters.count > 1 {
+                        LinearGradient(colors: [.wrenBackground.opacity(0.1), .wrenBackground.opacity(0.6)], startPoint: .top, endPoint: .bottom)
+                        fan(Array(posters.prefix(3)))
+                    }
+                }
+                .overlay(alignment: .topLeading) { if collection.active == false { CardTag("Out of season", quiet: true).padding(8) } }
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            Text(collection.name).font(.subheadline.weight(.semibold)).lineLimit(1).padding(.top, 6)
+            Text("\(collection.itemCount ?? 0) title\(collection.itemCount == 1 ? "" : "s")").font(.footnote).foregroundStyle(Color.wrenMuted)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func fan(_ posters: [String]) -> some View {
+        GeometryReader { g in
+            let w = g.size.width * 0.23
+            ZStack {
+                ForEach(Array(posters.enumerated()), id: \.offset) { i, p in
+                    // The first in the middle and in front.
+                    let side: CGFloat = i == 0 ? 0 : i == 1 ? -1 : 1
+                    RemoteImage(url: state.api?.imageURL(p, size: "w300"))
+                        .frame(width: w, height: w * 1.5).clipShape(RoundedRectangle(cornerRadius: 6))
+                        .shadow(color: .black.opacity(0.5), radius: 6, y: 3)
+                        .rotationEffect(.degrees(side * 7))
+                        .offset(x: side * w * 0.92, y: side == 0 ? 0 : w * 0.12)
+                        .zIndex(side == 0 ? 1 : 0)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            Text("\(collection.itemCount ?? 0) title\(collection.itemCount == 1 ? "" : "s") · \(collection.kindLabel)")
-                .font(.caption).foregroundStyle(.secondary)
+            .frame(width: g.size.width, height: g.size.height)
+            .offset(y: g.size.height * 0.22)
         }
-        .frame(width: m.landscape)
-        .contentShape(Rectangle())
     }
 }
 
@@ -151,6 +160,7 @@ struct CollectionDetailView: View {
     @Environment(\.metrics) private var m
     let seed: WrenCollection
     @State private var sort = ""
+    @State private var opening = false
 
     private static let orders: [(String, String)] = [
         ("", "Collection order"), ("title", "Title"), ("added", "Recently added"), ("year", "Year (newest)"), ("year_asc", "Year (oldest)"), ("rating", "Rating"),
@@ -164,41 +174,54 @@ struct CollectionDetailView: View {
         let pager = pager
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageBanner(label: "COLLECTION", title: collection.name, overview: collection.description, meta: meta,
-                           backdrop: collection.backdropPath ?? pager.entries.first { $0.backdropPath != nil }?.backdropPath,
-                           warning: state.isAdmin ? collection.syncError : nil)
+                HeroBox(backdrop: collection.backdropPath ?? pager.entries.first { $0.backdropPath != nil }?.backdropPath, small: true) {
+                    Eyebrow(collection.group ?? "Collection")
+                    Text(collection.name).font(.heading(size: m.heroTitle)).lineLimit(3)
+                    Text(meta).font(.subheadline).foregroundStyle(Color.wrenCream.opacity(0.8)).padding(.top, 8)
+                    if !collection.description.isEmpty {
+                        Text(collection.description).font(.subheadline).foregroundStyle(Color.wrenCream.opacity(0.86)).lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+                    }
+                    if state.isAdmin, let warning = collection.syncError, !warning.isEmpty {
+                        Label(warning, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(Color.wrenWarn).padding(.top, 8)
+                    }
+                    let playable = pager.entries.filter { $0.comingSoon != true && ($0.item != nil || state.canStream) }
+                    if !playable.isEmpty {
+                        HStack(spacing: 10) {
+                            Button { play(playable.first) } label: { Label("Play first", systemImage: "play.fill") }.buttonStyle(.primaryCapsule)
+                            if playable.count > 1 {
+                                Button { play(playable.randomElement()) } label: { Label("Shuffle", systemImage: "shuffle") }.buttonStyle(.glassCapsule)
+                            }
+                        }
+                        .disabled(opening)
+                        .padding(.top, 16)
+                    }
+                }
                 ChipMenu(symbol: "arrow.up.arrow.down", options: Self.orders, selection: $sort)
                     .padding(.horizontal, m.gutter).padding(.top, 14)
                 if !pager.entries.isEmpty {
-                    Shelf(title: collection.name, subtitle: pager.total > 0 ? "\(pager.total)" : nil) {
+                    LazyVGrid(columns: m.columns, alignment: .leading, spacing: m.rowSpacing) {
                         ForEach(Array(pager.entries.enumerated()), id: \.element.entryKey) { i, t in
                             card(t).onAppear { if let api = state.api { pager.appeared(i, api) } }
                         }
-                        if pager.error != nil, let api = state.api {
-                            Button { pager.retry(api) } label: {
-                                VStack(spacing: 8) {
-                                    Image(systemName: "arrow.clockwise").font(.title2)
-                                    Text("Couldn't load more").font(.caption)
-                                }
-                                .foregroundStyle(.secondary)
-                                .frame(width: m.poster, height: m.poster * 1.5)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-                            }
-                            .buttonStyle(.plain)
-                        }
                     }
-                    .padding(.vertical, 20)
+                    .padding(.horizontal, m.gutter).padding(.top, 16).padding(.bottom, 24)
+                    if pager.error != nil, let api = state.api {
+                        Button { pager.retry(api) } label: { Label("Couldn’t load more. Try again", systemImage: "arrow.clockwise") }
+                            .buttonStyle(.softCapsule).frame(maxWidth: .infinity).padding(.bottom, 24)
+                    }
                 } else if let error = pager.error {
-                    ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
+                    ContentUnavailableView("Couldn’t load", systemImage: "exclamationmark.triangle", description: Text(error))
                 } else if pager.done {
                     ContentUnavailableView("Nothing in this collection yet", systemImage: "square.stack")
                 } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+                    WrenSpinner().frame(maxWidth: .infinity).padding(.top, 60)
                 }
             }
         }
         .ignoresSafeArea(edges: .top)
-        .navigationTitle(collection.name)
+        .artworkPage()
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .task(id: "\(seed.id)|\(sort)|\(state.refreshTick)") {
@@ -206,62 +229,29 @@ struct CollectionDetailView: View {
         }
     }
 
-    private var meta: [String] {
-        var meta: [String] = []
-        if !pager.countLabel.isEmpty { meta.append(pager.countLabel) }
-        meta.append(collection.kindLabel)
-        if !collection.visibleFrom.isEmpty { meta.append("Visible \(collection.visibleFrom) – \(collection.visibleUntil)") }
-        return meta
+    private var meta: String {
+        var parts = [pager.countLabel.isEmpty ? collection.itemCount.map { "\($0) titles" } ?? "" : pager.countLabel]
+        if !collection.visibleFrom.isEmpty { parts.append("Visible \(collection.visibleFrom) – \(collection.visibleUntil)") }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func play(_ t: TitleView?) {
+        guard let t else { return }
+        opening = true
+        Task {
+            await state.play(title: t)
+            opening = false
+        }
     }
 
     @ViewBuilder
     private func card(_ t: TitleView) -> some View {
         if let item = t.item {
-            NavigationLink(value: item) { PosterCard(item: item) }
+            NavigationLink(value: item) { PosterCard(item: item, fill: true) }
                 .buttonStyle(.plain)
                 .contextMenu { ItemContextMenu(item: item) }
         } else {
-            TitleCard(title: t)
-        }
-    }
-}
-
-/// A page's banner: its artwork edge to edge, with what it is over it.
-struct PageBanner: View {
-    @Environment(AppState.self) private var state
-    @Environment(\.metrics) private var m
-    let label: String
-    let title: String
-    var overview: String = ""
-    var meta: [String] = []
-    var backdrop: String?
-    var warning: String?
-
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            RemoteImage(url: state.api?.imageURL(backdrop, size: "w1280"))
-                .frame(height: m.heroHeight)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .overlay(LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.55), location: 0.75),
-                                                .init(color: Color.black, location: 1)],
-                                        startPoint: .top, endPoint: .bottom))
-                .overlay(LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .leading, endPoint: .center))
-                .ignoresSafeArea(edges: .horizontal)
-            VStack(alignment: .leading, spacing: 8) {
-                Text(label).font(.caption.weight(.bold)).kerning(1.2).foregroundStyle(Color.wrenEmber)
-                Text(title).font(.heading(size: m.heroTitle))
-                if !overview.isEmpty {
-                    Text(overview).foregroundStyle(.secondary).lineLimit(3).frame(maxWidth: 680, alignment: .leading)
-                }
-                if !meta.isEmpty {
-                    Text(meta.joined(separator: "  ·  ")).font(.callout).foregroundStyle(.secondary)
-                }
-                if let warning, !warning.isEmpty {
-                    Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Color.wrenEmber)
-                }
-            }
-            .padding(.horizontal, m.gutter)
+            TitleCard(title: t, fill: true)
         }
     }
 }
@@ -290,7 +280,7 @@ struct GenresView: View {
                 }
                 .padding(m.gutter)
             } else {
-                ProgressView().frame(maxWidth: .infinity).padding(.top, 160)
+                WrenSpinner().frame(maxWidth: .infinity).padding(.top, 160)
             }
         }
         .modifier(TitleIfStandalone(title: "Genres", standalone: !embedded))
@@ -356,7 +346,7 @@ struct GenreItemsView: View {
                     ContentUnavailableView("Nothing matches", systemImage: "line.3.horizontal.decrease.circle")
                 }
             } else {
-                ProgressView().frame(maxWidth: .infinity).padding(.top, 160)
+                WrenSpinner().frame(maxWidth: .infinity).padding(.top, 160)
             }
         }
         .navigationTitle(route.genre)

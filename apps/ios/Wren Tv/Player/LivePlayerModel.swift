@@ -70,14 +70,14 @@ final class LivePlayerModel {
             }
             sessionId = r.sessionId
             guard r.type == "hls" else {
-                phase = .error("This channel sends a stream this device can't play, and the server can't convert it. Update the server to watch it here.")
+                phase = .error("This channel sends a stream this device can’t play, and the server can’t convert it. Update the server to watch it here.")
                 return
             }
             let url = api.absolute(r.url)
             let item = AVPlayerItem(url: url)
             item.preferredForwardBufferDuration = 6
             item.publisher(for: \.status).receive(on: DispatchQueue.main).sink { [weak self] s in
-                if s == .failed { self?.ended(url, fallback: item.error?.localizedDescription ?? "The channel didn't play.") }
+                if s == .failed { self?.ended(url, fallback: item.error?.localizedDescription ?? "The channel didn’t play.") }
             }.store(in: &itemSubs)
             NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
                 .merge(with: NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item))

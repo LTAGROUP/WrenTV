@@ -54,7 +54,7 @@ final class PeopleModel {
                     return
                 } catch {
                     sharingKnown = false
-                    sharingError = "Couldn't load invites and shared libraries. \(error.localizedDescription)"
+                    sharingError = "Couldn’t load invites and shared libraries. \(error.localizedDescription)"
                 }
             }
             let (u, v) = try await (users, viewers)
@@ -101,7 +101,7 @@ final class PeopleModel {
             try await client.emailInvite(made.id, accessToken: token)
             return nil
         } catch {
-            return "The invite is saved, but it wasn't emailed. \(error.localizedDescription) They can still accept it by signing in with that email."
+            return "The invite is saved, but it wasn’t emailed. \(error.localizedDescription) They can still accept it by signing in with that email."
         }
     }
 
@@ -135,7 +135,7 @@ final class PeopleModel {
             do {
                 try await state.api?.signOut(user: u.id)
             } catch {
-                throw WrenTVError(message: "They can't sign in again, but their devices weren't signed out. Try Sign out everywhere. \(error.localizedDescription)")
+                throw WrenTVError(message: "They can’t sign in again, but their devices weren’t signed out. Try Sign out everywhere. \(error.localizedDescription)")
             }
         } else if let u = p.user, u.externalId == nil {
             try await state.api?.deleteUser(u.id)
@@ -160,7 +160,7 @@ struct PeopleTab: View {
                 Button("Cancel invite", role: .destructive) { act { try await model.cancel(i, state) } }
                 Button("Keep it", role: .cancel) {}
             } message: { i in
-                Text("\(i.email) won't be able to accept it.")
+                Text("\(i.email) won’t be able to accept it.")
             }
             .alert(notice ?? "", isPresented: hasNotice) { Button("OK", role: .cancel) {} }
     }
@@ -190,21 +190,22 @@ struct PeopleTab: View {
     private var list: some View {
         if let people = model.people {
             VStack(alignment: .leading, spacing: 18) {
-                if PeopleModel.isOwner(state) {
-                    Button { inviting = true } label: { ChipLabel("Invite someone", symbol: "person.badge.plus") }
-                        .buttonStyle(.plain)
-                } else if state.server?.usesAccounts == true {
-                    Text("Only the server's owner can invite people or remove them.").font(.callout).foregroundStyle(.secondary)
+                if !PeopleModel.isOwner(state), state.server?.usesAccounts == true {
+                    Text("Only the server’s owner can invite people or remove them.").font(.callout).foregroundStyle(Color.wrenMuted)
                 }
-                if let e = model.sharingError { Text(e).font(.callout).foregroundStyle(.red) }
+                if let e = model.sharingError { Text(e).font(.callout).foregroundStyle(Color.wrenBad) }
                 if !model.invites.isEmpty {
                     StatPanel("Waiting for an answer") {
                         rows(model.invites) { i in inviteRow(i) }
                     }
                 }
-                StatPanel("People") {
+                StatPanel("People", accessory: {
+                    if PeopleModel.isOwner(state) {
+                        Button { inviting = true } label: { ChipLabel("Invite someone", symbol: "plus") }.buttonStyle(.plain)
+                    }
+                }) {
                     if people.isEmpty {
-                        Text("Nobody has access yet.").foregroundStyle(.secondary)
+                        Text("Nobody has access yet.").foregroundStyle(Color.wrenMuted)
                     } else {
                         rows(people) { p in
                             Button {
@@ -218,7 +219,7 @@ struct PeopleTab: View {
         } else if let error = model.error {
             LoadFailed(message: error)
         } else {
-            ProgressView().frame(maxWidth: .infinity, minHeight: 160)
+            WrenSpinner().frame(maxWidth: .infinity, minHeight: 160)
         }
     }
 
@@ -232,25 +233,24 @@ struct PeopleTab: View {
     }
 
     private func personRow(_ p: ServerPerson) -> some View {
-        HStack(spacing: 10) {
-            Avatar(name: p.name, size: 34)
+        HStack(spacing: 13) {
+            Avatar(name: p.name, size: 36, hue: p.id)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(p.name).fontWeight(.semibold).lineLimit(1)
                     if let t = tag(p) { Tag(text: t, plain: true) }
                 }
-                Text(p.stats?.lastPlayed ?? (p.email.isEmpty ? "Nothing watched yet" : p.email)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(watched(p)).font(.footnote).foregroundStyle(Color.wrenMuted).lineLimit(1)
             }
-            Spacer()
-            if let v = p.stats {
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("\(Fmt.hours(v.hours)) h").font(.callout.monospacedDigit())
-                    Text(v.lastSeen.map(Fmt.ago) ?? "never").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Color.wrenFaint)
         }
         .contentShape(Rectangle())
+    }
+
+    private func watched(_ p: ServerPerson) -> String {
+        guard let v = p.stats, v.plays > 0 else { return p.email.isEmpty ? "Nothing watched yet" : p.email }
+        return ["\(Fmt.num(v.plays)) play\(v.plays == 1 ? "" : "s")", "\(Fmt.hours(v.hours)) hours", v.lastSeen.map(Fmt.ago)].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func tag(_ p: ServerPerson) -> String? {
@@ -263,7 +263,7 @@ struct PeopleTab: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(i.email).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                Text(libraryNames(i.library_ids, model.libraries)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(libraryNames(i.library_ids, model.libraries)).font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1)
             }
             Spacer()
             Menu {
@@ -348,15 +348,19 @@ private struct InviteSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Group {
                 Section {
-                    TextField("Email address", text: $email)
+                    TextField("Email address", text: $email, prompt: Text("Email address").foregroundStyle(Color.wrenMuted))
                         .keyboardType(.emailAddress).textContentType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                 } footer: {
                     Text("They get an email, and accept by signing in to Wren TV with this address.")
                 }
                 Section("Libraries they can see") { LibraryChoice(libraries: model.libraries, ids: $ids) }
-                if let error { Text(error).foregroundStyle(.red).font(.callout) }
+                if let error { Text(error).foregroundStyle(Color.wrenBad).font(.callout) }
+                }
+                .listRowBackground(Color.wrenPanel)
             }
+            .wrenForm()
             .navigationTitle("Invite someone")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -414,14 +418,18 @@ private struct AccessSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                libraries
+                Group {
+                    libraries
                 if let user {
                     limits
                     if !user.isAdmin { ruleSections }
                 }
                 access
-                if let error { Text(error).foregroundStyle(.red).font(.callout) }
+                if let error { Text(error).foregroundStyle(Color.wrenBad).font(.callout) }
+                }
+                .listRowBackground(Color.wrenPanel)
             }
+            .wrenForm()
             .navigationTitle(person.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -431,12 +439,12 @@ private struct AccessSheet: View {
             .alert(item: $confirming) { c in
                 switch c {
                 case .signOut:
-                    Alert(title: Text("Sign \(person.name) out everywhere?"), message: Text("Anything they're watching stops, and they have to sign in again on every device."),
+                    Alert(title: Text("Sign \(person.name) out everywhere?"), message: Text("Anything they’re watching stops, and they have to sign in again on every device."),
                           primaryButton: .destructive(Text("Sign out")) { act(removed: false) { try await state.api?.signOut(user: person.id) } }, secondaryButton: .cancel())
                 case .remove:
                     Alert(title: Text(isLocal ? "Delete \(person.name)'s account?" : "Remove \(person.name)?"),
-                          message: Text(isLocal ? "They're signed out, and their watch history is deleted. This can't be undone."
-                              : "They're signed out and can't use this server any more. Anything they're watching stops. You can invite them again later."),
+                          message: Text(isLocal ? "They’re signed out, and their watch history is deleted. This can’t be undone."
+                              : "They’re signed out and can’t use this server any more. Anything they’re watching stops. You can invite them again later."),
                           primaryButton: .destructive(Text(isLocal ? "Delete" : "Remove")) { act(removed: true) { try await model.remove(person, state) } }, secondaryButton: .cancel())
                 }
             }
@@ -455,21 +463,21 @@ private struct AccessSheet: View {
     private var libraries: some View {
         Section("Libraries") {
             if user?.isAdmin == true {
-                Text("Admins see every library.").foregroundStyle(.secondary)
+                Text("Admins see every library.").foregroundStyle(Color.wrenMuted)
             } else if canSetLibraries {
                 LibraryChoice(libraries: model.libraries, ids: $ids, allowsAll: person.share != nil)
             } else {
-                Text(person.share != nil ? libraryNames(person.share?.library_ids, model.libraries) : "Only the server's owner can see and change this.").foregroundStyle(.secondary)
+                Text(person.share != nil ? libraryNames(person.share?.library_ids, model.libraries) : "Only the server’s owner can see and change this.").foregroundStyle(Color.wrenMuted)
             }
         }
     }
 
     private var limits: some View {
         Section("Permissions and limits") {
-            if state.server?.streaming == true { Toggle("Can stream titles that aren't in a library", isOn: $allowStreaming) }
+            if state.server?.streaming == true { Toggle("Can stream titles that aren’t in a library", isOn: $allowStreaming) }
             Picker("Streams at once", selection: $maxStreams) { counts(maxStreams, standard: model.defaults.maxStreams) }
             Picker("Downloads to devices", selection: $allowDownloads) {
-                Text("Server default (\(model.defaults.deviceDownloads ? "allowed" : "off"))").tag(-1)
+                Text("Default (\(model.defaults.deviceDownloads ? "allowed" : "off"))").tag(-1)
                 Text("Allowed").tag(1)
                 Text("Not allowed").tag(0)
             }
@@ -482,7 +490,7 @@ private struct AccessSheet: View {
     /// The server's default, no limit, and a few numbers, with whatever is set now among them.
     @ViewBuilder
     private func counts(_ now: Int, standard: Int) -> some View {
-        Text("Server default (\(standard > 0 ? String(standard) : "no limit"))").tag(-1)
+        Text("Default (\(standard > 0 ? String(standard) : "no limit"))").tag(-1)
         Text("No limit").tag(0)
         ForEach(Set([1, 2, 3, 4, 5, 6, 8, 10] + (now > 0 ? [now] : [])).sorted(), id: \.self) { Text(String($0)).tag($0) }
     }
@@ -511,12 +519,12 @@ private struct AccessSheet: View {
             } header: {
                 Text("What they can watch")
             } footer: {
-                Text("Titles above the rating are hidden from them. Ratings and quality don't apply to Live TV. Allowed hours are set in the server console.")
+                Text("Titles above the rating are hidden from them. Ratings and quality don’t apply to Live TV. Allowed hours are set in the server console.")
             }
         } else if let rulesError {
-            Section("What they can watch") { Text(rulesError).foregroundStyle(.red) }
+            Section("What they can watch") { Text(rulesError).foregroundStyle(Color.wrenBad) }
         } else {
-            Section("What they can watch") { ProgressView() }
+            Section("What they can watch") { WrenSpinner().frame(maxWidth: .infinity) }
         }
     }
 

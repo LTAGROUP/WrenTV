@@ -13,7 +13,7 @@ struct StreamTitleView: View {
             if let item {
                 ItemDetailView(itemId: item.id, seed: item)
             } else if let error {
-                ContentUnavailableView("Couldn't open \(route.title)", systemImage: "exclamationmark.triangle", description: Text(error))
+                ContentUnavailableView("Couldn’t open \(route.title)", systemImage: "exclamationmark.triangle", description: Text(error))
             } else {
                 ProgressView("Opening \(route.title)…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }

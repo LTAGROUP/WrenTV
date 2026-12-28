@@ -678,6 +678,10 @@ private struct SubtitlesMenu: View {
         var detail: String
         var lang: String?
         var on: Bool
+        /// Found online, rather than in the file.
+        var online = false
+        /// Only the lines in another language.
+        var forced = false
         var pick: () -> Void
     }
 
@@ -711,13 +715,22 @@ private struct SubtitlesMenu: View {
 
     private var others: [Sub] {
         let mine = viewerLanguage
-        return subs.filter { !sameLanguage($0.lang, mine) }
+        return listed.filter { !sameLanguage($0.lang, mine) }
+    }
+
+    /// The file's own come first and switch to one from online by themselves
+    /// when they don't work, so those are only listed for a language the file
+    /// doesn't have in full, or while one is on.
+    private var listed: [Sub] {
+        let all = subs
+        let own = all.filter { !$0.online && !$0.forced }
+        return all.filter { s in !s.online || s.on || !own.contains { sameLanguage($0.lang, s.lang) } }
     }
 
     @ViewBuilder
     private var list: some View {
         let mine = viewerLanguage
-        let all = subs
+        let all = listed
         let first = all.filter { sameLanguage($0.lang, mine) }
         let rest = others
         let finding = model.autoLanguage != nil && model.subtitleNote?.busy == true
@@ -725,7 +738,7 @@ private struct SubtitlesMenu: View {
             // Why these come first.
             MenuHeading("Subtitles", note: "Default: \(languageName(mine))")
             ForEach(first) { row($0) }
-            if first.isEmpty, model.onlineSubtitles {
+            if first.allSatisfy(\.forced), model.onlineSubtitles {
                 MenuRow(languageName(mine), detail: finding ? "Finding the best match…" : "Finds the best match online", selected: false, spinning: finding) {
                     model.findSubtitles(mine)
                 }
@@ -746,6 +759,10 @@ private struct SubtitlesMenu: View {
         }
     }
 
+    private func isForced(_ t: SubtitleTrack?, _ name: String) -> Bool {
+        t?.forced == true || name.localizedCaseInsensitiveContains("forced")
+    }
+
     private func row(_ s: Sub) -> some View { MenuRow(plainName(s.title), detail: s.detail, selected: s.on, action: s.pick) }
 
     private var viewerLanguage: String {
@@ -757,7 +774,7 @@ private struct SubtitlesMenu: View {
         var out: [Sub] = []
         if model.engine == "mpv" {
             for t in model.mpvTracks where t.type == "sub" {
-                out.append(Sub(id: "m\(t.id)", title: t.title, detail: t.external ? "Found online" : PlayerModel.isPicture(t.codec) ? "In this file, as pictures" : "In this file", lang: t.lang, on: t.selected) {
+                out.append(Sub(id: "m\(t.id)", title: t.title, detail: t.external ? "Found online" : PlayerModel.isPicture(t.codec) ? "In this file, as pictures" : "In this file", lang: t.lang, on: t.selected, online: t.external, forced: isForced(nil, t.title)) {
                     model.chooseMPVSubtitle(t)
                 })
             }
@@ -771,7 +788,7 @@ private struct SubtitlesMenu: View {
                 let lang = t?.language ?? o.locale?.language.languageCode?.identifier(.alpha2)
                 let on = model.sideSubtitle == nil && model.avSubtitle == o
                 out.append(Sub(id: "a\(o.displayName)", title: t?.label ?? o.displayName, detail: "In this file",
-                               lang: lang, on: on) { model.selectAVSubtitle(o) })
+                               lang: lang, on: on, forced: isForced(t, o.displayName)) { model.selectAVSubtitle(o) })
             }
             for t in model.sideTracks { out.append(side(t, on: model.sideOn == t.index)) }
         }
@@ -781,7 +798,7 @@ private struct SubtitlesMenu: View {
     private func side(_ t: SubtitleTrack, on: Bool) -> Sub {
         let name = t.language.map(languageName) ?? "Subtitles"
         return Sub(id: "s\(t.index)", title: name, detail: ["Found online", t.title?.replacingOccurrences(of: " (online)", with: "")].compactMap { $0 }.joined(separator: " · "),
-                   lang: t.language, on: on) { Task { try? await model.showSideSubtitle(t) } }
+                   lang: t.language, on: on, online: true) { Task { try? await model.showSideSubtitle(t) } }
     }
 }
 

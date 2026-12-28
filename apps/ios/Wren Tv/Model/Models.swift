@@ -1313,6 +1313,9 @@ struct SystemSample: Codable, Hashable {
     var mem: Int64
     var procCpu: Double
     var procMem: Int64
+    /// Bytes a second over the network. Servers before 1.8.0 don't say.
+    var netDown: Double?
+    var netUp: Double?
 }
 
 struct SystemInfo: Codable, Hashable {

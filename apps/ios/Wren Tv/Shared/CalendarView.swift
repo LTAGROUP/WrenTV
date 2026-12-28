@@ -24,7 +24,7 @@ struct CalendarView: View {
     @State private var error: String?
 
     private var view: String {
-        let v = saved.isEmpty ? (compact ? "agenda" : "month") : saved
+        let v = saved.isEmpty ? "month" : saved
         return compact && v == "week" ? "agenda" : v
     }
 
@@ -102,7 +102,7 @@ struct CalendarView: View {
     private var choices: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(compact ? ["agenda", "month"] : ["month", "week", "agenda"], id: \.self) { v in
+                ForEach(compact ? ["month", "agenda"] : ["month", "week", "agenda"], id: \.self) { v in
                     Chip(v.capitalized, selected: view == v) { saved = v }
                 }
                 Divider().frame(height: 20).padding(.horizontal, 4)
@@ -117,7 +117,7 @@ struct CalendarView: View {
     private func range(_ span: [String]) -> some View {
         HStack(spacing: 6) {
             Text(view == "month" ? long(at, .dateTime.month(.wide).year()) : "\(long(span[0], .dateTime.month(.abbreviated).day())) – \(long(span[span.count - 1], .dateTime.month(.abbreviated).day()))")
-                .font(.headline)
+                .font(.heading(.title3))
             Spacer()
             if at != CalendarEntry.today { Chip("Today", selected: false) { at = CalendarEntry.today } }
             arrow("chevron.left", "Earlier", -1)
@@ -127,17 +127,22 @@ struct CalendarView: View {
     }
 
     private func arrow(_ symbol: String, _ label: String, _ n: Int) -> some View {
-        Button {
+        let go = {
             switch view {
             case "month": at = CalendarEntry.addingMonths(n, to: at)
             case "week": at = CalendarEntry.adding(7 * n, to: at)
             default: at = CalendarEntry.adding(14 * n, to: at)
             }
-        } label: {
+        }
+        #if os(iOS)
+        return RoundButton(symbol, label, size: 38, action: go)
+        #else
+        return Button(action: go) {
             Image(systemName: symbol).font(.body.weight(.semibold)).frame(width: 36, height: 36).contentShape(Rectangle())
         }
         .buttonStyle(.plain).handPointer()
         .accessibilityLabel(label)
+        #endif
     }
 
     private func load(_ span: [String]) async {
@@ -317,59 +322,21 @@ private struct MonthGrid: View {
                         HStack(spacing: 3) { ForEach(list.prefix(4)) { Dot(entry: $0, size: 5) } }.frame(height: 5)
                     }
                     .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(d == at ? Color.wrenEmber.opacity(0.28) : Color.wrenPanel, in: box)
+                    .background(d == at ? Color.wrenRaisedHigh : .clear, in: box)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).handPointer()
                 .accessibilityLabel("\(CalendarEntry.dayName(d)), \(list.count) release\(list.count == 1 ? "" : "s")")
             } else {
-                #if os(macOS)
                 wide(d, list, number: AnyView(number))
                     .popover(isPresented: Binding(get: { more == d }, set: { if !$0 { more = nil } })) { everything(d, list) }
-                #else
-                VStack(alignment: .leading, spacing: 3) {
-                    number
-                    let show = list.count > 3 ? 2 : list.count
-                    ForEach(list.prefix(show)) { e in
-                        EntryLink(entry: e) {
-                            HStack(spacing: 5) {
-                                Dot(entry: e, size: 6)
-                                Text(e.name).font(.caption).lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 6).padding(.vertical, 3)
-                            .background(Color.wrenRaised, in: RoundedRectangle(cornerRadius: 6))
-                            .contentShape(Rectangle())
-                        }
-                    }
-                    if list.count > show {
-                        Button("+\(list.count - show) more") { more = d }
-                            .font(.caption).foregroundStyle(Color.wrenMuted).buttonStyle(.plain).handPointer().padding(.leading, 6)
-                            .popover(isPresented: Binding(get: { more == d }, set: { if !$0 { more = nil } })) {
-                                ScrollView {
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        DayHeader(date: d)
-                                        ForEach(list) { EntryRow(entry: $0) }
-                                    }
-                                    .padding(16)
-                                }
-                                .frame(width: 400, height: 420)
-                            }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(6)
-                .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
-                .background(Color.wrenPanel, in: box)
-                #endif
             }
         }
-        .overlay(box.strokeBorder(today ? Color.wrenEmber : .clear))
+        .overlay(box.strokeBorder(today && !compact ? Color.wrenEmber : .clear))
         .opacity(inMonth ? 1 : 0.45)
     }
 
-    #if os(macOS)
-    /// A day on the Mac: the first release's art, with everything out over it.
+    /// A day with room: the first release's art, with everything out over it.
     private func wide(_ d: String, _ list: [CalendarEntry], number: AnyView) -> some View {
         let show = list.count > 3 ? 2 : list.count
         return VStack(alignment: .leading, spacing: 3) {
@@ -413,7 +380,6 @@ private struct MonthGrid: View {
         }
         .frame(width: 400, height: 420)
     }
-    #endif
 }
 
 /// A column a day.
@@ -465,6 +431,9 @@ private struct UpNext: View {
 
     var body: some View {
         ScrollView {
+            #if os(iOS)
+            card
+            #else
             VStack(alignment: .leading, spacing: 8) {
                 Text("Up next").font(.heading(.title3))
                 ForEach(entries) { e in
@@ -489,11 +458,42 @@ private struct UpNext: View {
                 }
                 if entries.isEmpty { Text("Nothing in the next two weeks.").font(.callout).foregroundStyle(Color.wrenMuted) }
             }
-            #if os(macOS)
             .padding(.trailing, pageGutter).padding(.bottom, 32)
-            #else
-            .padding(.trailing, 28).padding(.top, 14).padding(.bottom, 32)
             #endif
         }
     }
+
+    #if os(iOS)
+    /// One card, a line a release.
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Up next").font(.heading(.title3)).padding(.bottom, 8)
+            ForEach(entries) { e in
+                let name = CalendarEntry.dayName(e.date)
+                if e.id != entries.first?.id { Rectangle().fill(Color.wrenLine).frame(height: 1) }
+                EntryLink(entry: e) {
+                    HStack(spacing: 12) {
+                        RemoteImage(url: state.api?.imageURL(e.art, size: "w300"))
+                            .frame(width: 96, height: 54)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name == "Today" || name == "Tomorrow" ? name : long(e.date, .dateTime.weekday(.abbreviated).month(.abbreviated).day()))
+                                .font(.caption.weight(.semibold)).foregroundStyle(name == "Today" ? Color.wrenEmberText : Color.wrenMuted)
+                            Text(e.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Text(e.detail).font(.caption).foregroundStyle(Color.wrenMuted).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 9)
+                    .contentShape(Rectangle())
+                }
+            }
+            if entries.isEmpty { Text("Nothing in the next two weeks.").font(.callout).foregroundStyle(Color.wrenMuted) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color.wrenPanel, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.trailing, 28).padding(.top, 14).padding(.bottom, 32)
+    }
+    #endif
 }

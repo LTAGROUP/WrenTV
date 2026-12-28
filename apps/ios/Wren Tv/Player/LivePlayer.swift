@@ -1,31 +1,30 @@
 import AVKit
 import SwiftUI
 
-/// The full-screen live player.
+/// The full-screen live player, with the film player's controls: channel up
+/// and down take the place of the 10 second steps.
 struct LivePlayerView: View {
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss
     let target: LiveTarget
 
     @State private var model: LivePlayerModel?
-    @State private var controlsVisible = true
-    @State private var hideTask: Task<Void, Never>?
+    @State private var up = true
+    @State private var hide: Task<Void, Never>?
     @State private var pip: AVPictureInPictureController?
     @State private var fill = false
-    @State private var showList = false
+    @State private var list = false
     @State private var now = Date()
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let model {
-                content(model)
-            } else {
-                ProgressView().controlSize(.large).tint(.white)
-            }
+            if let model { content(model) } else { WrenSpinner() }
         }
-        .statusBarHidden(!controlsVisible)
+        .foregroundStyle(Color.wrenCream)
+        .statusBarHidden(!up)
         .persistentSystemOverlays(.hidden)
+        .background { keys }
         .task {
             guard model == nil, let api = state.api else { return }
             var channels = state.liveChannels
@@ -49,187 +48,182 @@ struct LivePlayerView: View {
                 now = Date()
             }
         }
-        .onDisappear { model?.stop() }
-        .sheet(isPresented: $showList) {
-            if let model {
-                ChannelPicker(model: model, now: now) { showList = false }
-                    .presentationDetents([.medium, .large])
-            }
+        .onDisappear {
+            hide?.cancel()
+            model?.stop()
         }
+        .onChange(of: holding) { poke() }
     }
 
     @ViewBuilder
     private func content(_ model: LivePlayerModel) -> some View {
-        ZStack {
-            VideoLayerView(player: model.player, fill: fill, pip: $pip)
-                .ignoresSafeArea()
-                .onTapGesture(count: 2) { withAnimation { fill.toggle() } }
-                .onTapGesture { toggleControls() }
-                .gesture(DragGesture(minimumDistance: 40).onEnded { v in
-                    // Swipe up for the next channel, down for the one before.
-                    guard abs(v.translation.height) > abs(v.translation.width) else { return }
-                    model.step(v.translation.height < 0 ? 1 : -1)
-                    poke()
-                })
-            switch model.phase {
-            case .loading:
-                VStack(spacing: 12) {
-                    ProgressView().controlSize(.large).tint(.white)
-                    Text("Tuning to \(model.channel.name)…").foregroundStyle(.white.opacity(0.7))
+        let playing = model.phase == .playing
+        let program = airing(model.channel)
+        GeometryReader { g in
+            let i = g.safeAreaInsets
+            let shape = PlayerShape(CGSize(width: g.size.width + i.leading + i.trailing, height: g.size.height + i.top + i.bottom))
+            ZStack {
+                VideoLayerView(player: model.player, fill: fill, pip: $pip)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { withAnimation(.wren()) { fill.toggle() } }
+                    .onTapGesture(perform: tap)
+                    .gesture(DragGesture(minimumDistance: 40).onEnded { v in
+                        // Swipe up for the next channel, down for the one before.
+                        guard abs(v.translation.height) > abs(v.translation.width) else { return }
+                        step(v.translation.height < 0 ? 1 : -1)
+                    })
+                    .ignoresSafeArea()
+                    .accessibilityElement()
+                    .accessibilityLabel("Video")
+                    .accessibilityAction { model.togglePause() }
+                if up || !playing { PlayerScrims(shape: shape).transition(.opacity) }
+                switch model.phase {
+                case .loading:
+                    VStack(spacing: 18) {
+                        WrenSpinner()
+                        Text("Tuning to \(model.channel.name)…").font(.callout).foregroundStyle(Color.wrenMuted)
+                    }
+                case .error(let why): failed(model, why)
+                case .playing:
+                    if model.buffering { WrenSpinner(size: up && shape == .sideways ? 88 : 46) }
                 }
-            case .error(let msg):
-                VStack(spacing: 14) {
-                    Image(systemName: "exclamationmark.triangle").font(.system(size: 36)).foregroundStyle(Color.wrenEmber)
-                    Text("Can't play \(model.channel.name)").font(.heading(.title3))
-                    Text(msg).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    HStack(spacing: 12) {
-                        Button("Try Again") { model.retry() }.buttonStyle(.glassCapsule)
-                        if model.channels.count > 1 {
-                            Button("Next Channel") { model.step(1) }.buttonStyle(.glassCapsule)
+                if up || !playing {
+                    PlayerTopBar(title: program?.title ?? model.channel.name,
+                                 subtitle: program == nil ? model.channel.number.map { "Channel \($0)" } : [model.channel.number, model.channel.name].compactMap { $0 }.joined(separator: " · "),
+                                 live: true, shape: shape, picture: playing, fill: $fill, pip: pip) { dismiss() }
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .transition(.opacity)
+                    if shape == .sideways, playing { transport(model, big: true).transition(.opacity) }
+                    if !failing(model) {
+                        PlayerDeck(shape: shape) {
+                            line(program)
+                        } times: {
+                            times(program, spread: shape == .upright)
+                        } play: {
+                            transport(model, big: shape == .upright)
+                        } buttons: {
+                            if model.channels.count > 1 {
+                                RoundButton("list.bullet", "Channels", size: 42, on: list, filled: false) { list.toggle() }
+                            }
                         }
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .transition(.opacity)
                     }
                 }
-                .padding(24)
-                .frame(maxWidth: 420)
-                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 18))
-                .padding()
-            case .playing:
-                if model.buffering { ProgressView().controlSize(.large).tint(.white) }
+                if list {
+                    PlayerSheet(shape: shape, room: g.size, close: { list = false }) { ChannelMenu(model: model, now: now) }
+                }
             }
-            if controlsVisible || model.phase != .playing {
-                controls(model).transition(.opacity)
-            }
+            .frame(width: g.size.width, height: g.size.height)
         }
-        .foregroundStyle(.white)
+        .animation(.wren(0.25), value: list)
     }
 
-    private func controls(_ model: LivePlayerModel) -> some View {
-        ZStack {
-            Color.black.opacity(0.35).ignoresSafeArea().allowsHitTesting(false)
-            VStack(spacing: 0) {
-                HStack(alignment: .center, spacing: 12) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").font(.system(size: 17, weight: .semibold)).frame(width: 40, height: 40)
-                    }
-                    .background(.ultraThinMaterial, in: Circle())
-                    ChannelLogo(url: state.api?.liveLogoURL(model.channel.logo), name: model.channel.name)
-                        .frame(width: 54, height: 34)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            if let n = model.channel.number { Text(n).font(.subheadline.monospacedDigit()).foregroundStyle(.white.opacity(0.7)) }
-                            Text(model.channel.name).font(.headline).lineLimit(1)
-                        }
-                        if let p = airing(model.channel) {
-                            Text(p.title).font(.subheadline).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    if let pip, AVPictureInPictureController.isPictureInPictureSupported() {
-                        Button { pip.startPictureInPicture() } label: { icon("pip.enter") }
-                    }
-                    AirPlayButton().frame(width: 40, height: 40)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                Spacer()
-                HStack(spacing: 12) {
-                    Text("LIVE").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(Color.wrenEmber, in: RoundedRectangle(cornerRadius: 4))
-                    if let p = airing(model.channel) {
-                        ProgressView(value: p.progress(at: now)).tint(.white)
-                        Text(p.timeRange).font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
-                    } else {
-                        Spacer()
-                    }
-                    Button { showList = true } label: { icon("list.bullet") }
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 12)
+    private func failing(_ m: LivePlayerModel) -> Bool { if case .error = m.phase { true } else { false } }
+
+    private func failed(_ model: LivePlayerModel, _ why: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 34)).foregroundStyle(Color.wrenEmberText)
+            Text("Can’t play \(model.channel.name)").font(.heading(.title2)).multilineTextAlignment(.center)
+            Text(why).font(.callout).foregroundStyle(Color.wrenMuted).multilineTextAlignment(.center).frame(maxWidth: 460)
+            HStack(spacing: 10) {
+                Button("Try again") { model.retry() }.buttonStyle(.primaryCapsule)
+                if model.channels.count > 1 { Button("Next channel") { step(1) }.buttonStyle(.glassCapsule) }
             }
-            HStack(spacing: 56) {
-                Button { model.step(-1); poke() } label: { Image(systemName: "chevron.up").font(.system(size: 28, weight: .semibold)) }
-                    .disabled(model.channels.count < 2)
-                Button { model.togglePause(); poke() } label: {
-                    Image(systemName: model.paused ? "play.fill" : "pause.fill").font(.system(size: 46)).frame(width: 60)
-                }
-                Button { model.step(1); poke() } label: { Image(systemName: "chevron.down").font(.system(size: 28, weight: .semibold)) }
-                    .disabled(model.channels.count < 2)
-            }
-            .opacity(model.phase == .playing ? 1 : 0)
+            .padding(.top, 8)
         }
+        .padding(24)
     }
 
-    private func icon(_ symbol: String) -> some View {
-        Image(systemName: symbol).font(.system(size: 18, weight: .medium)).frame(width: 40, height: 40).contentShape(Rectangle())
+    private func transport(_ model: LivePlayerModel, big: Bool) -> some View {
+        Transport(paused: model.paused, big: big,
+                  back: ("chevron.up", "Previous channel", { step(-1) }),
+                  ahead: ("chevron.down", "Next channel", { step(1) }),
+                  canStep: model.channels.count > 1) { model.togglePause(); poke() }
+    }
+
+    private func line(_ p: LiveProgram?) -> some View {
+        Capsule().fill(Color.wrenCream.opacity(0.22)).frame(height: 4)
+            .overlay(alignment: .leading) {
+                GeometryReader { g in Capsule().fill(Color.wrenEmber).frame(width: g.size.width * (p?.progress(at: now) ?? 1)) }
+            }
+            .padding(.vertical, 8)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func times(_ p: LiveProgram?, spread: Bool) -> some View {
+        HStack(spacing: 8) {
+            if let p {
+                Text(p.timeRange)
+                if spread { Spacer() } else { Text("·") }
+                Text("\(max(0, Int(p.endDate.timeIntervalSince(now) / 60))) min left")
+            }
+        }
+        .font(.footnote.monospacedDigit()).foregroundStyle(Color.wrenCream.opacity(0.8)).lineLimit(1)
+    }
+
+    /// A keyboard's keys, on an iPad with one.
+    private var keys: some View {
+        Group {
+            Button("Play or pause") { model?.togglePause(); poke() }.keyboardShortcut(.space, modifiers: [])
+            Button("Previous channel") { step(-1) }.keyboardShortcut(.upArrow, modifiers: [])
+            Button("Next channel") { step(1) }.keyboardShortcut(.downArrow, modifiers: [])
+            Button("Back") { if list { list = false } else { dismiss() } }.keyboardShortcut(.escape, modifiers: [])
+        }
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 
     private func airing(_ ch: LiveChannel) -> LiveProgram? {
         [ch.now, ch.next].compactMap { $0 }.first { $0.startDate <= now && now < $0.endDate }
     }
 
+    private func step(_ n: Int) {
+        model?.step(n)
+        poke()
+    }
+
+    /// Something that keeps the controls up for as long as it lasts.
+    private var holding: Bool { list || model?.paused == true || model?.phase != .playing }
+
     private func poke() {
-        withAnimation(.easeOut(duration: 0.2)) { controlsVisible = true }
-        hideTask?.cancel()
-        hideTask = Task {
+        hide?.cancel()
+        if !up { withAnimation(.easeOut(duration: 0.2)) { up = true } }
+        guard !holding, !UIAccessibility.isVoiceOverRunning else { return }
+        hide = Task {
             try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled, model?.phase == .playing, model?.paused != true else { return }
-            withAnimation(.easeOut(duration: 0.3)) { controlsVisible = false }
+            guard !Task.isCancelled, !holding else { return }
+            withAnimation(.easeOut(duration: 0.3)) { up = false }
         }
     }
 
-    private func toggleControls() {
-        if controlsVisible {
-            hideTask?.cancel()
-            withAnimation(.easeOut(duration: 0.2)) { controlsVisible = false }
+    private func tap() {
+        if list { list = false } else if up {
+            hide?.cancel()
+            withAnimation(.easeOut(duration: 0.2)) { up = false }
         } else {
             poke()
         }
     }
 }
 
-/// The channel list over the picture, for flipping without leaving it.
-private struct ChannelPicker: View {
-    @Environment(AppState.self) private var state
+/// The channels over the picture, for flipping without leaving it: those
+/// around the one that's on, since a provider can have thousands.
+private struct ChannelMenu: View {
     let model: LivePlayerModel
     let now: Date
-    let close: () -> Void
 
     var body: some View {
-        NavigationStack {
-            ScrollViewReader { proxy in
-                List(model.channels) { ch in
-                    Button {
-                        model.tune(ch)
-                        close()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ChannelLogo(url: state.api?.liveLogoURL(ch.logo), name: ch.name).frame(width: 52, height: 32)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text([ch.number, ch.name].compactMap { $0 }.joined(separator: "  "))
-                                    .font(.subheadline.weight(.semibold)).lineLimit(1)
-                                if let p = ch.now, p.endDate > now {
-                                    Text(p.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                            if ch.id == model.channel.id {
-                                Image(systemName: "speaker.wave.2.fill").foregroundStyle(Color.wrenEmber)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .id(ch.id)
-                }
-                .listStyle(.plain)
-                .onAppear { proxy.scrollTo(model.channel.id, anchor: .center) }
-            }
-            .navigationTitle("Channels")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Done", action: close) }
+        let all = model.channels
+        let at = all.firstIndex { $0.id == model.channel.id } ?? 0
+        let near = all[max(0, at - 60)..<min(all.count, at + 140)]
+        MenuHeading("Channels", note: all.count > near.count ? "Nearest of \(all.count)" : nil)
+        LazyVStack(spacing: 0) {
+            ForEach(near) { ch in
+                MenuRow([ch.number, ch.name].compactMap { $0 }.joined(separator: "  "),
+                        detail: ch.now.flatMap { $0.endDate > now ? $0.title : nil }, selected: ch.id == model.channel.id) { model.tune(ch) }
             }
         }
-        .preferredColorScheme(.dark)
     }
 }

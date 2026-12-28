@@ -79,6 +79,27 @@ final class AppState {
 
     func play(_ target: PlayTarget) { playing = target }
 
+    /// The title being put in collections, while its sheet is open.
+    var collecting: Item?
+    /// A few words at the bottom of the screen; see `say`.
+    var toast: String?
+    @ObservationIgnored var toastTask: Task<Void, Never>?
+
+    /// Plays a movie or episode from where it was left.
+    func play(_ item: Item, show: String? = nil, fromStart: Bool = false, fileId: String? = nil) {
+        let episode = item.kind == "episode"
+        playing = PlayTarget(itemId: item.id, title: episode ? (show ?? item.showTitle ?? item.title) : item.title,
+                             subtitle: episode ? "\(item.episodeLabel) · \(item.title)" : item.year.map(String.init),
+                             fromStart: fromStart, fileId: fileId)
+    }
+
+    /// Plays the copy saved on this device.
+    func play(_ x: OfflineItem, fromStart: Bool = false) {
+        guard let url = downloads.localURL(x) else { return }
+        playing = PlayTarget(itemId: x.id, title: x.displayTitle, subtitle: x.subtitle ?? x.year.map(String.init), fromStart: fromStart,
+                             localFile: url.path, localPosition: x.position)
+    }
+
     /// The live channel the full-screen live player is showing, if any.
     var playingLive: LiveTarget?
 
