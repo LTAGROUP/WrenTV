@@ -1,4 +1,4 @@
-@file:OptIn(UnstableApi::class)
+@file:OptIn(UnstableApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.wrentv.tv.ui.screens
 
@@ -77,7 +77,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
@@ -97,6 +96,26 @@ import com.wrentv.tv.data.WrenTVApi
 import com.wrentv.tv.player.LivePreview
 import com.wrentv.tv.ui.ArtCard
 import com.wrentv.tv.ui.Bar
+import com.wrentv.tv.ui.FocusedCard
+import com.wrentv.tv.ui.Menu
+import com.wrentv.tv.ui.MenuDivider
+import com.wrentv.tv.ui.MenuRow
+import com.wrentv.tv.ui.MenuState
+import com.wrentv.tv.ui.PickChip
+import com.wrentv.tv.ui.Press
+import com.wrentv.tv.ui.Symbol
+import com.wrentv.tv.ui.Words
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.draw.clipToBounds
 import com.wrentv.tv.ui.CardCaption
 import com.wrentv.tv.ui.Chip
 import com.wrentv.tv.ui.Choice
@@ -132,10 +151,10 @@ private const val STEP = 1800L
 /** How far ahead the guide is loaded. */
 private const val GUIDE_HOURS = 6
 
-private val ChannelColumn = 260.dp
+private val ChannelColumn = 232.dp
 private val StarGold = Wren.star
 private val LiveRed = Wren.live
-private val RowHeight = 66.dp
+private val RowHeight = 58.dp
 private val CardWidth = 248.dp
 
 /** A channel and programme the options panel is open for. [ids] are the channels the player flips through. */
@@ -166,13 +185,13 @@ fun LiveTvScreen() {
     // "all", "favorites", "recent", "genre:<kind>" or "group:<name>".
     var filter by rememberSaveable { mutableStateOf(state.store.string("liveFilter", "all")) }
     LaunchedEffect(filter) { state.store.setString("liveFilter", filter) }
-    var options by remember { mutableStateOf<Pick?>(null) }
+    val options = remember { MenuState() }
+    var picked by remember { mutableStateOf<Pick?>(null) }
+    fun offer(p: Pick) { picked = p; options.anchor = FocusedCard.bounds; options.open = true }
     var searching by remember { mutableStateOf(false) }
-    var pickingGroup by remember { mutableStateOf(false) }
     // With more than one provider, the guide shows one of them ("" for all).
     var provider by rememberSaveable { mutableStateOf(state.store.string("liveProvider", "")) }
     LaunchedEffect(provider) { state.store.setString("liveProvider", provider) }
-    var pickingProvider by remember { mutableStateOf(false) }
     val providers = state.liveProviders
     val chosenProvider = providers.takeIf { it.size > 1 }?.firstOrNull { it.id == provider }
     val mine = remember(channels, chosenProvider) { chosenProvider?.let { p -> channels?.filter { it.source == p.id } } ?: channels }
@@ -181,7 +200,7 @@ fun LiveTvScreen() {
     val genres = remember(mine) { mine?.mapNotNull { it.genre }?.toSet().orEmpty().let { have -> LiveGenres.filter { it.first in have } } }
     val chips = buildList {
         if (providers.size > 1) add(Triple("providers", chosenProvider?.name ?: "All providers", Icons.Rounded.Dns))
-        add(Triple("all", "All", null))
+        add(Triple("all", "All channels", null))
         add(Triple("favorites", "Favorites", Icons.Rounded.Star))
         if (state.liveRecents.isNotEmpty()) add(Triple("recent", "Recent", Icons.Rounded.History))
         genres.forEach { (k, name) -> add(Triple("genre:$k", name, null)) }
@@ -209,135 +228,139 @@ fun LiveTvScreen() {
     DisposableEffect(preview) { onDispose { preview.release() } }
 
     val top by animateDpAsState(if (bar.atTop || bar.focused) TopBarSpace else 24.dp, label = "live-top")
-    Column(Modifier.fillMaxSize().padding(top = top)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = PageGutter),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(28.dp),
-        ) {
-            Text("Live TV", style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold), color = Wren.text)
-            ViewSwitch(view) { view = it }
-        }
-        // Filters and channel search belong to the guide.
-        if (view == "guide" && channels.orEmpty().isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = PageGutter, end = PageGutter, top = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                // Coming into the row lands on the chosen filter, kept in view, not whichever chip is nearest.
-                val chipList = rememberLazyListState()
-                val chosen = remember { FocusRequester() }
-                val chosenKey = if (filter.startsWith("group:")) "groups" else filter
-                val chosenIndex = chips.indexOfFirst { it.first == chosenKey }.coerceAtLeast(0)
-                LaunchedEffect(chips.size, chosenIndex) {
-                    val info = chipList.layoutInfo
-                    val item = info.visibleItemsInfo.firstOrNull { it.index == chosenIndex }
-                    // Wholly in view, not cut off by the row's end.
-                    if (item == null || item.offset + item.size > info.viewportEndOffset) chipList.scrollToItem(chosenIndex)
-                }
-                LazyRow(
-                    state = chipList,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f).focusProperties { onEnter = { runCatching { chosen.requestFocus() } } },
-                ) {
-                    items(chips, key = { "chip:${it.first}" }) { (key, label, icon) ->
-                        Chip(
-                            label, key == chosenKey || (key == "providers" && chosenProvider != null),
-                            {
-                                when (key) {
-                                    "groups" -> pickingGroup = true
-                                    "providers" -> pickingProvider = true
-                                    else -> filter = key
-                                }
-                            },
-                            (if (key == chips[chosenIndex].first) Modifier.focusRequester(chosen) else Modifier).rememberFocus("chip:$key"),
-                            icon = icon,
-                        )
+    val any = channels.orEmpty().isNotEmpty()
+    // What the remote is on, which fills the top of the page with its picture and its details.
+    var stage by remember { mutableStateOf<Stage?>(null) }
+    LaunchedEffect(view) { stage = null }
+    Box(Modifier.fillMaxSize()) {
+        if (any) stage?.let { StagePicture(it, state.api, preview, Modifier.align(Alignment.TopEnd).height(top + if (view == "guide") 190.dp else 236.dp)) }
+        Column(Modifier.fillMaxSize().padding(top = top)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = PageGutter), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ViewSwitch(view) { view = it }
+                // Filters and channel search belong to the guide.
+                if (view == "guide" && any) {
+                    // Coming into the row lands on the chosen filter, kept in view, not whichever chip is nearest.
+                    val chipList = rememberLazyListState()
+                    val chosen = remember { FocusRequester() }
+                    val chosenKey = if (filter.startsWith("group:")) "groups" else filter
+                    val chosenIndex = chips.indexOfFirst { it.first == chosenKey }.coerceAtLeast(0)
+                    LaunchedEffect(chips.size, chosenIndex) {
+                        val info = chipList.layoutInfo
+                        val item = info.visibleItemsInfo.firstOrNull { it.index == chosenIndex }
+                        // Wholly in view, not cut off by the row's end.
+                        if (item == null || item.offset + item.size > info.viewportEndOffset) chipList.scrollToItem(chosenIndex)
                     }
+                    LazyRow(
+                        state = chipList, contentPadding = PaddingValues(4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f).focusProperties { onEnter = { runCatching { chosen.requestFocus() } } },
+                    ) {
+                        items(chips, key = { "chip:${it.first}" }) { (key, label, icon) ->
+                            val here = (if (key == chips[chosenIndex].first) Modifier.focusRequester(chosen) else Modifier).rememberFocus("chip:$key")
+                            when (key) {
+                                "groups" -> PickChip(listOf("all" to "All groups") + groups.map { "group:$it" to it }, if (filter.startsWith("group:")) filter else "all", { filter = it }, here, icon = icon, on = filter.startsWith("group:"))
+                                "providers" -> PickChip(listOf("" to "All providers") + providers.map { it.id to it.name }, chosenProvider?.id ?: "", {
+                                    provider = it
+                                    // A group belongs to one provider's playlist.
+                                    if (filter.startsWith("group:")) filter = "all"
+                                }, here, icon = icon, on = chosenProvider != null)
+                                else -> Chip(label, key == chosenKey, { filter = key }, here, icon = icon)
+                            }
+                        }
+                    }
+                } else Spacer(Modifier.weight(1f))
+                if (any) Chip("Search", false, { searching = true }, Modifier.rememberFocus("search"), icon = Icons.Rounded.Search)
+            }
+
+            when {
+                channels == null && loaded.error != null -> EmptyState("Couldn’t load channels", loaded.error, icon = Icons.Rounded.LiveTv)
+                channels == null -> Loading()
+                channels.isEmpty() -> EmptyState("No channels", if (state.isAdmin) "Add a channel list in the server’s web console." else "The server owner hasn’t added any channels yet.", icon = Icons.Rounded.LiveTv)
+                view == "guide" -> when {
+                    shown.isEmpty() && filter == "favorites" -> EmptyState("No favorites yet", "Hold OK on a channel and choose Add to favorites.", icon = Icons.Rounded.Star)
+                    shown.isEmpty() -> EmptyState("No channels here", null, icon = Icons.Rounded.LiveTv)
+                    else -> Guide(
+                        shown, now, tick, preview, { stage = it },
+                        onWatch = { ch -> watch(ch, shown.map { it.id }) },
+                        onOptions = { ch, p -> offer(Pick(ch, p, shown.map { it.id })) },
+                    )
                 }
-                PillButton("Search", { searching = true }, Modifier.rememberFocus("search"), icon = Icons.Rounded.Search)
+                else -> Overview(byId, now, tick, preview, { stage = it }, onWatch = watch, onOptions = ::offer)
             }
-        }
-
-        when {
-            channels == null && loaded.error != null -> EmptyState("Couldn't load channels", loaded.error, icon = Icons.Rounded.LiveTv)
-            channels == null -> Loading()
-            channels.isEmpty() -> EmptyState("No channels yet", "An admin can add channels in the server's web console.", icon = Icons.Rounded.LiveTv)
-            view == "guide" -> when {
-                shown.isEmpty() && filter == "favorites" -> EmptyState("No favorites yet", "Hold OK on a channel and choose Add to favorites.", icon = Icons.Rounded.Star)
-                shown.isEmpty() -> EmptyState("No channels here", null, icon = Icons.Rounded.LiveTv)
-                else -> Guide(
-                    shown, now, tick, preview,
-                    onWatch = { ch -> watch(ch, shown.map { it.id }) },
-                    onOptions = { ch, p -> options = Pick(ch, p, shown.map { it.id }) },
-                )
-            }
-            else -> Overview(
-                byId, now, tick, preview,
-                onWatch = watch,
-                onOptions = { options = it },
-            )
         }
     }
 
-    options?.let { pick ->
-        OptionsPanel(pick, now, onDismiss = { options = null }, onWatch = { watch(pick.ch, pick.ids) })
-    }
+    Menu(options, beside = true, minWidth = 290.dp) { picked?.let { OptionRows(it, now, { options.open = false }) { watch(it.ch, it.ids) } } }
     if (searching) {
         SearchPanel(
             byId, now, onDismiss = { searching = false },
             onWatch = { ch -> searching = false; watch(ch, null) },
-            onOptions = { ch, p -> searching = false; options = Pick(ch, p, null) },
+            onOptions = { ch, p -> searching = false; offer(Pick(ch, p, null)) },
         )
-    }
-    if (pickingGroup) {
-        ChoicePanel(
-            "Channel groups",
-            groups.map { g -> Choice("group:$g", g, "${mine.orEmpty().count { it.groupName == g }} channels") },
-            filter, onDismiss = { pickingGroup = false },
-        ) { filter = it }
-    }
-    if (pickingProvider) {
-        ChoicePanel(
-            "Providers",
-            listOf(Choice("", "All providers", "${channels.orEmpty().size} channels")) +
-                providers.map { p -> Choice(p.id, p.name, "${channels.orEmpty().count { it.source == p.id }} channels") },
-            chosenProvider?.id ?: "", onDismiss = { pickingProvider = false },
-        ) {
-            provider = it
-            // A group belongs to one provider's playlist.
-            if (filter.startsWith("group:")) filter = "all"
-        }
     }
 }
 
-/** Overview or Guide: one large control, the open one in ember, first below the top bar. */
+/** What the top of the page is about. */
+private data class Stage(val ch: LiveChannel, val tile: LiveTile?, val program: LiveProgram?)
+
+/** The picture behind the words: the channel, live and muted, on the right and fading into the page. */
+@Composable
+private fun StagePicture(s: Stage, api: WrenTVApi?, preview: LivePreview, modifier: Modifier) {
+    Box(modifier.fillMaxWidth(0.62f).clipToBounds()) {
+        if (s.tile != null) TileArt(s.tile, s.ch, api, big = true, modifier = Modifier.fillMaxSize())
+        else {
+            val art = s.program?.icon?.takeIf { it.isNotEmpty() }
+            Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Wren.surfaceHigh, Wren.surface))))
+            ChannelLogo(s.ch, api, Modifier.align(Alignment.Center).width(200.dp).height(110.dp))
+            if (art != null) AsyncImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+        LivePicture(preview, s.ch)
+        // The words sit on the left and the shelves below, so it fades into the page on both sides.
+        Box(
+            Modifier.fillMaxSize()
+                .background(Brush.horizontalGradient(0f to Wren.background, 0.22f to Wren.background.copy(alpha = 0.6f), 0.55f to Wren.background.copy(alpha = 0f)))
+                .background(Brush.verticalGradient(0.45f to Wren.background.copy(alpha = 0f), 1f to Wren.background)),
+        )
+    }
+}
+
+/** What the remote is on: its channel, name and times. */
+@Composable
+private fun StageWords(s: Stage, api: WrenTVApi?, now: Long, favorite: Boolean, height: Dp) {
+    val p = s.program
+    val m = s.tile?.matchup
+    Column(Modifier.padding(horizontal = PageGutter).width(520.dp).height(height), verticalArrangement = Arrangement.Bottom) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            ChannelLogo(s.ch, api, Modifier.width(44.dp).height(26.dp))
+            Words(listOfNotNull(s.ch.name, s.ch.number?.takeIf { it.isNotEmpty() }?.let { "Channel $it" }).joinToString(" · "), 14.sp, Modifier.weight(1f, fill = false), weight = FontWeight.Medium, color = Wren.cream.copy(alpha = 0.8f), lines = 1)
+            if (favorite) Symbol(Icons.Rounded.Star, 16.dp, StarGold)
+            if (p == null || p.start <= now) LiveBadge() else LiveBadge(startsAt(p.start, now), Color.Black.copy(alpha = 0.75f))
+            if (p != null && p.isNew) LiveBadge("NEW", Color.White.copy(alpha = 0.22f))
+            m?.league?.takeIf { it.isNotEmpty() }?.let { LiveBadge(it.uppercase(), Color.White.copy(alpha = 0.22f)) }
+        }
+        Words(m?.let { "${it.away.name} at ${it.home.name}" } ?: p?.title ?: s.ch.name, 30.sp, Modifier.padding(top = 5.dp), heading = true, lines = 1)
+        if (p != null) {
+            Words(listOfNotNull(timing(p, now), p.episode?.takeIf { it.isNotEmpty() }).joinToString(" · "), 14.5.sp, Modifier.padding(top = 2.dp), color = Wren.cream.copy(alpha = 0.75f), lines = 1)
+            if (p.airing(now)) Bar(p.progress(now), Modifier.padding(top = 7.dp, bottom = 2.dp).width(280.dp).height(4.dp))
+            p.description?.takeIf { it.isNotEmpty() }?.let { Words(it, 14.sp, Modifier.padding(top = 4.dp), color = Wren.cream.copy(alpha = 0.85f), lines = 2) }
+        } else Words("No guide information", 14.5.sp, Modifier.padding(top = 2.dp), color = Wren.secondary)
+    }
+}
+
+/** Overview or Guide, first below the top bar. */
 @Composable
 private fun ViewSwitch(view: String, pick: (String) -> Unit) {
     val current = remember { FocusRequester() }
     Row(
-        Modifier.background(Color.White.copy(alpha = 0.08f), CircleShape).padding(5.dp)
-            .focusProperties { onEnter = { runCatching { current.requestFocus() } } }.focusGroup(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier.background(Wren.cream.copy(alpha = 0.09f), CircleShape).padding(3.dp).focusProperties { onEnter = { runCatching { current.requestFocus() } } }.focusGroup(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         listOf(Triple("overview", "Overview", Icons.Rounded.Dashboard), Triple("guide", "Guide", Icons.Rounded.ViewList)).forEach { (key, label, icon) ->
             val on = view == key
-            Surface(
-                onClick = { pick(key) },
-                modifier = Modifier.height(46.dp).then(if (on) Modifier.focusRequester(current) else Modifier).rememberFocus("tab:$key"),
-                shape = ClickableSurfaceDefaults.shape(CircleShape),
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = if (on) Wren.ember else Color.Transparent,
-                    contentColor = if (on) Color.White else Wren.secondary,
-                    focusedContainerColor = Color.White,
-                    focusedContentColor = Color.Black,
-                ),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
-            ) {
-                Row(Modifier.fillMaxHeight().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(icon, null, Modifier.size(22.dp))
-                    Text(label, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+            Press({ pick(key) }, (if (on) Modifier.focusRequester(current) else Modifier).rememberFocus("tab:$key"), ring = false) { focused ->
+                val ink = if (focused) Wren.ink else if (on) Wren.cream else Wren.secondary
+                Row(Modifier.height(34.dp).background(if (focused) Wren.cream else if (on) Wren.cream.copy(alpha = 0.16f) else Color.Transparent, CircleShape).padding(horizontal = 15.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Symbol(icon, 18.dp, ink)
+                    Words(label, 14.5.sp, weight = FontWeight.SemiBold, color = ink, lines = 1)
                 }
             }
         }
@@ -357,6 +380,7 @@ private fun Overview(
     now: Long,
     tick: Long,
     preview: LivePreview,
+    onStage: (Stage?) -> Unit,
     onWatch: (LiveChannel, List<String>?) -> Unit,
     onOptions: (Pick) -> Unit,
 ) {
@@ -374,22 +398,30 @@ private fun Overview(
     // Upcoming programmes show their art; only what's on now plays.
     val onNow = hero?.program?.let { it.start <= now } ?: true
     LaunchedEffect(heroCh?.id, onNow) { preview.show(heroCh?.takeIf { onNow }) }
+    val stage = if (hero != null && heroCh != null) Stage(heroCh, hero, hero.program) else null
+    LaunchedEffect(stage) { onStage(stage) }
 
     when {
         shelves == null && loaded.error != null -> EmptyState(
-            "Couldn't load the overview",
+            "Couldn’t load the overview",
             // An older server has no overview.
-            (if (loaded.error == "not found") "Your WrenTV server needs an update for it." else loaded.error) + " The guide still works.",
+            (if (loaded.error == "not found") "Your Wren TV server needs an update for it." else loaded.error) + " The guide still works.",
             icon = Icons.Rounded.LiveTv,
         )
         shelves == null -> Loading()
         shelves.isEmpty() -> EmptyState("Nothing on right now", "Your provider's guide has no programmes for now. Try the guide.", icon = Icons.Rounded.LiveTv)
         else -> Column(Modifier.fillMaxSize()) {
-            if (hero != null && heroCh != null) Hero(hero, heroCh, state.api, now, preview, heroCh.id in state.liveFavorites)
-            LazyColumn(state = list, contentPadding = PaddingValues(bottom = 48.dp)) {
+            if (stage != null) StageWords(stage, state.api, now, stage.ch.id in state.liveFavorites, 168.dp)
+            // The shelf with the remote sits right under the words, and the ones it has passed are gone.
+            val sideways = LocalBringIntoViewSpec.current
+            val lead = with(LocalDensity.current) { 52.dp.toPx() }
+            val downward = remember(lead) { object : BringIntoViewSpec { override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = offset - lead } }
+            var row by rememberSaveable { mutableIntStateOf(0) }
+            CompositionLocalProvider(LocalBringIntoViewSpec provides downward) { LazyColumn(state = list, contentPadding = PaddingValues(top = 12.dp, bottom = 260.dp)) {
                 itemsIndexed(shelves, key = { _, (sh, _) -> "shelf:${sh.id}" }) { si, (sh, tiles) ->
                     val ids = tiles.map { it.channelId }.distinct()
-                    Shelf(sh.title) {
+                    val seen by animateFloatAsState(if (si < row) 0f else 1f, label = "shelf")
+                    CompositionLocalProvider(LocalBringIntoViewSpec provides sideways) { Shelf(sh.title, Modifier.graphicsLayer { alpha = seen }.onFocusChanged { if (it.hasFocus) row = si }) {
                         itemsIndexed(tiles, key = { _, t -> "${t.channelId}:${t.program?.start}" }) { i, t ->
                             val ch = byId.getValue(t.channelId)
                             val upcoming = (t.program?.start ?: 0) > now
@@ -397,63 +429,14 @@ private fun Overview(
                             TileCard(
                                 t, ch, state.api, now,
                                 onFocus = { focused = t },
-                                onClick = { if (upcoming) onOptions(pick) else onWatch(ch, ids) },
+                                onClick = { if (upcoming) onOptions(pick) else onWatch(ch, ids.takeIf { it.size > 1 }) },
                                 onLongClick = { onOptions(pick) },
                                 modifier = Modifier.rememberFocus("ov:${sh.id}:${t.channelId}:${t.program?.start}", default = si == 0 && i == 0),
                             )
                         }
-                    }
+                    } }
                 }
-            }
-        }
-    }
-}
-
-/** The focused card's picture, live when it's on now, and what it is. */
-@Composable
-private fun Hero(tile: LiveTile, ch: LiveChannel, api: WrenTVApi?, now: Long, preview: LivePreview, favorite: Boolean) {
-    val p = tile.program
-    val m = tile.matchup
-    Row(
-        Modifier.fillMaxWidth().height(206.dp).padding(start = PageGutter, end = PageGutter, top = 14.dp, bottom = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(26.dp),
-    ) {
-        Box(Modifier.fillMaxHeight().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp))) {
-            TileArt(tile, ch, api, big = true, modifier = Modifier.fillMaxSize())
-            LivePicture(preview, ch)
-            if (p == null || p.start <= now) LiveBadge(Modifier.align(Alignment.TopStart).padding(10.dp))
-        }
-        Column(Modifier.weight(1f).padding(top = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (p != null && p.isLive && p.start <= now) LiveBadge()
-                if (p != null && p.isNew) LiveBadge("NEW", Color.White.copy(alpha = 0.22f))
-                m?.league?.let { LiveBadge(it.uppercase(), Color.White.copy(alpha = 0.22f)) }
-                if (favorite) Icon(Icons.Rounded.Star, null, Modifier.size(16.dp), tint = StarGold)
-                Text(
-                    listOfNotNull(ch.number?.takeIf { it.isNotEmpty() }, ch.name).joinToString("  "),
-                    style = MaterialTheme.typography.labelLarge, color = Wren.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                m?.let { "${it.away.name} at ${it.home.name}" } ?: p?.title ?: ch.name,
-                style = MaterialTheme.typography.headlineMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            if (p != null) {
-                Text(
-                    listOfNotNull(timing(p, now), p.episode?.takeIf { it.isNotEmpty() }).joinToString(" · "),
-                    style = MaterialTheme.typography.bodyMedium, color = Wren.secondary, maxLines = 1, modifier = Modifier.padding(top = 2.dp),
-                )
-                if (p.airing(now)) Bar(p.progress(now), Modifier.padding(top = 8.dp).width(320.dp).height(3.dp))
-                p.description?.takeIf { it.isNotEmpty() }?.let {
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = Wren.tertiary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (p != null && p.start > now) "OK for options" else "OK to watch · Hold OK for options",
-                style = MaterialTheme.typography.labelMedium, color = Wren.tertiary,
-            )
+            } }
         }
     }
 }
@@ -586,6 +569,7 @@ private fun Guide(
     now: Long,
     tick: Long,
     preview: LivePreview,
+    onStage: (Stage?) -> Unit,
     onWatch: (LiveChannel) -> Unit,
     onOptions: (LiveChannel, LiveProgram?) -> Unit,
 ) {
@@ -604,12 +588,12 @@ private fun Guide(
     val programs = { ch: LiveChannel -> guide[ch.id]?.takeIf { it.isNotEmpty() } ?: listOfNotNull(ch.now, ch.next) }
     val previewing = focused?.first ?: state.lastChannel?.let { id -> shown.firstOrNull { it.id == id } } ?: shown.firstOrNull()
     LaunchedEffect(previewing?.id) { preview.show(previewing) }
+    val stage = (focused ?: previewing?.let { it to it.current(programs(it), now) })?.let { Stage(it.first, null, it.second) }
+    LaunchedEffect(stage) { onStage(stage) }
 
     Column(Modifier.fillMaxSize()) {
-        Details(
-            focused ?: previewing?.let { it to it.current(programs(it), now) }, state.api, now, preview,
-            state.liveFavorites,
-        )
+        if (stage != null) StageWords(stage, state.api, now, stage.ch.id in state.liveFavorites, 132.dp)
+        Spacer(Modifier.height(8.dp))
         BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = PageGutter)) {
             val timeline = maxWidth - ChannelColumn - 8.dp
             Column {
@@ -639,61 +623,6 @@ private fun Guide(
     }
 }
 
-/** The focused programme and its channel's muted live picture, like YouTube TV's top panel. */
-@Composable
-private fun Details(
-    sel: Pair<LiveChannel, LiveProgram?>?,
-    api: WrenTVApi?,
-    now: Long,
-    preview: LivePreview,
-    favorites: Set<String>,
-) {
-    Row(
-        Modifier.fillMaxWidth().height(164.dp).padding(horizontal = PageGutter, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(22.dp),
-    ) {
-        if (sel == null) return@Row
-        val (ch, p) = sel
-        Box(Modifier.fillMaxHeight().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).background(Wren.surfaceHigh)) {
-            val art = p?.icon?.takeIf { it.isNotEmpty() }
-            ChannelLogo(ch, api, Modifier.fillMaxSize().padding(horizontal = 50.dp, vertical = 30.dp))
-            if (art != null) AsyncImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            LivePicture(preview, ch)
-            LiveBadge(Modifier.align(Alignment.TopStart).padding(8.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (p != null && p.isLive) LiveBadge()
-                if (p != null && p.isNew) LiveBadge("NEW", Color.White.copy(alpha = 0.22f))
-                if (ch.id in favorites) Icon(Icons.Rounded.Star, null, Modifier.size(16.dp), tint = StarGold)
-                Text(
-                    // With no programme the channel's name is the title below: say where it lives instead.
-                    listOfNotNull(ch.number?.takeIf { it.isNotEmpty() }, if (p == null) ch.groupName else ch.name).joinToString("  "),
-                    style = MaterialTheme.typography.labelLarge, color = Wren.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                p?.title ?: ch.name, style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            if (p != null) {
-                Text(
-                    listOfNotNull(timing(p, now), p.episode?.takeIf { it.isNotEmpty() }).joinToString(" · "),
-                    style = MaterialTheme.typography.bodyMedium, color = Wren.secondary, maxLines = 1, modifier = Modifier.padding(top = 2.dp),
-                )
-                if (p.airing(now)) Bar(p.progress(now), Modifier.padding(top = 6.dp).width(320.dp).height(3.dp))
-                p.description?.takeIf { it.isNotEmpty() }?.let {
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = Wren.tertiary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                }
-            } else {
-                Text("No guide information", style = MaterialTheme.typography.bodyMedium, color = Wren.secondary, modifier = Modifier.padding(top = 2.dp))
-            }
-            Spacer(Modifier.weight(1f))
-            Text("Hold OK for options: favorite the channel, follow the show", style = MaterialTheme.typography.labelMedium, color = Wren.tertiary, maxLines = 1)
-        }
-    }
-}
-
 /** [ch]'s muted live picture, faded in once it's moving. */
 @Composable
 private fun BoxScope.LivePicture(preview: LivePreview, ch: LiveChannel) {
@@ -701,10 +630,7 @@ private fun BoxScope.LivePicture(preview: LivePreview, ch: LiveChannel) {
     val alpha by animateFloatAsState(if (preview.showing) 1f else 0f, label = "preview")
     AndroidView(
         factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+            (android.view.LayoutInflater.from(ctx).inflate(com.wrentv.tv.R.layout.live_preview, null) as PlayerView).apply {
                 isFocusable = false
                 player = preview.player
             }
@@ -855,14 +781,15 @@ private fun GuideCell(
     onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val at = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = modifier,
+        modifier = modifier.onGloballyPositioned { at[0] = it }.onFocusChanged { if (it.hasFocus) FocusedCard.at = at[0] },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (airing) Wren.surfaceHigh else Wren.surface, contentColor = Wren.text,
-            focusedContainerColor = Color.White, focusedContentColor = Color.Black,
+            containerColor = Wren.cream.copy(alpha = if (airing) 0.11f else 0.05f), contentColor = Wren.text,
+            focusedContainerColor = Wren.cream, focusedContentColor = Wren.ink,
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
     ) {
@@ -874,43 +801,21 @@ private fun GuideCell(
 
 /** What can be done with a channel and the programme on it: watch, favorite, follow. */
 @Composable
-private fun OptionsPanel(pick: Pick, now: Long, onDismiss: () -> Unit, onWatch: () -> Unit) {
+private fun OptionRows(pick: Pick, now: Long, close: () -> Unit, onWatch: () -> Unit) {
     val state = LocalAppState.current
     val ch = pick.ch
     val p = pick.program?.takeIf { it.title.isNotBlank() }
-    Panel(onDismiss, p?.title ?: ch.name) {
-        val first = remember { FocusRequester() }
-        LaunchedEffect(Unit) { awaitFrame(); runCatching { first.requestFocus() } }
-        Text(
-            listOfNotNull(ch.name, p?.let { timing(it, now) }).joinToString(" · "),
-            style = MaterialTheme.typography.bodyMedium, color = Wren.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(16.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ListRow(
-                if (p != null && p.start > now) "Watch ${ch.name} now" else "Watch now",
-                { onDismiss(); onWatch() },
-                Modifier.focusRequester(first),
-                detail = if (p != null && p.start > now) ch.now?.title?.let { "On now: $it" } else null,
-                leading = { Icon(Icons.Rounded.PlayArrow, null, Modifier.size(24.dp)) },
-            )
-            val favorite = ch.id in state.liveFavorites
-            ListRow(
-                if (favorite) "Remove from favorites" else "Add channel to favorites",
-                { state.toggleLiveFavorite(ch.id) },
-                detail = if (favorite) "${ch.name} is in your favorites" else "${ch.name} goes first in the guide and on the overview",
-                leading = { Icon(if (favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder, null, Modifier.size(24.dp)) },
-            )
-            if (p != null && pick.follow) {
-                val following = state.followsShow(p.title)
-                ListRow(
-                    if (following) "Stop following “${p.title}”" else "Follow “${p.title}”",
-                    { state.toggleLiveShow(p.title) },
-                    detail = if (following) "Its airings are under Your shows on the overview" else "Its airings, on any channel, gather under Your shows on the overview",
-                    leading = { Icon(if (following) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd, null, Modifier.size(24.dp)) },
-                )
-            }
-        }
+    Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+        Words(p?.title ?: ch.name, 16.sp, heading = true, lines = 1)
+        Words(listOfNotNull(ch.name, p?.let { timing(it, now) }).joinToString(" · "), 13.sp, color = Wren.secondary, lines = 1)
+    }
+    MenuDivider()
+    MenuRow(if (p != null && p.start > now) "Watch ${ch.name} now" else "Watch", { close(); onWatch() }, icon = Icons.Rounded.PlayArrow, first = true)
+    val favorite = ch.id in state.liveFavorites
+    MenuRow(if (favorite) "Remove channel from favorites" else "Add channel to favorites", { close(); state.toggleLiveFavorite(ch.id) }, icon = if (favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder)
+    if (p != null && pick.follow) {
+        val following = state.followsShow(p.title)
+        MenuRow(if (following) "Stop following “${p.title}”" else "Follow “${p.title}”", { close(); state.toggleLiveShow(p.title) }, icon = if (following) Icons.Rounded.NotificationsOff else Icons.Rounded.NotificationsNone)
     }
 }
 

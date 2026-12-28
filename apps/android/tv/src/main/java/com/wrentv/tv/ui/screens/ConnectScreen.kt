@@ -85,8 +85,8 @@ fun ConnectScreen() {
 private fun Page(side: (@Composable (Modifier) -> Unit)? = null, content: @Composable () -> Unit) {
     Row(Modifier.fillMaxSize().padding(horizontal = 64.dp, vertical = 36.dp), horizontalArrangement = Arrangement.spacedBy(48.dp)) {
         Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-            Image(painterResource(com.wrentv.core.R.drawable.lockup), "Wren TV", Modifier.height(36.dp))
-            Spacer(Modifier.height(32.dp))
+            Image(painterResource(com.wrentv.core.R.drawable.lockup), "Wren TV", Modifier.height(34.dp))
+            Spacer(Modifier.height(22.dp))
             content()
         }
         side?.invoke(Modifier.align(Alignment.CenterVertically))
@@ -99,7 +99,7 @@ private fun WatchDownloads() {
     val nav = LocalNavigator.current
     if (state.downloads.items.isEmpty()) return
     val n = state.downloads.items.count { it.status == com.wrentv.tv.data.OfflineItem.Status.DONE }
-    PillButton("Watch Downloads${if (n > 0) " ($n)" else ""}", { nav.push(Route.Downloads) }, icon = Icons.Rounded.Download)
+    PillButton("Watch downloads${if (n > 0) " ($n)" else ""}", { nav.push(Route.Downloads) }, icon = Icons.Rounded.Download)
 }
 
 /** Signed out: the account's email and password here, or the QR code beside it. */
@@ -109,7 +109,7 @@ private fun AccountStart(useAddress: () -> Unit) {
     AccountForm(title = "Sign in to Wren TV") { email, password, name -> state.signInToAccount(email, password, name) }
     Spacer(Modifier.height(22.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        PillButton("Connect by Address", useAddress, icon = Icons.Rounded.Dns)
+        PillButton("Connect by address", useAddress, icon = Icons.Rounded.Dns)
         WatchDownloads()
     }
 }
@@ -145,7 +145,7 @@ private fun AccountLinkCard(modifier: Modifier = Modifier) {
     }
     val l = link
     LinkCard(l?.code, l?.let { "$LinkPage?code=${it.code}" },
-        "Scan with your phone's camera or the Wren TV app, or go to ${LinkPage.removePrefix("https://")} and enter the code.", modifier)
+        "Scan with your phone’s camera or the Wren TV app, or go to ${LinkPage.removePrefix("https://")} and enter the code.", modifier)
 }
 
 /** Where a phone approves a TV's account sign-in code. */
@@ -188,7 +188,7 @@ private fun ServerPicker(useAddress: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(state.accountEmail ?: "", style = MaterialTheme.typography.titleMedium, color = Wren.secondary, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        PillButton("Sign Out", { state.signOut() })
+        PillButton("Sign out", { state.signOut() })
     }
     Spacer(Modifier.height(20.dp))
     Invites()
@@ -198,7 +198,7 @@ private fun ServerPicker(useAddress: () -> Unit) {
     when {
         servers == null && state.accountServersError == null -> Spinner(32.dp)
         servers.isNullOrEmpty() -> Text(
-            state.accountServersError ?: "No servers yet. Install Wren TV on a computer and claim it with this account, or ask a server's owner to share it with ${state.accountEmail ?: "this email"}.",
+            state.accountServersError ?: "No servers yet. Install Wren TV on a computer and claim it with this account, or ask a server’s owner to share it with ${state.accountEmail ?: "this email"}.",
             style = MaterialTheme.typography.bodyLarge, color = Wren.secondary, modifier = Modifier.width(720.dp),
         )
         else -> Column(Modifier.width(720.dp)) {
@@ -230,7 +230,7 @@ private fun ServerPicker(useAddress: () -> Unit) {
     Spacer(Modifier.height(22.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
         PillButton("Refresh", { state.scope.launch { state.loadAccountServers() } }, if (servers.isNullOrEmpty()) Modifier.focusRequester(first) else Modifier)
-        PillButton("Connect by Address", useAddress)
+        PillButton("Connect by address", useAddress)
         WatchDownloads()
     }
     if (servers.isNullOrEmpty()) LaunchedEffect(servers) { awaitFrame(); runCatching { first.requestFocus() } }
@@ -310,7 +310,7 @@ private fun ByAddress(back: () -> Unit) {
                 state.connect(address)
                 connected = true
             } catch (e: Exception) {
-                error = "Couldn't reach the server: ${e.message}"
+                error = "Couldn’t reach the server: ${e.message}"
             } finally {
                 busy = false
             }
@@ -338,7 +338,7 @@ private fun ByAddress(back: () -> Unit) {
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 PillButton("Connect", { connect() }, primary = true, enabled = address.isNotBlank() && !busy)
-                PillButton("Sign in with an Account", back)
+                PillButton("Sign in with an account", back)
                 WatchDownloads()
                 if (busy) Spinner(32.dp)
             }
@@ -347,9 +347,9 @@ private fun ByAddress(back: () -> Unit) {
                 Icon(Icons.Rounded.Dns, null, Modifier.size(24.dp), tint = Wren.secondary)
                 Text(server.name, style = MaterialTheme.typography.titleLarge, color = Wren.text, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                PillButton("Change Server", { connected = false; state.accessIssue = null })
+                PillButton("Change server", { connected = false; state.accessIssue = null })
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(14.dp))
             val issue = state.accessIssue
             if (issue != null) {
                 AccessIssue(issue)
@@ -357,13 +357,13 @@ private fun ByAddress(back: () -> Unit) {
                 AccountForm(title = "Sign in with your Wren TV account") { email, password, name -> state.accountSignIn(email, password, name) }
                 if (server.localAccounts == true) {
                     Spacer(Modifier.height(16.dp))
-                    PillButton("Sign in with a Username Instead", { useUsername = true })
+                    PillButton("Use a username instead", { useUsername = true })
                 }
             } else {
                 LocalForm(server.needsOwner)
                 if (server.usesAccounts) {
                     Spacer(Modifier.height(16.dp))
-                    PillButton("Sign in with a Wren TV Account Instead", { useUsername = false })
+                    PillButton("Use a Wren TV account instead", { useUsername = false })
                 }
             }
         }
@@ -411,7 +411,7 @@ private fun PairingCard(modifier: Modifier = Modifier) {
     if (unsupported) return
     val p = pair
     val link = p?.let { state.pairingLink(it) }
-    LinkCard(p?.code, link, "Scan with your phone's camera or the Wren TV app, or open ${link?.substringBefore("?") ?: "the link"} and enter the code.", modifier)
+    LinkCard(p?.code, link, "Scan with your phone’s camera or the Wren TV app, or open ${link?.substringBefore("?") ?: "the link"} and enter the code.", modifier)
 }
 
 /** Fits beside the phone sign-in card. */
@@ -461,7 +461,7 @@ private fun AccountForm(title: String, signIn: suspend (email: String, password:
     TvTextField(password, { password = it }, "Password", password = true, width = FieldWidth, onDone = { if (email.isNotBlank() && password.isNotEmpty()) submit() })
     Spacer(Modifier.height(18.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        PillButton(if (creating) "Create Account" else "Sign In", { submit() }, primary = true,
+        PillButton(if (creating) "Create account" else "Sign in", { submit() }, primary = true,
             enabled = !busy && email.isNotBlank() && password.isNotEmpty() && (!creating || name.isNotBlank()))
         PillButton(if (creating) "I have an account" else "Create an account", { creating = !creating; error = null; notice = null })
         if (busy) Spinner(32.dp)
@@ -502,7 +502,7 @@ private fun LocalForm(setup: Boolean) {
     TvTextField(password, { password = it }, "Password", password = true, width = FieldWidth, onDone = { if (username.isNotBlank() && password.isNotEmpty()) submit() })
     Spacer(Modifier.height(18.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        PillButton(if (setup) "Create Account" else "Sign In", { submit() }, primary = true, enabled = !busy && username.isNotBlank() && password.isNotEmpty())
+        PillButton(if (setup) "Create account" else "Sign in", { submit() }, primary = true, enabled = !busy && username.isNotBlank() && password.isNotEmpty())
         if (busy) Spinner(32.dp)
     }
     error?.let { Spacer(Modifier.height(14.dp)); Text(it, color = Wren.bad, style = MaterialTheme.typography.bodyLarge) }
@@ -521,12 +521,12 @@ private fun AccessIssue(issue: String, change: (() -> Unit)? = null) {
         val first = remember { FocusRequester() }
         LaunchedEffect(Unit) { awaitFrame(); runCatching { first.requestFocus() } }
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            PillButton("Check Again", {
+            PillButton("Check again", {
                 busy = true
                 scope.launch { state.retryAccess(); busy = false }
             }, Modifier.focusRequester(first), primary = true)
-            change?.let { PillButton("Other Servers", it) }
-            PillButton("Sign Out", { state.signOut() })
+            change?.let { PillButton("Other servers", it) }
+            PillButton("Sign out", { state.signOut() })
             if (busy) Spinner(32.dp)
         }
     }

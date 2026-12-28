@@ -34,6 +34,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
@@ -201,7 +203,10 @@ fun CinematicBrowse(
     val plain by animateFloatAsState(if (readingNow) 1f else 0f, tween(420), label = "reading")
     ReportScroll(list)
     // Up into the top bar takes the page back to its top.
-    LaunchedEffect(bar) { snapshotFlow { bar.focused }.collect { if (it) focusedRow.intValue = start } }
+    LaunchedEffect(bar) { snapshotFlow { bar.focused }.collect { if (it) focusedRow.intValue = spec.top } }
+    // Home's hero can arrive after the page: it takes over unless a row already has the remote.
+    var inList by remember { mutableStateOf(false) }
+    LaunchedEffect(start) { if (!inList) focusedRow.intValue = start }
     LaunchedEffect(fallback?.id) {
         if (fallback != null && ambient.route != routeKey) ambient.show(routeKey, fallback.backdrop, fallback)
     }
@@ -230,7 +235,7 @@ fun CinematicBrowse(
         }
         CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
             LazyColumn(
-                Modifier.fillMaxSize(), state = list,
+                Modifier.fillMaxSize().onFocusChanged { inList = it.hasFocus }, state = list,
                 contentPadding = PaddingValues(bottom = screen * 0.4f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {

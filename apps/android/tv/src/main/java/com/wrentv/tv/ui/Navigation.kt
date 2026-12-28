@@ -62,6 +62,9 @@ class Navigator {
     /** The page each route's focus was on, so coming back lands where you were. */
     val focus = mutableMapOf<String, String>()
 
+    /** While a page is only being given the remote, wherever that lands isn't somewhere the viewer went. */
+    var placing = false
+
     fun select(route: Route) {
         stack.clear()
         tab = route

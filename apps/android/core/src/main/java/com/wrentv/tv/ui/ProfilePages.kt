@@ -920,8 +920,10 @@ private fun Faces(
     first: String? = null, focus: Boolean = true, enabled: Boolean = true, add: () -> Unit, open: (Profile) -> Unit,
 ) {
     val many = profiles.size > 6
-    val size = if (tv) if (many) 96.dp else 124.dp else if (m.compact) if (many) 92.dp else 116.dp else if (many) 118.dp else 146.dp
-    val gap = if (tv) if (many) 22.dp else 26.dp else if (m.compact) if (many) 18.dp else 26.dp else if (many) 30.dp else 40.dp
+    // Up to six people and Add stay on one line of a TV.
+    val cells = profiles.size + 1
+    val size = if (tv) if (many) 96.dp else ((860.dp - 20.dp * (cells - 1)) / cells - 14.dp).coerceIn(90.dp, 124.dp) else if (m.compact) if (many) 92.dp else 116.dp else if (many) 118.dp else 146.dp
+    val gap = if (tv) if (cells > 5) 20.dp else 26.dp else if (m.compact) if (many) 18.dp else 26.dp else if (many) 30.dp else 40.dp
     val start = profiles.firstOrNull { it.id == first } ?: profiles.firstOrNull()
     FlowRow(Modifier.padding(top = if (tv) 26.dp else if (m.compact) 28.dp else 46.dp).widthIn(max = if (tv) 860.dp else if (m.compact) 340.dp else if (many) 880.dp else 960.dp),
         horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(if (tv) 14.dp else if (many) 20.dp else 26.dp)) {

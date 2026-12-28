@@ -388,7 +388,7 @@ private fun BoxScope.Note(c: PlayerController, bottom: Dp) {
 
 /** Darkens the picture behind the controls. */
 @Composable
-private fun Scrims(more: Boolean) {
+internal fun Scrims(more: Boolean) {
     val from by animateFloatAsState(if (more) 0.3f else 0.6f, label = "scrim")
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Wren.background.copy(alpha = 0.85f), 0.22f to Wren.background.copy(alpha = 0f), from to Wren.background.copy(alpha = 0f), 1f to Wren.background.copy(alpha = 0.92f))))
 }
@@ -629,7 +629,7 @@ private val EpisodeCardHeight = 160.dp
 
 /** An icon on the bar, cream while the remote is on it, with its name over it. Play is always cream, and has a ring instead. */
 @Composable
-private fun PlayerButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, big: Boolean = false, on: Boolean = false) {
+internal fun PlayerButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, big: Boolean = false, on: Boolean = false) {
     var focused by remember { mutableStateOf(false) }
     val tip by animateFloatAsState(if (focused) 1f else 0f, label = "tip")
     val size = if (big) 54.dp else 44.dp
@@ -814,10 +814,10 @@ private fun Failed(c: PlayerController, why: String) {
 }
 
 @Composable
-private fun Center(content: @Composable () -> Unit) {
+internal fun Center(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
     }
 }
 
-private fun Key.isOk() = this == Key.DirectionCenter || this == Key.Enter || this == Key.NumPadEnter
+internal fun Key.isOk() = this == Key.DirectionCenter || this == Key.Enter || this == Key.NumPadEnter

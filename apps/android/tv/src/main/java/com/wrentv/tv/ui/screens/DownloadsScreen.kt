@@ -118,11 +118,11 @@ private fun DownloadActions(x: OfflineItem, close: () -> Unit, play: (OfflineIte
             when (live.status) {
                 OfflineItem.Status.DONE -> ListRow("Play", { close(); play(live) }, Modifier.rememberFocus("dla:play", default = true))
                 OfflineItem.Status.PAUSED, OfflineItem.Status.FAILED ->
-                    ListRow(if (live.status == OfflineItem.Status.FAILED) "Retry" else "Resume", { close(); downloads.resume(live.id) },
+                    ListRow(if (live.status == OfflineItem.Status.FAILED) "Try again" else "Resume", { close(); downloads.resume(live.id) },
                         Modifier.rememberFocus("dla:resume", default = true), detail = live.message)
                 else -> ListRow("Pause", { close(); downloads.pause(live.id) }, Modifier.rememberFocus("dla:pause", default = true), detail = status(live))
             }
-            ListRow(if (live.status == OfflineItem.Status.DONE) "Remove Download" else "Cancel Download", { close(); downloads.remove(live.id) })
+            ListRow(if (live.status == OfflineItem.Status.DONE) "Remove download" else "Cancel download", { close(); downloads.remove(live.id) })
         }
     }
 }

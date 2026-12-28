@@ -127,7 +127,7 @@ fun Modifier.rememberFocus(key: String, default: Boolean = false): Modifier {
             runCatching { fr.requestFocus() }
         }
     }
-    return this.focusRequester(fr).onFocusChanged { if (it.isFocused) nav.focus[route] = key }
+    return this.focusRequester(fr).onFocusChanged { if (it.isFocused && !nav.placing) nav.focus[route] = key }
 }
 
 // Images

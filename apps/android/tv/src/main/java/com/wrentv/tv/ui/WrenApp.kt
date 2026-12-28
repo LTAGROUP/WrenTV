@@ -222,7 +222,9 @@ private fun Main(state: AppState, nav: Navigator) {
     LaunchedEffect(route, anyFocus) {
         while (!anyFocus) {
             delay(400)
+            nav.placing = true
             runCatching { page.requestFocus() }
+            nav.placing = false
         }
     }
     CompositionLocalProvider(LocalTopBar provides bar, LocalRouteKey provides route.key, LocalAmbient provides ambient) {
