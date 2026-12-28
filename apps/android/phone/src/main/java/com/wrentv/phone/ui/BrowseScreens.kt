@@ -1,148 +1,117 @@
 package com.wrentv.phone.ui
 
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridScope
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.outlined.CollectionsBookmark
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CollectionsBookmark
-import androidx.compose.material.icons.rounded.FilterList
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.Sell
-import androidx.compose.material.icons.rounded.Tv
-import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.wrentv.tv.data.CatalogPage
-import com.wrentv.tv.data.CollectionPager
-import com.wrentv.tv.data.key
 import com.wrentv.tv.data.GenreCount
 import com.wrentv.tv.data.Item
 import com.wrentv.tv.data.Library
 import com.wrentv.tv.data.TitleView
 import com.wrentv.tv.data.WrenCollection
+import com.wrentv.tv.ui.Capsule
+import com.wrentv.tv.data.CollectionPager
+import com.wrentv.tv.ui.Press
+import com.wrentv.tv.ui.Symbol
+import com.wrentv.tv.ui.Words
 import kotlinx.coroutines.CancellationException
-import java.time.format.DateTimeFormatter
-import java.time.LocalDate
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.layout.width
+import kotlinx.coroutines.launch
 
-/** A grid of cards filling the width, iPhone-style. */
-@Composable
-fun CardGrid(content: LazyGridScope.() -> Unit) {
-    val m = metrics()
-    LazyVerticalGrid(
-        GridCells.Adaptive(m.gridMin), Modifier.fillMaxSize(), rememberLazyGridState(),
-        contentPadding = PaddingValues(m.gutter),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(18.dp),
-        content = content,
-    )
-}
+private val Failed: Modifier = Modifier.fillMaxWidth().padding(top = 80.dp)
 
-fun LazyGridScope.fullWidth(content: @Composable () -> Unit) = item(span = { GridItemSpan(maxLineSpan) }) { content() }
-
-/** A dropdown of choices behind an icon in the top bar. */
-@Composable
-fun <T> PickerMenu(icon: ImageVector, label: String, options: List<Pair<T, String>>, selected: T, pick: (T) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        IconButton({ open = true }) { Icon(icon, label) }
-        DropdownMenu(open, { open = false }) {
-            options.forEach { (v, name) ->
-                DropdownMenuItem({ Text(name) }, { open = false; pick(v) }, trailingIcon = { if (v == selected) Icon(Icons.Rounded.Check, null) })
-            }
-        }
-    }
-}
-
-/** Movies or TV Shows when the server streams: TMDB's whole catalog, loading more as you scroll. */
+/** Everything on TMDB, loading more as you scroll. */
 @Composable
 fun CatalogScreen(type: String) {
     val state = LocalAppState.current
+    val nav = LocalNavigator.current
     val label = if (type == "show") "TV Shows" else "Movies"
     var sort by rememberSaveable { mutableStateOf(state.store.string("catalogSort", "popular")) }
     var genre by rememberSaveable(type) { mutableStateOf<Int?>(null) }
-    var genres by remember { mutableStateOf<List<CatalogPage.Genre>>(emptyList()) }
-    var titles by remember(type, sort, genre) { mutableStateOf<List<TitleView>>(emptyList()) }
-    var page by remember(type, sort, genre) { mutableStateOf(0) }
-    var total by remember(type, sort, genre) { mutableStateOf(1) }
+    // What it had loaded, so coming back is where it was.
+    val key = "catalog:$type:$sort:$genre"
+    @Suppress("UNCHECKED_CAST")
+    val had = remember(key) { nav.kept[key] as? Triple<List<TitleView>, Int, Int> }
+    @Suppress("UNCHECKED_CAST")
+    var genres by remember(type) { mutableStateOf(nav.kept["genres:$type"] as? List<CatalogPage.Genre> ?: emptyList()) }
+    var titles by remember(key) { mutableStateOf(had?.first ?: emptyList()) }
+    var page by remember(key) { mutableIntStateOf(had?.second ?: 0) }
+    var total by remember(key) { mutableIntStateOf(had?.third ?: 1) }
+    var want by remember(key) { mutableIntStateOf(maxOf(page, 1)) }
     var loading by remember { mutableStateOf(false) }
     var enabled by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var want by remember(type, sort, genre) { mutableStateOf(1) }
-
-    LaunchedEffect(type, sort, genre, want, state.api) {
+    var error by remember(key) { mutableStateOf<String?>(null) }
+    LaunchedEffect(key, want, state.api) {
         val api = state.api ?: return@LaunchedEffect
         if (page >= total || page >= want) return@LaunchedEffect
         loading = true
         try {
             val res = api.catalog(type, sort, genre, page + 1)
             enabled = res.enabled
-            if (res.genres.isNotEmpty()) genres = res.genres
+            if (res.genres.isNotEmpty()) { genres = res.genres; nav.kept["genres:$type"] = res.genres }
             val seen = titles.map { it.id }.toHashSet()
             titles = titles + res.items.filter { seen.add(it.id) }
             page = res.page
             total = res.totalPages
+            nav.kept[key] = Triple(titles, page, total)
             error = null
         } catch (e: CancellationException) {
             throw e
@@ -151,26 +120,22 @@ fun CatalogScreen(type: String) {
         }
         loading = false
     }
-
-    Page(label, genres.firstOrNull { it.id == genre }?.name, actions = {
-        PickerMenu(Icons.Rounded.Sell, "Genre", listOf<Pair<Int?, String>>(null to "All genres") + genres.map { it.id to it.name }, genre) { genre = it }
-        PickerMenu(Icons.AutoMirrored.Rounded.Sort, "Sort", listOf("popular" to "Popular", "top_rated" to "Top Rated", "new" to "Newest"), sort) {
-            sort = it; state.store.setString("catalogSort", it)
-        }
-    }) {
-        CardGrid {
-            items(titles, { it.id }) { v ->
-                TitleCard(v)
-                if (v.id == titles.lastOrNull()?.id) LaunchedEffect(v.id) { want = page + 1 }
-            }
-            when {
-                loading -> fullWidth { Loading(Modifier.fillMaxWidth().padding(vertical = if (titles.isEmpty()) 200.dp else 24.dp)) }
-                !enabled -> fullWidth {
-                    EmptyState(Icons.Rounded.AutoAwesome, "$label need TMDB",
-                        if (state.isAdmin) "Add a TMDB API key in the server's web console." else "The server owner hasn't set up TMDB yet.")
+    val grid = androidx.compose.runtime.key(sort, genre) { rememberLazyGridState() }
+    NearEnd(grid, titles.size) { if (!loading) want = page + 1 }
+    Page("All $label") {
+        CardGrid(grid) {
+            fullWidth("chips") {
+                ChipRow(Modifier.wide(metrics().gutter)) {
+                    ChipMenu(Icons.Rounded.Category, listOf<Pair<Int?, String>>(null to "All genres") + genres.map { it.id to it.name }, genre) { genre = it }
+                    ChipMenu(Icons.AutoMirrored.Rounded.Sort, listOf("popular" to "Popular", "top_rated" to "Top rated", "new" to "Newest"), sort) { sort = it; state.store.setString("catalogSort", it) }
                 }
-                error != null && titles.isEmpty() -> fullWidth { EmptyState(Icons.Rounded.Warning, "Couldn't load", error) }
-                titles.isEmpty() -> fullWidth { EmptyState(Icons.Rounded.Movie, "Nothing matches") }
+            }
+            items(titles, { it.id }) { TitleCard(it) }
+            when {
+                loading || (titles.isEmpty() && page == 0 && error == null) -> fullWidth { Loading(Modifier.fillMaxWidth().padding(vertical = if (titles.isEmpty()) 160.dp else 24.dp)) }
+                !enabled -> fullWidth { EmptyState(Icons.Rounded.AutoAwesome, "$label need TMDB", if (state.isAdmin) "Add a TMDB API key in the server’s web console." else "The server owner hasn’t set up TMDB yet.", Failed) }
+                error != null && titles.isEmpty() -> fullWidth { EmptyState(Icons.Rounded.WifiOff, "Couldn’t load", error, Failed) }
+                titles.isEmpty() -> fullWidth { EmptyState(Icons.Outlined.Movie, "Nothing matches", null, Failed) }
             }
         }
     }
@@ -182,255 +147,274 @@ fun LibrariesScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
     Page("Library") {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
-            items(state.libraries, { it.id }) { lib ->
-                NavRow(if (lib.type == "shows") Icons.Rounded.Tv else Icons.Rounded.Movie, lib.name, lib.itemCount?.toString()) { nav.push(Route.LibraryPage(lib)) }
-            }
-            if (state.libraries.isEmpty()) item { EmptyState(Icons.Rounded.Folder, "No libraries", "Ask the server owner to share a library.") }
+        if (state.libraries.isEmpty()) EmptyState(Icons.Outlined.Folder, "No libraries", "Ask the server owner to share a library.")
+        else SettingsList {
+            item { RowCard { state.libraries.forEachIndexed { i, lib -> LinkRow(lib.name, if (lib.type == "shows") Icons.Outlined.Tv else Icons.Outlined.Movie, lib.itemCount?.toString(), line = i > 0) { nav.push(Route.LibraryPage(lib)) } } } }
         }
     }
 }
 
-@Composable
-fun SectionHeader(text: String) {
-    Text(text.uppercase(), Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 6.dp), color = Wren.secondary, style = MaterialTheme.typography.labelMedium)
+private val SortOptions = listOf("title" to "Title", "added" to "Recently added", "year" to "Newest", "year_asc" to "Oldest", "rating" to "Top rated")
+
+/** What a title files under: "The Matrix" is an M. */
+private val Item.letter: Char get() {
+    val t = title.trim().replace(Regex("^(the|a|an)\\s+", RegexOption.IGNORE_CASE), "")
+    return t.firstOrNull()?.uppercaseChar()?.takeIf { it in 'A'..'Z' } ?: '#'
 }
 
-@Composable
-fun NavRow(icon: ImageVector?, title: String, value: String? = null, tint: Color = Color.White, onClick: (() -> Unit)?) {
-    Row(
-        Modifier.fillMaxWidth().clickable(enabled = onClick != null) { onClick?.invoke() }.padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        if (icon != null) Icon(icon, null, tint = if (tint == Color.White) Wren.ember else tint)
-        Text(title, Modifier.weight(1f), color = tint, style = MaterialTheme.typography.bodyLarge)
-        if (value != null) Text(value, color = Wren.secondary)
-        if (tint == Color.White && onClick != null) Icon(Icons.Rounded.ChevronRight, null, tint = Wren.secondary)
-    }
-}
-
-private val SortOptions = listOf("title" to "Title", "added" to "Recently added", "year" to "Year (newest)", "year_asc" to "Year (oldest)", "rating" to "Rating")
-
-/** One library's titles, with sort, genre and unwatched filters. */
+/** One library: its titles, its collections or its genres. */
 @Composable
 fun LibraryScreen(library: Library) {
-    val state = LocalAppState.current
-    var sort by rememberSaveable { mutableStateOf(state.store.string("librarySort", "title")) }
-    var genre by rememberSaveable { mutableStateOf<String?>(null) }
-    var unwatched by rememberSaveable { mutableStateOf(false) }
-    var genres by remember { mutableStateOf<List<GenreCount>>(emptyList()) }
-    var items by remember { mutableStateOf<List<Item>?>(null) }
-    LaunchedEffect(library.id) { genres = runCatching { state.api?.genres(library.id) }.getOrNull().orEmpty() }
-    LaunchedEffect(library.id, sort, genre, unwatched, state.refreshTick) {
-        runCatching { state.api?.items(library.id, sort, genre, unwatched) }.getOrNull()?.let { items = it.items }
-    }
-    val list = items
-    Page(library.name, list?.let { "${it.size} ${if (library.type == "shows") "shows" else "movies"}" }, actions = {
-        IconButton({ unwatched = !unwatched }) { Icon(if (unwatched) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, "Unwatched only") }
-        PickerMenu(Icons.Rounded.FilterList, "Genre", listOf<Pair<String?, String>>(null to "All genres") + genres.map { it.genre to it.genre }, genre) { genre = it }
-        PickerMenu(Icons.AutoMirrored.Rounded.Sort, "Sort", SortOptions, sort) { sort = it; state.store.setString("librarySort", it) }
-    }) {
-        if (list == null) Loading()
-        else CardGrid {
-            items(list, { it.id }) { PosterCard(it) }
-            if (list.isEmpty()) fullWidth { EmptyState(Icons.Rounded.Movie, "Nothing here", if (unwatched) "Everything here has been watched." else null) }
-        }
-    }
-}
-
-/** The movies and shows saved for later, newest added first: a banner of them, the page's choices, then a row of each. */
-@Composable
-fun WatchlistScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val m = metrics()
-    var items by remember { mutableStateOf<List<Item>?>(null) }
+    val word = if (library.type == "shows") "shows" else "movies"
+    var part by rememberSaveable { mutableStateOf("titles") }
+    var sort by rememberSaveable { mutableStateOf(state.store.string("librarySort", "title")) }
+    var genre by rememberSaveable { mutableStateOf<String?>(null) }
+    var unwatched by rememberSaveable { mutableStateOf(false) }
+    var find by rememberSaveable { mutableStateOf("") }
+    var genres by remember { mutableStateOf<List<GenreCount>?>(null) }
+    var collections by remember { mutableStateOf<List<WrenCollection>?>(null) }
+    val key = "library:${library.id}"
+    @Suppress("UNCHECKED_CAST")
+    var items by remember { mutableStateOf(nav.kept[key] as? List<Item>) }
     var error by remember { mutableStateOf<String?>(null) }
-    var kind by rememberSaveable { mutableStateOf("") }
-    // Saved to the account; what this device last knew shows until the server answers.
-    var hideWatched by remember { mutableStateOf(state.store.bool("watchlistHideWatched", true)) }
-    LaunchedEffect(state.user?.id) {
-        runCatching { state.api?.prefs() }.getOrNull()?.let { hideWatched = it.hideWatched; state.store.setBool("watchlistHideWatched", it.hideWatched) }
+    LaunchedEffect(library.id, state.api) { genres = runCatching { state.api?.genres(library.id) }.getOrNull().orEmpty() }
+    LaunchedEffect(library.id, state.refreshTick, state.api) { collections = runCatching { state.api?.collections(library.id) }.getOrNull().orEmpty() }
+    LaunchedEffect(library.id, sort, genre, unwatched, state.refreshTick, state.api) {
+        try { items = state.api?.items(library.id, sort, genre, unwatched)?.items; items?.let { nav.kept[key] = it }; error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { if (items == null) error = e.message }
     }
-    LaunchedEffect(state.refreshTick, state.api) {
-        try { items = state.api?.watchlist().orEmpty(); error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { if (items == null) error = e.message }
-    }
-    val shown = items?.filter { (!hideWatched || !it.isWatched) && (kind.isEmpty() || (it.kind == "movie") == (kind == "movie")) }
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(24.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-            item("hero") {
-                val withArt = shown.orEmpty().filter { it.backdropPath != null }.take(10)
-                val slides = withArt.map { Slide(it.id, it.backdropPath, it.logoPath, it.displayTitle, listOfNotNull(it.year?.toString(), if (it.kind == "movie") "Movie" else "TV Show").joinToString(" · "), it.overview) }
-                    .ifEmpty { listOf(Slide("watchlist", null, null, "Watchlist", "", "Movies and shows you saved for later.")) }
-                Hero("WATCHLIST", slides) { i -> withArt.getOrNull(i)?.let { t -> GlassButton("Details", Icons.Rounded.Info, { nav.push(Route.Detail(t.id, t)) }) } }
-            }
-            item("chips") {
-                ChipRow {
-                    listOf("" to "All", "movie" to "Movies", "show" to "TV Shows").forEach { (k, name) -> Chip(name, kind == k) { kind = k } }
-                    Chip("Hide watched", hideWatched) {
-                        val v = !hideWatched
-                        hideWatched = v
-                        state.store.setBool("watchlistHideWatched", v)
-                        scope.launch { runCatching { state.api?.setHideWatched(v) } }
+    val list = items?.filter { find.isBlank() || it.title.contains(find.trim(), true) }
+    val grid = rememberLazyGridState()
+    val letters = part == "titles" && sort == "title" && find.isBlank() && (list?.size ?: 0) > 30
+    Page(library.name) {
+        val parts = listOfNotNull("titles" to if (library.type == "shows") "TV Shows" else "Movies", ("collections" to "Collections").takeIf { !collections.isNullOrEmpty() }, ("genres" to "Genres").takeIf { !genres.isNullOrEmpty() })
+        CardGrid(grid, min = when (part) { "titles" -> m.gridMin; "collections" -> CollectionMin; else -> 150.dp }) {
+            if (parts.size > 1) fullWidth("parts") { Box(Modifier.fillMaxWidth(), contentAlignment = if (m.compact) Alignment.Center else Alignment.CenterStart) { Segments(parts, part) { part = it } } }
+            if (part == "titles") {
+                fullWidth("find") { FindField("Find in ${items?.size ?: ""} $word".replace("  ", " "), find, { find = it }, if (m.compact) Modifier.fillMaxWidth() else Modifier.width(420.dp)) }
+                fullWidth("chips") {
+                    ChipRow(Modifier.wide(m.gutter)) {
+                        ChipMenu(Icons.Rounded.Category, listOf<Pair<String?, String>>(null to "All genres") + genres.orEmpty().map { it.genre to "${it.genre} (${it.count})" }, genre) { genre = it }
+                        ChipMenu(Icons.AutoMirrored.Rounded.Sort, SortOptions, sort) { sort = it; state.store.setString("librarySort", it) }
+                        Chip("Hide watched", unwatched, Icons.Rounded.VisibilityOff) { unwatched = !unwatched }
                     }
                 }
-            }
-            val pad = Modifier.fillMaxWidth().padding(top = 40.dp)
-            when {
-                shown == null && error != null -> item { EmptyState(Icons.Rounded.Warning, "Couldn't load", error, pad) }
-                shown == null -> item { Loading(pad) }
-                items.isNullOrEmpty() -> item { EmptyState(Icons.Rounded.BookmarkBorder, "Your watchlist is empty", "Add movies and shows from their pages to find them here.", pad) }
-                shown.isEmpty() && hideWatched -> item { EmptyState(Icons.Rounded.BookmarkBorder, "You've watched everything", "Turn off Hide watched to see it all.", pad) }
-                shown.isEmpty() -> item { EmptyState(Icons.Rounded.BookmarkBorder, "Nothing here yet", "Show All to see the rest of your watchlist.", pad) }
-                else -> listOf("Movies" to shown.filter { it.kind == "movie" }, "TV Shows" to shown.filter { it.kind != "movie" }).forEach { (title, list) ->
-                    if (list.isNotEmpty()) item(title) {
-                        Shelf(title, "${list.size}") { items(list, { it.id }) { PosterCard(it, width = m.poster, onWatchlist = true) } }
+                when {
+                    list == null && error != null -> fullWidth { EmptyState(Icons.Rounded.WifiOff, "Couldn’t load", error, Failed) }
+                    list == null -> fullWidth { Loading(Modifier.fillMaxWidth().padding(top = 120.dp)) }
+                    list.isEmpty() -> fullWidth {
+                        EmptyState(if (find.isNotBlank()) Icons.Rounded.Search else Icons.Outlined.Movie, if (find.isNotBlank()) "Nothing called “${find.trim()}”" else "Nothing here", if (unwatched) "Everything here has been watched." else null, Failed)
                     }
+                    else -> items(list, { it.id }) { PosterCard(it) }
                 }
-            }
+            } else if (part == "collections") items(collections.orEmpty(), { it.id }) { CollectionTile(it) }
+            else items(genres.orEmpty(), { it.genre }) { GenreTile(it, library.id) }
         }
-        FloatingBack()
+        if (letters && list != null) LetterBar(list) { i -> scope.launch { grid.scrollToItem(i + if (parts.size > 1) 3 else 2) } }
     }
 }
 
-/** Every collection, a shelf per kind: the server's own, franchises, lists, charts and smart collections. */
+/** The alphabet down the side: sliding over it jumps through the titles. */
 @Composable
-fun CollectionsScreen() {
-    val state = LocalAppState.current
-    var list by remember { mutableStateOf<List<WrenCollection>?>(null) }
-    LaunchedEffect(state.refreshTick, state.api) { list = runCatching { state.api?.collections() }.getOrNull().orEmpty() }
-    Page("Collections") {
-        val l = list
-        if (l == null) Loading()
-        else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
-            // The server's order already puts the groups in theirs.
-            l.groupBy { it.group ?: "Collections" }.forEach { (group, cs) ->
-                item(group) {
-                    Shelf(group, "${cs.size} collection${if (cs.size == 1) "" else "s"}") {
-                        items(cs, { it.id }) { CollectionTile(it) }
-                    }
-                }
-            }
-            if (l.isEmpty()) item { EmptyState(Icons.Rounded.CollectionsBookmark, "No collections yet") }
-        }
+private fun BoxScope.LetterBar(list: List<Item>, go: (Int) -> Unit) {
+    val starts = remember(list) { list.withIndex().groupBy { it.value.letter }.mapValues { it.value.first().index }.toSortedMap(compareBy { if (it == '#') '0' else it }) }
+    val letters = starts.keys.toList()
+    var at by remember { mutableStateOf<Char?>(null) }
+    fun pick(y: Float, height: Int) {
+        val c = letters[(y / height * letters.size).toInt().coerceIn(0, letters.lastIndex)]
+        if (c != at) { at = c; go(starts.getValue(c)) }
     }
+    Column(
+        Modifier.align(Alignment.CenterEnd).width(18.dp).semantics { contentDescription = "Jump to a letter" }
+            .pointerInput(letters) { detectVerticalDragGestures(onDragStart = { pick(it.y, size.height) }, onDragEnd = { at = null }, onDragCancel = { at = null }) { c, _ -> pick(c.position.y, size.height) } },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        letters.forEach { c -> Box(Modifier.clickable(null, null, onClickLabel = "Go to $c") { go(starts.getValue(c)) }.fillMaxWidth().padding(vertical = 1.5.dp), contentAlignment = Alignment.Center) { Words("$c", 10.5.sp, weight = FontWeight.Bold, color = Wren.emberText) } }
+    }
+    at?.let { Box(Modifier.align(Alignment.Center).background(MenuGround, RoundedCornerShape(18.dp)).padding(horizontal = 26.dp, vertical = 14.dp)) { Words("$it", 44.sp, heading = true) } }
 }
 
-/** A collection's wide tile: its artwork with the name over it. */
+private val WatchlistSorts = listOf("added" to "Recently added", "title" to "Title", "year" to "Year")
+
+/** The movies and shows saved for later. */
 @Composable
-fun CollectionTile(c: WrenCollection) {
+fun WatchlistScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
     val m = metrics()
-    Column(Modifier.width(m.landscape).clickable { nav.push(Route.Collection(c.id, c.name)) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
-            RemoteImage(state.api?.imageUrl(c.backdropPath ?: c.posterPath, "w780"), Modifier.fillMaxSize())
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.8f))))
-            Text(c.name, Modifier.align(Alignment.BottomStart).padding(12.dp), fontWeight = FontWeight.Bold, maxLines = 2,
-                style = MaterialTheme.typography.titleMedium)
-            if (c.active == false) Badge("OUT OF SEASON", Color.Black.copy(alpha = 0.7f), Modifier.align(Alignment.TopStart))
+    @Suppress("UNCHECKED_CAST")
+    var items by remember { mutableStateOf(nav.kept["watchlist"] as? List<Item>) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var sort by remember { mutableStateOf(state.store.string("watchlistSort", "added")) }
+    // Saved to the account; what this device last knew shows until the server answers.
+    var hideWatched by remember { mutableStateOf(state.store.bool("watchlistHideWatched", true)) }
+    LaunchedEffect(state.user?.id) { runCatching { state.api?.prefs() }.getOrNull()?.let { hideWatched = it.hideWatched; state.store.setBool("watchlistHideWatched", it.hideWatched) } }
+    LaunchedEffect(state.refreshTick, state.api) {
+        try { items = state.api?.watchlist().orEmpty().also { nav.kept["watchlist"] = it }; error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { if (items == null) error = e.message }
+    }
+    val shown = items?.filter { !hideWatched || !it.isWatched }?.let { l -> when (sort) { "title" -> l.sortedBy { it.title.lowercase() }; "year" -> l.sortedByDescending { it.year ?: 0 }; else -> l } }
+    Page("Watchlist", shown?.takeIf { it.isNotEmpty() }?.let { "${it.size} title${if (it.size == 1) "" else "s"}" }) {
+        PullDown({ state.refreshTick++ }) {
+            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(26.dp), contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp)) {
+                item("chips") {
+                    ChipRow {
+                        Chip("Hide watched", hideWatched, Icons.Rounded.VisibilityOff) {
+                            val v = !hideWatched
+                            hideWatched = v
+                            state.store.setBool("watchlistHideWatched", v)
+                            state.scope.launch { runCatching { state.api?.setHideWatched(v) } }
+                        }
+                        ChipMenu(Icons.AutoMirrored.Rounded.Sort, WatchlistSorts, sort) { sort = it; state.store.setString("watchlistSort", it) }
+                    }
+                }
+                when {
+                    shown == null && error != null -> item { EmptyState(Icons.Rounded.WifiOff, "Couldn’t load", error, Failed) }
+                    shown == null -> item { Loading(Failed) }
+                    items.isNullOrEmpty() -> item { EmptyState(Icons.Rounded.BookmarkBorder, "Your watchlist is empty", "Add movies and shows from their pages to find them here.", Failed) }
+                    shown.isEmpty() -> item { EmptyState(Icons.Rounded.BookmarkBorder, "You’ve watched everything", "Turn off Hide watched to see it all.", Failed) }
+                    else -> listOf("Movies" to shown.filter { it.kind == "movie" }, "TV Shows" to shown.filter { it.kind != "movie" }).forEach { (title, list) ->
+                        if (list.isNotEmpty()) item(title) { Shelf(title, "${list.size}") { items(list, { it.id }) { PosterCard(it, width = m.poster, onWatchlist = true) } } }
+                    }
+                }
+            }
         }
-        Text("${c.itemCount ?: 0} title${if (c.itemCount == 1) "" else "s"}", color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
     }
 }
 
+private val CollectionMin: Dp @Composable get() = if (metrics().compact) 280.dp else 230.dp
+
+/** Every collection: lists and charts, then franchises. */
 @Composable
-private fun Badge(text: String, color: Color, modifier: Modifier = Modifier) {
-    Text(text, modifier.padding(8.dp).clip(RoundedCornerShape(6.dp)).background(color).padding(horizontal = 8.dp, vertical = 3.dp),
-        fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall, color = Color.White)
+fun CollectionsScreen() {
+    val state = LocalAppState.current
+    val nav = LocalNavigator.current
+    @Suppress("UNCHECKED_CAST")
+    var list by remember { mutableStateOf(nav.kept["collections"] as? List<WrenCollection>) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.refreshTick, state.api) {
+        try { list = state.api?.collections()?.also { nav.kept["collections"] = it }; error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { if (list == null) error = e.message }
+    }
+    Page("Collections") {
+        val l = list
+        if (l == null) { if (error != null) EmptyState(Icons.Rounded.WifiOff, "Couldn’t load", error) else Loading() }
+        else if (l.isEmpty()) EmptyState(Icons.Outlined.CollectionsBookmark, "No collections yet")
+        else CardGrid(min = CollectionMin) {
+            val (films, lists) = l.partition { it.group == "Franchises" }
+            listOf("Lists and charts" to lists, "Franchises" to films).forEach { (name, cs) ->
+                if (cs.isEmpty()) return@forEach
+                if (lists.isNotEmpty() && films.isNotEmpty()) fullWidth(name) { Words(name, 20.sp, Modifier.padding(top = 6.dp), heading = true) }
+                items(cs, { it.id }) { CollectionTile(it) }
+            }
+        }
+    }
 }
 
-/**
- * A collection under its artwork, like the other pages: one shelf in its
- * order, loaded a page at a time as it scrolls toward the end.
- */
+/** A collection's wide tile: three of its posters fanned over its artwork. */
+@Composable
+fun CollectionTile(c: WrenCollection, width: Dp? = null) {
+    val state = LocalAppState.current
+    val nav = LocalNavigator.current
+    val shape = RoundedCornerShape(12.dp)
+    Press({ nav.push(Route.Collection(c.id, c.name)) }, if (width != null) Modifier.width(width) else Modifier.fillMaxWidth(), shape, label = c.name, ring = false) {
+        Column(Modifier.fillMaxWidth()) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(shape).background(Wren.surfaceHigh).border(1.dp, Color.White.copy(alpha = 0.08f), shape), contentAlignment = Alignment.Center) {
+                (c.backdropPath ?: c.posterPath)?.let { RemoteImage(state.api?.imageUrl(it, "w500"), Modifier.fillMaxSize()) }
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Wren.background.copy(alpha = 0.35f), Wren.background.copy(alpha = 0.7f)))))
+                val posters = c.posters.orEmpty().take(3)
+                // The first in the middle, over the other two.
+                posters.withIndex().reversed().forEach { (i, p) ->
+                    val side = if (posters.size == 1) 0 else intArrayOf(0, -1, 1)[i]
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            RemoteImage(state.api?.imageUrl(p, "w300"), Modifier.offset(x = maxWidth * 0.19f * side, y = if (side == 0) 0.dp else 6.dp).rotate(7f * side)
+                                .width(maxWidth * if (side == 0) 0.25f else 0.22f).aspectRatio(2f / 3f).shadow(8.dp, RoundedCornerShape(6.dp)).clip(RoundedCornerShape(6.dp)), ground = Wren.surfaceHigh)
+                        }
+                    }
+                }
+                if (c.active == false) CardTag("Out of season", Modifier.align(Alignment.TopStart).padding(9.dp), quiet = true)
+            }
+            Words(c.name, 15.sp, Modifier.padding(top = 7.dp), weight = FontWeight.Medium, lines = 1)
+            c.itemCount?.takeIf { it > 0 }?.let { Words("$it title${if (it == 1) "" else "s"}", 13.sp, color = Wren.secondary) }
+        }
+    }
+}
+
+private val CollectionSorts = listOf("" to "Collection order", "title" to "Title", "year" to "Newest", "year_asc" to "Oldest", "rating" to "Top rated", "added" to "Recently added")
+
+/** A collection under its artwork, loaded a page at a time as it scrolls. */
 @Composable
 fun CollectionScreen(id: String, name: String) {
     val state = LocalAppState.current
     val m = metrics()
+    val acts = rememberActs()
+    val scope = rememberCoroutineScope()
     var sort by rememberSaveable { mutableStateOf("") }
+    var opening by remember { mutableStateOf(false) }
     val pager = remember(id, sort) { CollectionPager.of(id, sort) }
     val api = state.api
     LaunchedEffect(pager, state.refreshTick, api) { api?.let { pager.start(it, state.scope, state.refreshTick) } }
-    val shelf = rememberLazyListState()
+    val grid = rememberLazyGridState()
     LaunchedEffect(pager, api) {
-        snapshotFlow { shelf.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last ->
-            if (last >= 0 && api != null) pager.near(last, api, state.scope)
-        }
+        snapshotFlow { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last -> if (last >= 0 && api != null) pager.near(last, api, state.scope) }
     }
     val c = pager.collection
     val entries = pager.entries
+    val playable = entries.filter { !it.coming && (it.item != null || state.canStream) }
+    GridArtwork(grid)
+    fun start(t: TitleView) { scope.launch { opening = true; acts.play(t); opening = false } }
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(24.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-            item("hero") {
-                val meta = listOfNotNull(pager.countLabel.ifEmpty { null }, c?.kindLabel).joinToString(" · ")
-                val about = c?.syncError?.takeIf { it.isNotEmpty() && state.isAdmin } ?: c?.description?.ifEmpty { null }
-                val slides = listOf(Slide(id, c?.backdropPath ?: entries.firstOrNull { it.backdropPath != null }?.backdropPath, null, c?.name ?: name, meta, about))
-                Hero("COLLECTION", slides) { SortButton(CollectionSorts, sort) { sort = it } }
-            }
-            when {
-                entries.isEmpty() && pager.error != null -> item { EmptyState(Icons.Rounded.Warning, "Couldn't load", pager.error) }
-                entries.isEmpty() && !pager.done -> item { Loading(Modifier.fillMaxWidth().padding(top = 60.dp)) }
-                entries.isEmpty() -> item { EmptyState(Icons.Rounded.Warning, "Nothing in this collection yet") }
-                else -> item("shelf:$sort") {
-                    Shelf(c?.name ?: name, pager.total.takeIf { it > 0 }?.toString(), state = shelf) {
-                        items(entries, { it.key }) { t -> TitleCard(t, width = m.poster) }
-                        if (pager.error != null && api != null) item("retry") {
-                            Column(Modifier.width(m.poster).clickable { pager.retry(api, state.scope) }) {
-                                Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(Wren.surface), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.Refresh, "Retry", tint = Wren.secondary)
-                                }
-                                Text("Couldn't load more", color = Wren.secondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-                            }
-                        }
+        CardGrid(grid, top = 0.dp) {
+            fullWidth("hero") {
+                HeroBox(c?.backdropPath ?: entries.firstOrNull { it.backdropPath != null }?.backdropPath, Modifier.wide(m.gutter), small = true) {
+                    Eyebrow(c?.group?.removeSuffix("s") ?: "Collection")
+                    Words(c?.name ?: name, m.heroTitle.sp, heading = true, lines = 3, align = heroAlign())
+                    listOfNotNull(pager.countLabel.ifEmpty { null }, c?.kindLabel).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { Words(it, 15.sp, Modifier.padding(top = 10.dp), color = Wren.cream.copy(alpha = 0.8f), align = heroAlign()) }
+                    c?.description?.takeIf { it.isNotEmpty() }?.let { Words(it, 15.sp, Modifier.padding(top = 8.dp), color = Wren.cream.copy(alpha = 0.86f), lines = 3, align = heroAlign()) }
+                    c?.syncError?.takeIf { it.isNotEmpty() && state.isAdmin }?.let { Words(it, 13.sp, Modifier.padding(top = 8.dp), color = Wren.warn, lines = 3, align = heroAlign()) }
+                    if (playable.isNotEmpty()) Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PlayButton("Play first", { start(playable.first()) }, busy = opening)
+                        GlassButton("Shuffle", { start(playable.random()) }, Icons.Rounded.Shuffle)
                     }
                 }
+            }
+            if (entries.size > 1 || sort.isNotEmpty()) fullWidth("sort") { Row { ChipMenu(Icons.AutoMirrored.Rounded.Sort, CollectionSorts, sort) { sort = it } } }
+            items(entries.size, { entries[it].id }) { i -> TitleCard(entries[i]) }
+            when {
+                entries.isEmpty() && pager.error != null -> fullWidth { EmptyState(Icons.Rounded.WifiOff, "Couldn’t load", pager.error, Failed) }
+                pager.error != null && api != null -> fullWidth { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Capsule("Load the rest", { pager.retry(api, state.scope) }) } }
+                !pager.done -> fullWidth { Loading(Modifier.fillMaxWidth().padding(top = if (entries.isEmpty()) 60.dp else 0.dp, bottom = 24.dp)) }
+                entries.isEmpty() -> fullWidth { EmptyState(Icons.Outlined.CollectionsBookmark, "Nothing in this collection yet", null, Failed) }
             }
         }
         FloatingBack()
     }
 }
 
-private val CollectionSorts = listOf(
-    "" to "Collection order", "title" to "Title", "year" to "Year (newest)",
-    "year_asc" to "Year (oldest)", "rating" to "Rating", "added" to "Recently added",
-)
-
-/** The hero's button for how a collection is shown. */
+/** Lets the menu stay clear over the artwork at the top of a grid. */
 @Composable
-private fun SortButton(sorts: List<Pair<String, String>>, sort: String, pick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        GlassButton(sorts.firstOrNull { it.first == sort }?.second ?: "Collection order", Icons.AutoMirrored.Rounded.Sort, { open = true })
-        DropdownMenu(open, { open = false }) {
-            sorts.forEach { (v, l) ->
-                DropdownMenuItem({ Text(l) }, { open = false; pick(v) }, trailingIcon = { if (v == sort) Icon(Icons.Rounded.Check, null) })
-            }
-        }
-    }
+private fun GridArtwork(grid: LazyGridState) {
+    val scroll = LocalPageScroll.current
+    val far = with(androidx.compose.ui.platform.LocalDensity.current) { 220.dp.toPx() }
+    val solid = remember(grid) { androidx.compose.runtime.derivedStateOf { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > far } }
+    androidx.compose.runtime.DisposableEffect(solid) { scroll.pages += solid; onDispose { scroll.pages -= solid } }
 }
 
+/** A genre's artwork with its name over it. */
 @Composable
-fun GenresScreen(libraryId: String?) {
+private fun GenreTile(g: GenreCount, libraryId: String?) {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    var list by remember { mutableStateOf<List<GenreCount>?>(null) }
-    LaunchedEffect(libraryId, state.api) { list = runCatching { state.api?.genres(libraryId) }.getOrNull().orEmpty() }
-    Page("Genres") {
-        val l = list
-        if (l == null) Loading()
-        else LazyVerticalGrid(GridCells.Adaptive(160.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(l, { it.genre }) { g ->
-                Box(Modifier.aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).clickable { nav.push(Route.Genre(g.genre, libraryId)) }) {
-                    RemoteImage(state.api?.imageUrl(g.backdropPath, "w500"), Modifier.fillMaxSize())
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f)))))
-                    Column(Modifier.align(Alignment.BottomStart).padding(10.dp)) {
-                        Text(g.genre, fontWeight = FontWeight.Bold)
-                        Text("${g.count} titles", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+    val shape = RoundedCornerShape(12.dp)
+    Press({ nav.push(Route.Genre(g.genre, libraryId)) }, Modifier.fillMaxWidth(), shape, label = g.genre, ring = false) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(shape).background(Wren.surfaceHigh), contentAlignment = Alignment.Center) {
+            RemoteImage(state.api?.imageUrl(g.backdropPath, "w500"), Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Wren.background.copy(alpha = 0.5f)))
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Words(g.genre, 16.sp, heading = true, lines = 1)
+                Words("${g.count} title${if (g.count == 1) "" else "s"}", 12.5.sp, color = Wren.cream.copy(alpha = 0.75f))
             }
         }
     }
@@ -441,10 +425,18 @@ fun GenreScreen(genre: String, libraryId: String?) {
     val state = LocalAppState.current
     var sort by rememberSaveable { mutableStateOf("title") }
     var items by remember { mutableStateOf<List<Item>?>(null) }
-    LaunchedEffect(genre, libraryId, sort, state.refreshTick) { items = runCatching { state.api?.genreItems(genre, libraryId, sort = sort) }.getOrNull()?.items.orEmpty() }
-    Page(genre, actions = { PickerMenu(Icons.AutoMirrored.Rounded.Sort, "Sort", SortOptions, sort) { sort = it } }) {
-        val l = items
-        if (l == null) Loading() else CardGrid { items(l, { it.id }) { PosterCard(it) } }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(genre, libraryId, sort, state.refreshTick, state.api) {
+        try { items = state.api?.genreItems(genre, libraryId, sort = sort)?.items; error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { if (items == null) error = e.message }
+    }
+    val l = items
+    Page(genre, l?.let { "${it.size} title${if (it.size == 1) "" else "s"}" }) {
+        if (l == null) { if (error != null) EmptyState(Icons.Rounded.WifiOff, "Couldn’t load", error) else Loading() }
+        else CardGrid {
+            fullWidth("sort") { Row { ChipMenu(Icons.AutoMirrored.Rounded.Sort, SortOptions, sort) { sort = it } } }
+            items(l, { it.id }) { PosterCard(it) }
+            if (l.isEmpty()) fullWidth { EmptyState(Icons.Outlined.Movie, "Nothing here", null, Failed) }
+        }
     }
 }
 
@@ -452,11 +444,14 @@ fun GenreScreen(genre: String, libraryId: String?) {
 @Composable
 fun StreamTitleScreen(r: Route.StreamTitle) {
     val state = LocalAppState.current
-    var item by remember { mutableStateOf<Item?>(null) }
+    val nav = LocalNavigator.current
+    val key = "stream:${r.mediaType}:${r.tmdbId}"
+    var item by remember { mutableStateOf(nav.kept[key] as? Item) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(r) {
+        if (item != null) return@LaunchedEffect
         try {
-            item = state.api?.addStreamTitle(r.tmdbId, r.mediaType)
+            item = state.api?.addStreamTitle(r.tmdbId, r.mediaType)?.also { nav.kept[key] = it }
             state.reloadLibraries()
         } catch (e: CancellationException) {
             throw e
@@ -464,16 +459,14 @@ fun StreamTitleScreen(r: Route.StreamTitle) {
             error = e.message
         }
     }
-    val it = item
-    when {
-        it != null -> DetailScreen(it.id, it)
-        error != null -> Page(r.title) { EmptyState(Icons.Rounded.Warning, "Couldn't open ${r.title}", error) }
-        else -> Page(r.title) {
-            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Loading(Modifier.size(60.dp))
-                Text("Opening ${r.title}…", color = Wren.secondary)
-            }
+    val i = item
+    if (i != null) return DetailScreen(i.id, i)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (error != null) EmptyState(Icons.Rounded.WarningAmber, "Couldn’t open ${r.title}", error, Modifier.fillMaxWidth())
+        else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            com.wrentv.tv.ui.WrenSpinner()
+            Words("Opening ${r.title}…", 15.sp, color = Wren.secondary)
         }
+        FloatingBack()
     }
 }
-

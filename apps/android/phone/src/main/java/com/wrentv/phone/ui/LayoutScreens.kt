@@ -3,6 +3,7 @@ package com.wrentv.phone.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,42 +14,39 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.rounded.VerticalAlignTop
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,25 +54,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.wrentv.tv.data.HubCard
 import com.wrentv.tv.data.HubPage
-import com.wrentv.tv.data.Item
 import com.wrentv.tv.data.LayoutConfig
 import com.wrentv.tv.data.LayoutEntry
 import com.wrentv.tv.data.LayoutPage
 import com.wrentv.tv.data.LayoutRow
 import com.wrentv.tv.data.WrenTVException
-import com.wrentv.tv.ui.playTarget
+import com.wrentv.tv.ui.Capsule
+import com.wrentv.tv.ui.EmberSwitch
+import com.wrentv.tv.ui.LinkWords
+import com.wrentv.tv.ui.Press
+import com.wrentv.tv.ui.ServiceFace
+import com.wrentv.tv.ui.Symbol
+import com.wrentv.tv.ui.Words
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -88,18 +96,20 @@ import kotlinx.coroutines.launch
 /** How many of a page's rows load at a time. */
 private const val PageRows = 6
 
-/**
- * A page made of the server's layout rows. A tab's root page floats the
- * search bar over the hero; a pushed one gets a back button. Servers from
- * before layouts answer 404 and get [fallback].
- */
+/** A page made of the server's layout rows. Servers from before layouts answer 404 and get [fallback]. */
 @Composable
 fun LayoutPageScreen(scope: String, title: String, root: Boolean, browseAll: Route? = null, fallback: @Composable () -> Unit) {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
     // Starts from the rows it had, so coming back lands where it was scrolled to.
     var page by remember(scope) { mutableStateOf(nav.pages[scope]) }
-    LaunchedEffect(page) { page?.let { nav.pages[scope] = it } }
+    LaunchedEffect(page) {
+        val p = page ?: return@LaunchedEffect
+        nav.pages[scope] = p
+        // The wall behind the sign-in page is made of what's been seen here.
+        val seen = p.rows.flatMap { r -> r.titles.orEmpty().mapNotNull { it.posterPath } + r.items.orEmpty().mapNotNull { it.posterPath } }.distinct().take(24).mapNotNull { state.api?.imageUrl(it) }
+        if (seen.size >= 8) state.store.setString("posterWall", seen.joinToString("\n"))
+    }
     var error by remember(scope) { mutableStateOf<String?>(null) }
     var unsupported by remember(scope) { mutableStateOf(false) }
     val list = rememberLazyListState()
@@ -119,113 +129,102 @@ fun LayoutPageScreen(scope: String, title: String, root: Boolean, browseAll: Rou
     // Near the last row loaded, the next few.
     LaunchedEffect(scope, page?.nextOffset) {
         val next = page?.nextOffset ?: return@LaunchedEffect
-        snapshotFlow { list.layoutInfo.let { it.totalItemsCount > 0 && (it.visibleItemsInfo.lastOrNull()?.index ?: 0) >= it.totalItemsCount - 3 } }
-            .first { it }
+        snapshotFlow { list.layoutInfo.let { it.totalItemsCount > 0 && (it.visibleItemsInfo.lastOrNull()?.index ?: 0) >= it.totalItemsCount - 3 } }.first { it }
         val more = runCatching { state.api?.layout(scope, next, PageRows) }.getOrNull() ?: return@LaunchedEffect
         val cur = page ?: return@LaunchedEffect
         val have = cur.rows.map { it.id }.toHashSet()
         page = cur.copy(rows = cur.rows + more.rows.filter { it.id !in have }, nextOffset = more.nextOffset)
     }
     if (unsupported) return fallback()
+    ArtworkPage(list)
+    LaunchedEffect(nav.reselected) { if (root && nav.reselected > 0) list.animateScrollToItem(0) }
     val p = page
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(28.dp)) {
-            when {
-                p != null -> {
-                    item("hero") { LayoutHero(p.rows) }
-                    item("actions") { PageActions(scope, title, browseAll) }
-                    layoutRows(p.rows)
-                    if (p.nextOffset != null) item("more") { Loading(Modifier.fillMaxWidth().padding(vertical = 24.dp)) }
-                    if (p.rows.isEmpty()) item {
-                        EmptyState(Icons.Rounded.Movie, "Nothing here yet",
-                            if (state.isAdmin) "Add a library in the server's web console." else "Ask the server owner to share a library.")
-                    }
+        PullDown({ state.refreshTick++ }) {
+            LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
+                if (p == null) {
+                    item { if (error != null) EmptyState(Icons.Rounded.WifiOff, "Couldn’t load", error, Modifier.fillMaxWidth().padding(top = 200.dp)) else Loading(Modifier.fillMaxWidth().padding(top = 300.dp)) }
+                    return@LazyColumn
                 }
-                error != null -> item { EmptyState(Icons.Rounded.Warning, "Couldn't load", error) }
-                else -> item { Loading(Modifier.fillMaxWidth().padding(top = 240.dp)) }
+                item("hero") {
+                    val slides = remember(p) { heroSlides(scope, p) }
+                    if (slides.isEmpty()) Spacer(Modifier.height(if (LocalTopMenu.current) 90.dp else 100.dp)) else RotatingHero(slides, titled(p)?.title ?: title)
+                }
+                val genres = if (browseAll == null) null else p.rows.firstOrNull { it.id.startsWith("category:genres:") }
+                val shown = p.rows.filter { it.id != genres?.id }
+                val start = if (shown.firstOrNull()?.id == "continue") 1 else 0
+                layoutRows(shown.take(start))
+                if (browseAll != null) item("browse") { BrowseRow("All $title", browseAll, genres?.hubs.orEmpty(), posters(p)) }
+                layoutRows(shown.drop(start))
+                if (p.nextOffset != null) item("more") { Loading(Modifier.fillMaxWidth().padding(vertical = 20.dp)) }
+                else if (p.rows.isNotEmpty()) item("edit") {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Capsule("Edit $title", { nav.push(Route.LayoutEditor(scope, title)) }, icon = Icons.Rounded.Tune, height = 38.dp) }
+                }
+                if (p.rows.isEmpty()) item("empty") { EmptyState(Icons.Outlined.Movie, "Nothing here yet", if (state.isAdmin) "Add a library in the server’s web console." else "Ask the server owner to share a library.") }
             }
         }
         if (root) HomeSearchBar() else FloatingBack()
     }
 }
 
-/** The back arrow over a pushed page's hero. */
-@Composable
-fun FloatingBack() {
-    val nav = LocalNavigator.current
-    // A page opened from a tablet's sidebar has nothing to go back to.
-    if (nav.stack().isEmpty()) return
-    IconButton({ nav.back() }, Modifier.statusBarsPadding().padding(8.dp).clip(CircleShape).background(Color(0x991C1A21))) {
-        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
-    }
+/** Home opens on what's being watched, then what's trending. */
+private fun heroSlides(scope: String, p: LayoutPage): List<HeroEntry> {
+    val out = mutableListOf<HeroEntry>()
+    if (scope == "home") p.rows.firstOrNull { it.id == "continue" }?.items?.firstOrNull { it.backdropPath != null }?.let { out += it.heroEntry() }
+    var picks = titled(p)?.titles.orEmpty().filter { it.backdropPath != null }.map { it.heroEntry() }
+    if (picks.isEmpty()) picks = p.rows.filter { it.kind == "items" || it.kind == "collection" }.flatMap { it.items.orEmpty() }.filter { it.backdropPath != null && it.kind != "episode" }.map { it.heroEntry() }
+    for (e in picks) if (out.size < 6 && out.none { it.title == e.title }) out += e
+    return out
 }
 
-/** "Browse all" and "Edit page", under a page's banner. */
-@Composable
-private fun PageActions(scope: String, title: String, browseAll: Route?) {
-    val nav = LocalNavigator.current
-    ChipRow {
-        if (browseAll != null) Chip("Browse all", false, Icons.Rounded.Apps) { nav.push(browseAll) }
-        Chip("Edit page", false, Icons.Rounded.Tune) { nav.push(Route.LayoutEditor(scope, title)) }
-    }
-}
+private fun titled(p: LayoutPage): LayoutRow? = p.rows.firstOrNull { it.id == "trending" } ?: p.rows.firstOrNull { it.kind == "titles" && (it.titles?.size ?: 0) > 2 }
 
-/** The page's banner: its first titles with artwork, taking turns. */
-@Composable
-private fun LayoutHero(rows: List<LayoutRow>) {
-    val titles = remember(rows) {
-        rows.firstOrNull { it.kind == "titles" && !it.titles.isNullOrEmpty() }?.titles.orEmpty()
-            .distinctBy { it.id }.filter { it.backdropPath != null }.take(6)
-    }
-    val items = remember(rows) {
-        rows.filter { it.kind == "items" || it.kind == "collection" }.flatMap { it.items.orEmpty() }
-            .distinctBy { it.id }.filter { it.backdropPath != null && it.kind != "episode" }.take(6)
-    }
-    when {
-        titles.isNotEmpty() -> DiscoverHero(titles)
-        items.isNotEmpty() -> ItemHero(items)
-        else -> Spacer(Modifier.height(90.dp))
-    }
-}
+/** A few posters from the page, for the tile that opens everything. */
+private fun posters(p: LayoutPage): List<String> =
+    p.rows.filter { it.id != "continue" }.flatMap { r -> r.titles.orEmpty().mapNotNull { it.posterPath } + r.items.orEmpty().mapNotNull { it.posterPath } }.distinct().take(5)
 
-/** Library titles taking turns, for servers that don't stream. */
+/** Everything, then each genre. */
 @Composable
-private fun ItemHero(picks: List<Item>) {
+private fun BrowseRow(title: String, browse: Route, genres: List<HubCard>, posters: List<String>) {
+    val state = LocalAppState.current
     val nav = LocalNavigator.current
-    val slides = remember(picks) { picks.map { Slide(it.id, it.backdropPath, it.logoPath, it.title, metaLine(it.year, it.kind == "show", it.rating), it.overview) } }
-    Hero("FEATURED", slides) { i ->
-        val it = picks[i]
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (it.isPlayable) PrimaryButton(if (it.inProgress) "Resume" else "Play", Icons.Rounded.PlayArrow, { nav.play(it.playTarget()) })
-            GlassButton("Details", Icons.Rounded.Info, { nav.push(Route.Detail(it.id, it)) })
+    val m = metrics()
+    Shelf("Browse") {
+        item("all") {
+            HubTileBox(title, { nav.push(browse) }) {
+                Row(Modifier.requiredSize(m.hubWidth * 1.15f, m.hubHeight * 1.5f).rotate(-8f), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    posters.forEachIndexed { i, p -> RemoteImage(state.api?.imageUrl(p, "w185"), Modifier.weight(1f).aspectRatio(2f / 3f).offset(y = if (i % 2 == 1) 14.dp else 0.dp).clip(RoundedCornerShape(5.dp))) }
+                }
+                Box(Modifier.fillMaxSize().background(Wren.background.copy(alpha = 0.62f)))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Words(title, 15.5.sp, heading = true, lines = 1)
+                    Symbol(Icons.Rounded.ChevronRight, 19.dp)
+                }
+            }
         }
+        items(genres.distinctBy { it.id }, { it.id }) { HubTile(it, false) }
     }
 }
 
 /** The server's rows, each drawn the way its kind asks. */
-fun LazyListScope.layoutRows(rows: List<LayoutRow>) {
-    rows.forEach { row ->
-        item("row:" + row.id) {
-            val m = metrics()
-            val nav = LocalNavigator.current
-            val c = row.collection
-            Shelf(row.title, row.subtitle, onOpen = c?.let { { nav.push(Route.Collection(it.id, it.name)) } }) {
-                when (row.kind) {
-                    "landscape" -> items(row.items.orEmpty().distinctBy { it.id }, { it.id }) { LandscapeCard(it, width = m.landscape) }
-                    "hubs" -> items(row.hubs.orEmpty().distinctBy { it.id }, { it.id }) { HubTile(it, row.style == "logos") }
-                    "titles" -> itemsIndexed(row.titles.orEmpty().distinctBy { it.id }, { _, t -> t.id }) { i, t ->
-                        TitleCard(t, width = m.poster, rank = if (row.ranked && i < 10) i + 1 else null)
-                    }
-                    else -> {
-                        items(row.items.orEmpty().distinctBy { it.id }, { it.id }) { PosterCard(it, width = m.poster, onWatchlist = row.id == "watchlist") }
-                        items(row.missing.orEmpty().distinctBy { it.id }, { "m" + it.id }) { TitleCard(it, width = m.poster) }
-                    }
+fun LazyListScope.layoutRows(rows: List<LayoutRow>) = rows.forEach { row ->
+    item("row:" + row.id) {
+        val m = metrics()
+        val nav = LocalNavigator.current
+        val c = row.collection
+        Shelf(row.title, row.subtitle, onOpen = c?.let { { nav.push(Route.Collection(it.id, it.name)) } }) {
+            when (row.kind) {
+                "landscape" -> items(row.items.orEmpty().distinctBy { it.id }, { it.id }) { LandscapeCard(it, m.landscape, continuing = row.id == "continue") }
+                "hubs" -> items(row.hubs.orEmpty().distinctBy { it.id }, { it.id }) { HubTile(it, row.style == "logos") }
+                "titles" -> itemsIndexed(row.titles.orEmpty().distinctBy { it.id }, { _, t -> t.id }) { i, t -> TitleCard(t, width = m.poster, rank = if (row.ranked && i < 10) i + 1 else null) }
+                else -> {
+                    items(row.items.orEmpty().distinctBy { it.id }, { it.id }) { PosterCard(it, width = m.poster, onWatchlist = row.id == "watchlist") }
+                    items(row.missing.orEmpty().distinctBy { it.id }, { "m" + it.id }) { TitleCard(it, width = m.poster) }
                 }
-                // A collection's or hub's row leads to the rest of it; a
-                // collection's only when the row is cut short (its title opens it too).
-                if (c != null) { if (row.more) item("more") { MoreCard("View All", Route.Collection(c.id, c.name)) } }
-                else row.hubId?.let { h -> item("more") { MoreCard("Open ${row.title}", Route.Hub(h, row.title)) } }
             }
+            // A collection's or hub's row leads to the rest of it.
+            if (c != null) { if (row.more) item("more") { MoreCard("View all", Route.Collection(c.id, c.name)) } }
+            else row.hubId?.let { h -> item("more") { MoreCard("Open ${row.title}", Route.Hub(h, row.title)) } }
         }
     }
 }
@@ -234,76 +233,77 @@ fun LazyListScope.layoutRows(rows: List<LayoutRow>) {
 @Composable
 private fun MoreCard(label: String, route: Route) {
     val nav = LocalNavigator.current
-    val m = metrics()
-    Column(
-        Modifier.width(m.poster).aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.08f))
-            .clickable { nav.push(route) }.padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(Icons.AutoMirrored.Rounded.ArrowForward, null)
-        Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-    }
-}
-
-/** A hub's tile: its artwork with the name over it, or a service's icon and name. */
-@Composable
-fun HubTile(hub: HubCard, logos: Boolean) {
-    val state = LocalAppState.current
-    val nav = LocalNavigator.current
-    val m = metrics()
-    val tint = hubColor(hub.color)
-    Box(Modifier.width(m.landscape).aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).clickable { nav.push(Route.Hub(hub.id, hub.name)) }) {
-        if (logos && hub.logoPath != null) {
-            ServiceFace(hub.name, tint, state.api?.imageUrl(hub.logoPath, "w300"), 13.sp)
-        } else {
-            RemoteImage(state.api?.imageUrl(hub.backdropPath, "w780"), Modifier.fillMaxSize())
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to (tint ?: Color.Black).copy(alpha = 0.85f))))
-            Text(hub.name, Modifier.align(Alignment.BottomStart).padding(12.dp), fontWeight = FontWeight.Bold, maxLines = 2, color = Color.White)
+    Press({ nav.push(route) }, shape = RoundedCornerShape(10.dp), ring = false) {
+        Column(Modifier.width(metrics().poster).aspectRatio(2f / 3f).background(Color.White.copy(alpha = 0.08f)).padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
+            Symbol(Icons.AutoMirrored.Rounded.ArrowForward, 26.dp)
+            Words(label, 15.sp, weight = FontWeight.Medium, lines = 2, align = TextAlign.Center)
         }
     }
 }
 
-private fun hubColor(hex: String?): Color? =
-    hex?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() }
+@Composable
+private fun HubTileBox(name: String, onClick: () -> Unit, content: @Composable () -> Unit) {
+    val m = metrics()
+    val shape = RoundedCornerShape(12.dp)
+    Press(onClick, shape = shape, label = name, ring = false) {
+        Box(Modifier.size(m.hubWidth, m.hubHeight).clip(shape).background(Wren.surfaceHigh), contentAlignment = Alignment.Center) {
+            content()
+            Box(Modifier.fillMaxSize().border(1.dp, Color.White.copy(alpha = 0.1f), shape))
+        }
+    }
+}
+
+/** A hub's tile: its artwork with the name over it, or a service's own artwork. */
+@Composable
+fun HubTile(hub: HubCard, logos: Boolean) {
+    val state = LocalAppState.current
+    val nav = LocalNavigator.current
+    HubTileBox(hub.name, { nav.push(Route.Hub(hub.id, hub.name)) }) {
+        if (logos && hub.logoPath != null) ServiceFace(hub.name, hub.color, state.api?.imageUrl(hub.logoPath, "w500"), metrics().hubHeight)
+        else {
+            RemoteImage(state.api?.imageUrl(hub.backdropPath, "w500"), Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Wren.background.copy(alpha = 0.5f)))
+            Words(hub.name, 15.5.sp, Modifier.padding(horizontal = 8.dp), heading = true, lines = 2, align = TextAlign.Center)
+        }
+    }
+}
 
 private val HubCard.kindLabel: String get() = when (kind) {
-    "genre" -> "GENRE"
-    "service" -> "STREAMING SERVICE"
-    "channel" -> "TV CHANNEL"
-    else -> "HUB"
+    "genre" -> "Genre"
+    "service" -> "Streaming service"
+    "channel" -> "TV channel"
+    else -> "Hub"
 }
 
 /** A hub: a genre, a streaming service or an admin's own, as shelves. */
 @Composable
 fun HubScreen(id: String, name: String) {
     val state = LocalAppState.current
+    val nav = LocalNavigator.current
     val m = metrics()
-    var page by remember(id) { mutableStateOf<HubPage?>(null) }
+    var page by remember(id) { mutableStateOf(nav.kept["hub:$id"] as? HubPage) }
     var error by remember(id) { mutableStateOf<String?>(null) }
     LaunchedEffect(id, state.refreshTick, state.api) {
-        try { page = state.api?.hub(id); error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { if (page == null) error = e.message }
+        try { page = state.api?.hub(id)?.also { nav.kept["hub:$id"] = it }; error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { if (page == null) error = e.message }
     }
     val p = page
+    val list = rememberLazyListState()
+    ArtworkPage(list)
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(28.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
-            item("header") {
-                Box(Modifier.fillMaxWidth().height(if (m.compact) 300.dp else 380.dp)) {
-                    RemoteImage(state.api?.imageUrl(p?.hub?.backdropPath, "w1280"), Modifier.fillMaxSize())
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.3f to Color.Transparent, 1f to Wren.background)))
-                    Column(Modifier.align(Alignment.BottomStart).padding(horizontal = m.gutter), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        p?.hub?.let { Text(it.kindLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = Wren.ember) }
-                        Text(name, fontSize = 30.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp)
-                        p?.hub?.tagline?.takeIf { it.isNotEmpty() }?.let { Text(it, color = Wren.secondary, maxLines = 3, style = MaterialTheme.typography.bodyMedium) }
-                    }
+        LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
+            item("hero") {
+                HeroBox(p?.hub?.backdropPath, small = true) {
+                    p?.hub?.let { Eyebrow(it.kindLabel) }
+                    Words(name, m.heroTitle.sp, heading = true, align = heroAlign())
+                    p?.hub?.tagline?.takeIf { it.isNotEmpty() }?.let { Words(it, 15.sp, Modifier.padding(top = 8.dp), color = Wren.cream.copy(alpha = 0.86f), lines = 3, align = heroAlign()) }
                 }
             }
+            val pad = Modifier.fillMaxWidth().padding(top = 40.dp)
             when {
-                p != null -> {
-                    layoutRows(p.rows)
-                    if (p.rows.isEmpty()) item { EmptyState(Icons.Rounded.Movie, "Nothing here yet", "None of this hub's shelves found any titles.", Modifier.fillMaxWidth().padding(top = 40.dp)) }
-                }
-                error != null -> item { EmptyState(Icons.Rounded.Warning, "Couldn't load", error, Modifier.fillMaxWidth().padding(top = 40.dp)) }
-                else -> item { Loading(Modifier.fillMaxWidth().padding(top = 60.dp)) }
+                p != null -> { layoutRows(p.rows); if (p.rows.isEmpty()) item { EmptyState(Icons.Outlined.Movie, "Nothing here yet", "None of this hub’s shelves found any titles.", pad) } }
+                error != null -> item { EmptyState(Icons.Rounded.WifiOff, "Couldn’t load", error, pad) }
+                else -> item { Loading(pad) }
             }
         }
         FloatingBack()
@@ -317,37 +317,44 @@ fun HubScreen(id: String, name: String) {
 fun LayoutsScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    Page("Page layouts", "Choose which rows each page shows, and in what order.") {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
-            item { NavRow(null, "Home") { nav.push(Route.LayoutEditor("home", "Home")) } }
-            if (state.canStream) {
-                item { NavRow(null, "Movies") { nav.push(Route.LayoutEditor("movies", "Movies")) } }
-                item { NavRow(null, "TV Shows") { nav.push(Route.LayoutEditor("shows", "TV Shows")) } }
-            } else if (state.libraries.isNotEmpty()) {
-                item { SectionHeader("Libraries") }
-                items(state.libraries, { it.id }) { lib -> NavRow(null, lib.name) { nav.push(Route.LayoutEditor("library:${lib.id}", lib.name)) } }
+    fun edit(scope: String, title: String) = nav.push(Route.LayoutEditor(scope, title))
+    Page("Page layouts") {
+        SettingsList {
+            item {
+                RowCard(note = "Choose which rows each page shows, and in what order.") {
+                    LinkRow("Home", Icons.Outlined.Home) { edit("home", "Home") }
+                    if (state.canStream) {
+                        LinkRow("Movies", Icons.Outlined.Movie, line = true) { edit("movies", "Movies") }
+                        LinkRow("TV Shows", Icons.Outlined.Tv, line = true) { edit("shows", "TV Shows") }
+                    }
+                }
+            }
+            if (!state.canStream && state.libraries.isNotEmpty()) item {
+                RowCard(title = "Libraries") { state.libraries.forEachIndexed { i, lib -> LinkRow(lib.name, Icons.Outlined.Folder, line = i > 0) { edit("library:${lib.id}", lib.name) } } }
             }
         }
     }
 }
 
-/**
- * One page's rows: move, hide, remove, add. The user's own layout only.
- */
+/** One page's rows: hold the handle and drag to reorder, switch off or remove, add more. The viewer's own layout only. */
 @Composable
 fun LayoutEditorScreen(scope: String, title: String) {
     val state = LocalAppState.current
     val co = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     var config by remember { mutableStateOf<LayoutConfig?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var adding by remember { mutableStateOf(false) }
-    var reload by remember { mutableStateOf(0) }
+    var reload by remember { mutableIntStateOf(0) }
+    val list = rememberLazyListState()
+    // The row being dragged, and how far it is from where it now belongs.
+    var dragging by remember { mutableStateOf<String?>(null) }
+    var by by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(scope, reload) {
         try { config = state.api?.layoutConfig(scope, false); error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message }
     }
     fun save(entries: List<LayoutEntry>) {
         config = config?.copy(entries = entries, custom = true)
-        co.launch {
+        state.scope.launch {
             try {
                 state.api?.setLayout(scope, false, entries)
                 state.refreshTick++
@@ -359,87 +366,66 @@ fun LayoutEditorScreen(scope: String, title: String) {
             }
         }
     }
-    Page(title, "Layout") {
+    fun move(i: Int, to: Int) = config?.let { save(it.entries.toMutableList().apply { add(to, removeAt(i)) }) }
+    Page("Edit $title") {
         val c = config
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            error?.let { e -> item { Text(e, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = Wren.ember) } }
-            when {
-                c != null -> {
-                    item { SectionHeader("Rows") }
-                    itemsIndexed(c.entries, { _, e -> e.key }) { i, e ->
-                        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(e.title.ifEmpty { e.ref }, color = if (e.hidden) Wren.secondary else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                e.detail?.let { Text(it, color = Wren.secondary, style = MaterialTheme.typography.bodySmall, maxLines = 1) }
+        LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(start = metrics().gutter, end = metrics().gutter, top = 6.dp, bottom = 32.dp)) {
+            error?.let { e -> item { Words(e, 14.sp, Modifier.padding(4.dp, 0.dp, 4.dp, 10.dp), color = Wren.bad) } }
+            if (c == null) { if (error == null) item { Loading(Modifier.fillMaxWidth().padding(top = 120.dp)) }; return@LazyColumn }
+            itemsIndexed(c.entries, { _, e -> e.key }) { i, e ->
+                val held = dragging == e.key
+                val shape = RoundedCornerShape(topStart = if (i == 0) 16.dp else 0.dp, topEnd = if (i == 0) 16.dp else 0.dp, bottomStart = if (i == c.entries.lastIndex) 16.dp else 0.dp, bottomEnd = if (i == c.entries.lastIndex) 16.dp else 0.dp)
+                Column(
+                    (if (held) Modifier else Modifier.animateItem()).zIndex(if (held) 1f else 0f).graphicsLayer { translationY = if (held) by else 0f }.fillMaxWidth()
+                        .clip(if (held) RoundedCornerShape(14.dp) else shape).background(if (held) Wren.raisedHigh else Wren.surface),
+                ) {
+                    if (i > 0 && !held) RowLine(52.dp)
+                    Row(Modifier.fillMaxWidth().clickable { save(c.entries.toMutableList().apply { set(i, e.copy(hidden = !e.hidden)) }) }.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(46.dp).semantics { contentDescription = "Move ${e.title}" }.pointerInput(e.key) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { dragging = e.key; by = 0f; haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+                                onDragEnd = { dragging = null; by = 0f; config?.let { save(it.entries) } },
+                                onDragCancel = { dragging = null; by = 0f; reload++ },
+                            ) { change, drag ->
+                                change.consume()
+                                by += drag.y
+                                val now = config?.entries ?: return@detectDragGesturesAfterLongPress
+                                val from = now.indexOfFirst { it.key == e.key }
+                                val seen = list.layoutInfo.visibleItemsInfo
+                                val me = seen.firstOrNull { it.key == e.key } ?: return@detectDragGesturesAfterLongPress
+                                val other = seen.firstOrNull { it.key == now.getOrNull(if (by > 0) from + 1 else from - 1)?.key } ?: return@detectDragGesturesAfterLongPress
+                                if (kotlin.math.abs(by) < other.size / 2f + 4) return@detectDragGesturesAfterLongPress
+                                config = config?.copy(entries = now.toMutableList().apply { add(if (by > 0) from + 1 else from - 1, removeAt(from)) })
+                                by += (if (by > 0) -1 else 1) * other.size.toFloat()
+                                if (me.index == list.firstVisibleItemIndex || other.index == list.firstVisibleItemIndex) co.launch { list.scrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) }
                             }
-                            IconButton({ save(c.entries.toMutableList().apply { add(i - 1, removeAt(i)) }) }, enabled = i > 0) { Icon(Icons.Rounded.KeyboardArrowUp, "Move up") }
-                            IconButton({ save(c.entries.toMutableList().apply { add(i + 1, removeAt(i)) }) }, enabled = i < c.entries.size - 1) { Icon(Icons.Rounded.KeyboardArrowDown, "Move down") }
-                            IconButton({ save(c.entries.toMutableList().apply { set(i, e.copy(hidden = !e.hidden)) }) }) {
-                                Icon(if (e.hidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (e.hidden) "Show" else "Hide", tint = if (e.hidden) Wren.secondary else Wren.ember)
-                            }
-                            IconButton({ save(c.entries.toMutableList().apply { removeAt(i) }) }) { Icon(Icons.Rounded.Close, "Remove", tint = Wren.secondary) }
+                        }, contentAlignment = Alignment.Center) { Symbol(Icons.Rounded.DragHandle, 24.dp, Wren.tertiary) }
+                        Column(Modifier.weight(1f).alpha(if (e.hidden) 0.5f else 1f)) {
+                            Words(e.title.ifEmpty { e.ref }, 16.sp, weight = FontWeight.Medium, lines = 1)
+                            e.detail?.takeIf { it.isNotEmpty() }?.let { Words(it, 13.sp, color = Wren.secondary, lines = 1) }
                         }
-                    }
-                    val have = c.entries.map { it.key }.toSet()
-                    val options = c.options.filter { it.key !in have }
-                    if (options.isNotEmpty()) item {
-                        Box {
-                            NavRow(Icons.Rounded.Add, "Add a Row…") { adding = true }
-                            DropdownMenu(adding, { adding = false }, containerColor = Wren.surface) {
-                                options.forEach { o ->
-                                    DropdownMenuItem(
-                                        text = { Text(listOfNotNull(o.title.ifEmpty { o.ref }, o.detail).joinToString(" — ")) },
-                                        onClick = { adding = false; save(c.entries + o) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (!c.custom) item {
-                        Text(if (c.hasDefault) "Showing the server's default. Changing anything makes it your own." else "Showing Wren TV's built-in layout.",
-                            Modifier.padding(horizontal = 20.dp, vertical = 12.dp), color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
-                    } else item {
-                        TextButton({
-                            co.launch {
-                                try { state.api?.resetLayout(scope, false); state.refreshTick++; reload++ } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message }
-                            }
-                        }, Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
-                            Text(if (c.hasDefault) "Use the Default Layout" else "Back to the Built-in Layout", color = Wren.ember)
-                        }
+                        EmberSwitch(!e.hidden, Modifier.padding(start = 10.dp))
+                        MenuButton(230.dp, menu = {
+                            if (i > 0) MenuRow("Move to top", { move(i, 0) }, icon = Icons.Rounded.VerticalAlignTop)
+                            if (i > 0) MenuRow("Move up", { move(i, i - 1) }, icon = Icons.Rounded.KeyboardArrowUp)
+                            if (i < c.entries.lastIndex) MenuRow("Move down", { move(i, i + 1) }, icon = Icons.Rounded.KeyboardArrowDown)
+                            MenuRow("Remove", { save(c.entries.toMutableList().apply { removeAt(i) }) }, icon = Icons.Rounded.DeleteOutline, danger = true)
+                        }) { open -> RoundButton(Icons.Rounded.MoreVert, "More for ${e.title}", open, filled = false) }
                     }
                 }
-                error == null -> item { Loading(Modifier.fillMaxWidth().padding(top = 120.dp)) }
             }
-        }
-    }
-}
-
-/**
- * A streaming service's tile face: its icon, ringed so it stands off any
- * colour, over its name on a dark wash of its colour. The same for every
- * service, on every app.
- */
-@Composable
-private fun ServiceFace(name: String, tint: Color?, logo: String?, fontSize: TextUnit) {
-    val ink = Color(0xFF0C0B10)
-    androidx.compose.foundation.layout.BoxWithConstraints(
-        Modifier.fillMaxSize()
-            .background(tint ?: Color(0xFF3A3640))
-            .background(Brush.linearGradient(listOf(ink.copy(alpha = 0.45f), ink.copy(alpha = 0.84f))))
-            .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.08f), 0.6f to Color.Transparent)),
-        contentAlignment = Alignment.Center,
-    ) {
-        val side = maxHeight * 0.46f
-        val gap = maxHeight * 0.07f
-        val shape = RoundedCornerShape(side * 0.22f)
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            RemoteImage(
-                logo,
-                Modifier.size(side).shadow(side * 0.12f, shape).clip(shape).border(1.dp, Color.White.copy(alpha = 0.22f), shape),
-                ContentScale.Crop,
-            )
-            Spacer(Modifier.height(gap))
-            Text(name, Modifier.padding(horizontal = 10.dp), color = Color.White.copy(alpha = 0.94f), fontSize = fontSize, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            item("foot") {
+                Words(if (c.custom) "Only you see these changes." else if (c.hasDefault) "Showing the server’s default. Changing anything makes it your own." else "Showing Wren TV’s built-in layout.",
+                    13.sp, Modifier.padding(start = 6.dp, end = 6.dp, top = 10.dp, bottom = 18.dp), color = Wren.secondary)
+                val have = c.entries.map { it.key }.toSet()
+                val options = c.options.filter { it.key !in have }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (options.isNotEmpty()) MenuButton(320.dp, menu = { options.forEach { o -> MenuRow(o.title.ifEmpty { o.ref }, { save(c.entries + o) }, detail = o.detail) } }) { open -> Capsule("Add a row", open, icon = Icons.Rounded.Add) }
+                    if (c.custom) LinkWords(if (c.hasDefault) "Use the default layout" else "Back to the built-in layout", {
+                        co.launch { try { state.api?.resetLayout(scope, false); state.refreshTick++; reload++ } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message } }
+                    })
+                }
+            }
         }
     }
 }

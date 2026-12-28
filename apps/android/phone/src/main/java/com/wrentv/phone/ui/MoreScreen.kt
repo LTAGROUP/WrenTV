@@ -1,64 +1,100 @@
 package com.wrentv.phone.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Collections
-import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.LiveTv
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ClosedCaption
+import androidx.compose.material.icons.outlined.CollectionsBookmark
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.rounded.Tv
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.wrentv.tv.data.AppState
 import com.wrentv.tv.data.ContinueAfters
+import com.wrentv.tv.data.ProfilePage
 import com.wrentv.tv.data.Tracker
 import com.wrentv.tv.data.TrackerStatus
 import com.wrentv.tv.data.UserPrefs
 import com.wrentv.tv.data.WatchedPercents
+import com.wrentv.tv.data.about
+import com.wrentv.tv.data.askWhosWatching
 import com.wrentv.tv.data.continueAfterLabel
-import com.wrentv.tv.data.languageName
+import com.wrentv.tv.data.isKids
 import com.wrentv.tv.data.normalizeTvCode
+import com.wrentv.tv.data.profile
+import com.wrentv.tv.data.viewerName
+import com.wrentv.tv.ui.AddFace
+import com.wrentv.tv.ui.Capsule
+import com.wrentv.tv.ui.EmberSwitch
+import com.wrentv.tv.ui.ProfileFace
+import com.wrentv.tv.ui.SubtitlePreview
+import com.wrentv.tv.ui.SubtitleStyleRows
+import com.wrentv.tv.ui.Symbol
+import com.wrentv.tv.ui.ViewerFace
+import com.wrentv.tv.ui.Words
+import com.wrentv.tv.ui.WrenField
+import com.wrentv.tv.ui.formatBytes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+/** Cards of rows down a page, no wider than reads well. */
+@Composable
+fun SettingsList(state: LazyListState = rememberLazyListState(), modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) {
+    val m = metrics()
+    LazyColumn(modifier.fillMaxHeight().widthIn(max = 660.dp + m.gutter * 2).fillMaxWidth().imePadding(), state, contentPadding = PaddingValues(start = m.gutter, end = m.gutter, top = 6.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(26.dp), content = content)
+}
 
 /** Everything that isn't a tab. */
 @Composable
@@ -66,251 +102,316 @@ fun MoreScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
     var watching by remember { mutableIntStateOf(0) }
+    var today by remember { mutableIntStateOf(nav.kept["more:today"] as? Int ?: 0) }
+    var listed by remember { mutableIntStateOf(nav.kept["more:listed"] as? Int ?: 0) }
     // Counted only while the page is open.
-    if (state.isAdmin) LaunchedEffect(Unit) {
+    if (state.isAdmin) LaunchedEffect(state.api) {
         while (true) {
             runCatching { state.api?.activity() }.getOrNull()?.let { watching = it.sessions.size }
             delay(15_000)
         }
     }
+    LaunchedEffect(state.refreshTick, state.api) {
+        val day = LocalDate.now().toString()
+        runCatching { state.api?.calendar(day, day) }.getOrNull()?.let { today = it.all.size; nav.kept["more:today"] = today }
+        runCatching { state.api?.watchlist() }.getOrNull()?.let { listed = it.size; nav.kept["more:listed"] = listed }
+    }
     Page("More") {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            if (state.isAdmin) NavRow(icon(Tab.Dashboard), "Dashboard", watching.takeIf { it > 0 }?.let { "$it watching" }) { nav.push(Route.Dashboard) }
-            NavRow(icon(Tab.Collections), "Collections") { nav.push(Route.Collections) }
-            NavRow(icon(Tab.Calendar), "Calendar") { nav.push(Route.Calendar) }
-            NavRow(icon(Tab.Watchlist), "Watchlist") { nav.push(Route.Watchlist) }
-            NavRow(icon(Tab.Downloads), "Downloads", state.downloads.items.size.takeIf { it > 0 }?.toString()) { nav.push(Route.Downloads) }
-            NavRow(icon(Tab.Settings), "Settings") { nav.push(Route.Preferences) }
-            NavRow(Icons.Rounded.Tv, "Sign in a TV") { nav.push(Route.LinkTv) }
+        SettingsList {
+            if (state.isAdmin) item { RowCard { LinkRow("Dashboard", Icons.Outlined.Dashboard, watching.takeIf { it > 0 }?.let { "$it watching" }) { nav.open(Tab.Dashboard) } } }
+            item {
+                RowCard {
+                    LinkRow("Collections", Icons.Outlined.CollectionsBookmark) { nav.open(Tab.Collections) }
+                    LinkRow("Calendar", Icons.Outlined.CalendarMonth, today.takeIf { it > 0 }?.let { "$it today" }, line = true) { nav.open(Tab.Calendar) }
+                    LinkRow("Watchlist", Icons.Outlined.BookmarkBorder, listed.takeIf { it > 0 }?.toString(), line = true) { nav.open(Tab.Watchlist) }
+                    val now = state.downloads.items.count { it.active }
+                    LinkRow("Downloads", Icons.Outlined.Download, if (now > 0) "$now now" else state.downloads.items.size.takeIf { it > 0 }?.toString(), line = true) { nav.open(Tab.Downloads) }
+                }
+            }
+            if (!state.isKids) item {
+                RowCard {
+                    LinkRow("Settings", Icons.Outlined.Settings) { nav.open(Tab.Settings) }
+                    LinkRow("Sign in a TV", Icons.Outlined.Tv, line = true) { nav.push(Route.LinkTv) }
+                }
+            }
         }
     }
 }
 
-private val languages = listOf("en", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "hi", "ru", "ar", "nl", "sv", "no", "da", "fi", "pl", "tr", "el",
-    "he", "th", "vi", "id", "cs", "hu", "ro", "uk", "ta", "te", "tl", "fa")
+private enum class Part(val label: String, val icon: ImageVector) {
+    Account("Account", Icons.Outlined.PersonOutline), Playback("Playback", Icons.Outlined.PlayArrow), Subtitles("Subtitle style", Icons.Outlined.ClosedCaption),
+    Watching("Watching", Icons.Outlined.Check), Trackers("Trackers", Icons.Outlined.Sync), Browsing("Browsing", Icons.Outlined.GridView), Device("This device", Icons.Outlined.Download),
+}
 
-/** The account, and what's saved with it so every device matches. */
+/** The viewer's settings. Most are saved with them, so every device matches. */
 @Composable
 fun PreferencesScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    val scope = rememberCoroutineScope()
-    var prefs by remember { mutableStateOf<UserPrefs?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var confirmSignOut by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { runCatching { state.api?.prefs() }.onSuccess { prefs = it }.onFailure { error = it.message } }
-    fun save(p: UserPrefs) {
-        val old = prefs
-        prefs = p
-        scope.launch { runCatching { state.api?.setPrefs(p) }.onFailure { prefs = old; error = it.message } }
-    }
-    Page("Settings") {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SectionHeader("Account")
-            NavRow(Icons.Rounded.Person, state.accountEmail ?: state.user?.username ?: "", onClick = null)
-            state.server?.let { NavRow(Icons.Rounded.Dns, it.name, state.serverUrl?.host, onClick = null) }
-            if (state.account != null) NavRow(Icons.Rounded.SwapHoriz, "Switch server") { state.switchServer() }
-            NavRow(Icons.Rounded.Tv, "Sign in a TV") { nav.push(Route.LinkTv) }
-            SectionHeader("Playback")
-            val p = prefs
-            error?.let { Text(it, Modifier.padding(horizontal = metrics().gutter), color = Wren.ember, style = MaterialTheme.typography.bodySmall) }
-            if (p == null && error == null) Loading(Modifier.fillMaxWidth().padding(vertical = 24.dp))
-            if (p != null) {
-                LanguagePicker("Audio", p.audioLanguage.ifEmpty { null }, "Original") { save(p.copy(audioLanguage = it ?: "")) }
-                LanguagePicker("Subtitles", p.subtitleLanguage?.ifEmpty { null }, "Off") { save(p.copy(subtitleLanguage = it ?: "")) }
-                SwitchRow("Forced subtitles", "With subtitles off, still show foreign-language lines and signs", p.forcedSubtitles) { save(p.copy(forcedSubtitles = it)) }
-                SwitchRow("Subtitles with foreign audio", "When a title plays in another language, show subtitles in your audio language", p.foreignAudioSubtitles) {
-                    save(p.copy(foreignAudioSubtitles = it))
-                }
-                Text("These apply on every device signed in to your account. You can still change tracks while watching.",
-                    Modifier.fillMaxWidth().padding(horizontal = metrics().gutter, vertical = 8.dp), color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
-                SectionHeader("Watching")
-                ChoicePicker("Counts as watched at", WatchedPercents.map { it to "$it%" }, p.watchedPercent) { save(p.copy(watchedPercent = it)) }
-                ChoicePicker("Add to Continue Watching after", ContinueAfters, p.continueAfter, continueAfterLabel(p.continueAfter)) { save(p.copy(continueAfter = it)) }
-                Text("How far in a movie or episode counts as watched, and how long you watch before it's on Continue Watching.",
-                    Modifier.fillMaxWidth().padding(horizontal = metrics().gutter, vertical = 8.dp), color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
-            }
-            SectionHeader("Browsing")
-            NavRow(null, "Page layouts") { nav.push(Route.Layouts) }
-            PosterSizePicker()
-            Tracker.entries.forEach { TrackerSection(it) }
-            SectionHeader("This device")
-            NavRow(Icons.AutoMirrored.Rounded.Logout, "Sign out", tint = Wren.ember) { confirmSignOut = true }
-        }
-    }
-    if (confirmSignOut) AlertDialog(
-        { confirmSignOut = false },
-        confirmButton = { TextButton({ confirmSignOut = false; state.signOut() }) { Text("Sign out", color = Wren.ember) } },
-        dismissButton = { TextButton({ confirmSignOut = false }) { Text("Cancel") } },
-        title = { Text("Sign out?") },
-        text = { Text("Downloads stay on this device.") },
-        containerColor = Wren.surface,
-    )
-}
-
-/** A setting picked from a short list. */
-@Composable
-private fun <T> ChoicePicker(title: String, choices: List<Pair<T, String>>, value: T, label: String? = null, pick: (T) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    androidx.compose.foundation.layout.Box {
-        NavRow(null, title, label ?: choices.firstOrNull { it.first == value }?.second) { open = true }
-        DropdownMenu(open, { open = false }) {
-            choices.forEach { (v, l) ->
-                DropdownMenuItem({ Text(l) }, { open = false; pick(v) }, trailingIcon = { if (v == value) Icon(Icons.Rounded.Check, null) })
-            }
-        }
-    }
-}
-
-/** Linking Simkl or Trakt: what's watched here is sent there, and its history imported. Hidden when the server has no app for it. */
-@Composable
-private fun TrackerSection(tracker: Tracker) {
-    val state = LocalAppState.current
-    val scope = rememberCoroutineScope()
+    val notices = LocalNotices.current
     val uri = LocalUriHandler.current
-    var st by remember { mutableStateOf<TrackerStatus?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val m = metrics()
+    var prefs by remember(state.user?.id) { mutableStateOf<UserPrefs?>(null) }
+    var signingOut by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    val trackers = remember(state.user?.id) { mutableStateMapOf<Tracker, TrackerStatus>() }
     var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tick) {
-        st = runCatching { state.api?.tracker(tracker) }.getOrNull()
-        // Waiting on approval or an import: check again shortly.
-        if (st?.busy == true) { delay(3000); tick++ }
+    LaunchedEffect(state.user?.id, state.api) {
+        runCatching { state.api?.prefs() }.onSuccess { prefs = it }.onFailure { if (it is CancellationException) throw it; notices.show(it.message) }
     }
-    val s = st ?: return
-    if (!s.available && !s.linked) return
+    // Both links, then again while one waits on approval or an import.
+    LaunchedEffect(state.user?.id, tick, state.api) {
+        val api = state.api ?: return@LaunchedEffect
+        while (true) {
+            Tracker.entries.forEach { t -> runCatching { api.tracker(t) }.onSuccess { trackers[t] = it }.onFailure { if (it is CancellationException) throw it } }
+            if (trackers.values.none { it.busy }) return@LaunchedEffect
+            delay(3000)
+        }
+    }
+    fun save(change: (UserPrefs) -> UserPrefs) {
+        val before = prefs ?: return notices.show("Your settings haven’t loaded yet")
+        val next = change(before)
+        prefs = next
+        state.scope.launch {
+            try { state.api?.setPrefs(next) } catch (e: CancellationException) { throw e } catch (e: Exception) { prefs = before; notices.show("Couldn’t save: ${e.message}") }
+        }
+    }
+    val list = rememberLazyListState()
+    val me = state.profile
+    val shown = Tracker.entries.filter { t -> trackers[t]?.let { it.available || it.linked } == true }
+    val p = prefs ?: UserPrefs()
+    // Which row of the page each part starts at, for the tabs down the side of a tablet.
+    val at = remember { HashMap<Part, Int>() }
+
+    Page("Settings") {
+        Row(Modifier.fillMaxSize()) {
+            if (!m.compact) Column(Modifier.padding(start = m.gutter, top = 6.dp).width(200.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                var open by remember { mutableStateOf(Part.Account) }
+                Part.entries.filter { it != Part.Trackers || shown.isNotEmpty() }.forEach { part ->
+                    val on = open == part
+                    Row(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp)).background(Wren.ember.copy(alpha = if (on) 0.2f else 0f)).clickable { open = part; scope.launch { list.animateScrollToItem(at[part] ?: 0) } }.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                        Symbol(part.icon, 20.dp, Wren.cream.copy(alpha = if (on) 1f else 0.72f))
+                        Words(part.label, 15.sp, weight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = Wren.cream.copy(alpha = if (on) 1f else 0.72f), lines = 1)
+                    }
+                }
+            }
+            SettingsList(list, Modifier.weight(1f, fill = false)) {
+                var n = 0
+                fun part(part: Part?, content: @Composable () -> Unit) { if (part != null && part !in at) at[part] = n; n++; item(content = { content() }) }
+                at.clear()
+                if (me != null) part(null) {
+                    RowCard(title = "Profiles", note = if (state.profiles.canManage) "Only the main profile sees this list. Everyone else can change their own name, monster and PIN." else null) {
+                        val faces = if (state.profiles.canManage) state.profiles.list else listOf(me)
+                        faces.forEachIndexed { i, who -> FaceRow(who.name, who.about(who.id == me.id), i > 0, { ProfileFace(who, 42.dp) }) { state.profiles.page = ProfilePage.Edit(who.id) } }
+                        if (state.profiles.canManage) FaceRow("Add profile", null, true, { AddFace(42.dp) }) { state.profiles.page = ProfilePage.Add }
+                        if (state.profiles.list.size > 1 || me.hasPin) {
+                            var asks by remember { mutableStateOf(state.askWhosWatching) }
+                            SwitchRow("Ask who’s watching", asks, if (asks) "Every time Wren TV opens on this device" else "This device opens on the last profile used", line = true) { asks = it; state.askWhosWatching = it }
+                        }
+                    }
+                }
+                part(Part.Account) {
+                    RowCard(title = "Account") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            ViewerFace(state, 50.dp)
+                            Column {
+                                Words(state.viewerName, 18.sp, heading = true, lines = 1)
+                                Words(state.accountEmail ?: state.user?.username.orEmpty(), 13.sp, color = Wren.secondary, lines = 1)
+                            }
+                        }
+                        CardRow("Server", state.server?.let { "${it.name}, connected" }, line = true) { if (state.account != null) Capsule("Switch", { state.switchServer() }, height = 36.dp) }
+                        if (state.isAdmin) CardRow("Manage server", "Opens the web console", line = true) { Capsule("Open", { state.serverUrl?.let { u -> runCatching { uri.openUri(u.toString()) } } }, height = 36.dp) }
+                        LinkRow("Sign in a TV", detail = "With the code it shows", line = true) { nav.push(Route.LinkTv) }
+                    }
+                }
+                part(Part.Playback) {
+                    RowCard(title = "Playback", note = "${if (me == null) "Saved to your account" else "Saved to your profile"}, so it applies on every device.") {
+                        ChoiceRow("Audio language", listOf("" to "The file’s own") + ViewerLanguages, p.audioLanguage, "What movies and episodes start in") { v -> save { it.copy(audioLanguage = v) } }
+                        ChoiceRow("Subtitles", listOf("" to "Off") + ViewerLanguages, p.subtitleLanguage.orEmpty(), "Found online when a file has none that fit", line = true) { v -> save { it.copy(subtitleLanguage = v) } }
+                        SwitchRow("Forced subtitles", p.forcedSubtitles, "Foreign-language lines and signs, even with subtitles off", line = true) { v -> save { it.copy(forcedSubtitles = v) } }
+                        SwitchRow("Subtitles with foreign audio", p.foreignAudioSubtitles, "In your audio language, when a title plays in another", line = true) { v -> save { it.copy(foreignAudioSubtitles = v) } }
+                    }
+                }
+                part(Part.Subtitles) {
+                    RowCard(title = "Subtitle style", note = "Kept on this device. Subtitles that are pictures, from Blu-rays and DVDs, keep their own look.") {
+                        SubtitlePreview(Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp))
+                        SubtitleStyleRows(Modifier.padding(horizontal = 4.dp).padding(bottom = 6.dp))
+                    }
+                }
+                part(Part.Watching) {
+                    RowCard(title = "Watching") {
+                        ChoiceRow("Counts as watched at", WatchedPercents.map { it to "$it%" }, p.watchedPercent, "How far in a movie or episode is done", width = 180.dp) { v -> save { it.copy(watchedPercent = v) } }
+                        ChoiceRow("Continue Watching after", ContinueAfters + if (ContinueAfters.any { it.first == p.continueAfter }) emptyList() else listOf(p.continueAfter to continueAfterLabel(p.continueAfter)),
+                            p.continueAfter, "How long you watch before it’s there", line = true, width = 200.dp) { v -> save { it.copy(continueAfter = v) } }
+                    }
+                }
+                shown.forEach { t -> part(Part.Trackers) { TrackerCard(t, trackers.getValue(t)) { tick++ } } }
+                part(Part.Browsing) {
+                    RowCard(title = "Browsing") {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column {
+                                Words("Poster size", 16.sp, weight = FontWeight.Medium)
+                                Words("How big posters and tiles are, in every app you sign in to", 13.sp, color = Wren.secondary)
+                            }
+                            Segments(PosterSizes, state.posterSize) { state.posterSize = it }
+                        }
+                        LinkRow("Page layouts", detail = "The rows on Home, Movies and TV Shows, and their order", line = true) { nav.push(Route.Layouts) }
+                    }
+                }
+                part(Part.Device) {
+                    RowCard(title = "This device", note = if (state.account != null) "Downloads stay on this device when you sign out. Deleting your account is permanent." else "Downloads stay on this device when you sign out.") {
+                        LinkRow("Downloads", detail = state.downloads.usedBytes.let { if (it > 0) formatBytes(it) else "None" }) { nav.open(Tab.Downloads) }
+                        CardRow("Sign out", onClick = { signingOut = true }, danger = true, line = true)
+                        if (state.account != null) CardRow("Delete account", onClick = { deleting = true }, danger = true, line = true)
+                    }
+                }
+                part(null) {
+                    RowCard(title = "About") {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            androidx.compose.foundation.Image(painterResource(com.wrentv.phone.R.drawable.tmdb), "TMDB", Modifier.height(20.dp))
+                            Words("This product uses the TMDB API but is not endorsed or certified by TMDB.", 13.sp, color = Wren.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (signingOut) AskSheet(if (state.account != null) "Sign out of your Wren TV account?" else "Sign out of ${state.server?.name ?: "this server"}?", "Downloads stay on this device.", "Sign out", { signingOut = false }) { state.signOut() }
+    if (deleting) DeleteAccountSheet { deleting = false }
+}
+
+@Composable
+private fun FaceRow(name: String, detail: String?, line: Boolean, face: @Composable () -> Unit, onClick: () -> Unit) {
+    if (line) RowLine()
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+        face()
+        Column(Modifier.weight(1f)) {
+            Words(name, 16.sp, weight = FontWeight.Medium, lines = 1)
+            if (!detail.isNullOrEmpty()) Words(detail, 13.sp, color = Wren.secondary, lines = 1)
+        }
+        if (detail != null) Symbol(Icons.Rounded.ChevronRight, 21.dp, Wren.secondary.copy(alpha = 0.7f))
+    }
+}
+
+/** Says what deleting does, and asks for the password. */
+@Composable
+fun DeleteAccountSheet(close: () -> Unit) = Sheet(close, "Delete account", whole = true) {
+    val state = LocalAppState.current
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.padding(horizontal = 10.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Words("This permanently deletes ${state.accountEmail ?: "your account"} and can’t be undone.", 15.sp)
+        Words("Servers you own are removed from Wren TV accounts, and the people you share them with lose access. Your media files aren’t touched.", 14.sp, color = Wren.secondary)
+        Words("Servers other people shared with you keep the watch history you have there. Ask their owners to remove it.", 14.sp, color = Wren.secondary)
+        Words("Enter your password to confirm", 15.sp, Modifier.padding(top = 8.dp), weight = FontWeight.SemiBold)
+        WrenField(password, { password = it }, "Password", Modifier.fillMaxWidth(), secret = true, big = false, align = androidx.compose.ui.text.style.TextAlign.Start)
+        Words(error ?: "Forgot it? Reset it at watch.wrentv.com first.", 13.sp, color = if (error != null) Wren.bad else Wren.secondary)
+        Capsule(if (busy) "Deleting…" else "Delete account permanently", {
+            busy = true
+            error = null
+            // Signs out too, which takes this page away with the rest.
+            state.scope.launch {
+                try { state.deleteAccount(password); close() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message }
+                busy = false
+            }
+        }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = password.isNotEmpty() && !busy, danger = true, wide = true, height = 50.dp)
+    }
+}
+
+/** Linking Simkl or Trakt: what's watched here is sent there, and its history imported. */
+@Composable
+private fun TrackerCard(tracker: Tracker, s: TrackerStatus, reload: () -> Unit) {
+    val state = LocalAppState.current
+    val uri = LocalUriHandler.current
+    var error by remember { mutableStateOf<String?>(null) }
     fun act(f: suspend () -> Unit) {
-        scope.launch { runCatching { f() }.onFailure { error = it.message }; tick++ }
+        state.scope.launch {
+            error = try { f(); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message }
+            reload()
+        }
     }
-    SectionHeader(tracker.label)
     val a = s.account
     val pending = s.pending
-    when {
-        s.linked && a != null -> {
-            NavRow(null, "Linked to ${a.username.ifEmpty { "your ${tracker.label} account" }}", onClick = null)
-            NavRow(null, "Send what I watch to ${tracker.label}", if (a.scrobble) "On" else "Off") { act { state.api?.trackerScrobble(tracker, !a.scrobble) } }
-            NavRow(null, "Import history again", when {
-                s.importing || a.importStatus == "running" -> "Importing…"
-                a.importStatus == "done" -> "${a.importMovies} movies, ${a.importEpisodes} episodes"
-                a.importStatus.isNotEmpty() -> "Failed"
-                else -> null
-            }) { if (!s.importing) act { state.api?.trackerImport(tracker) } }
-            NavRow(null, "Disconnect ${tracker.label}", tint = Wren.ember) { act { state.api?.trackerUnlink(tracker) } }
+    val note = error ?: when {
+        s.linked && a != null -> when {
+            s.importing || a.importStatus == "running" -> "Importing your history…"
+            a.importStatus == "done" -> "Last import: ${a.importMovies} movies and ${a.importEpisodes} episodes marked watched."
+            a.importStatus.isNotEmpty() -> "Import failed: ${a.importStatus}"
+            else -> "What you watch here is marked watched on ${tracker.label}."
         }
-        pending != null && pending.error.isNullOrEmpty() -> {
-            NavRow(null, "Open ${pending.url.removePrefix("https://").removePrefix("http://")}", pending.userCode) {
-                runCatching { uri.openUri(pending.urlComplete ?: pending.url) }
+        pending != null -> pending.error?.takeIf { it.isNotEmpty() } ?: "Open the link and enter the code. Waiting for you to approve it on ${tracker.label}…"
+        else -> "Link your ${tracker.label} account to import what you’ve already watched and keep ${tracker.label} up to date as you watch here."
+    }
+    RowCard(title = tracker.label, note = note) {
+        when {
+            s.linked && a != null -> {
+                CardRow("Linked to") { Words(a.username.ifEmpty { tracker.label }, 15.sp, color = Wren.secondary, lines = 1) }
+                SwitchRow("Send what I watch to ${tracker.label}", a.scrobble, line = true) { act { state.api?.trackerScrobble(tracker, it) } }
+                CardRow("Import history again", onClick = { act { state.api?.trackerImport(tracker) } }, enabled = !s.importing && a.importStatus != "running", line = true)
+                CardRow("Disconnect", onClick = { act { state.api?.trackerUnlink(tracker) } }, danger = true, line = true)
             }
-            Text("Enter the code on ${tracker.label} to approve it. Waiting…", Modifier.padding(horizontal = metrics().gutter, vertical = 4.dp),
-                color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
-            NavRow(null, "Cancel") { act { state.api?.trackerCancelLink(tracker) } }
-        }
-        else -> {
-            NavRow(null, "Connect ${tracker.label}") {
-                act { state.api?.trackerLink(tracker)?.let { p -> runCatching { uri.openUri(p.urlComplete ?: p.url) } } }
+            pending != null && pending.error.isNullOrEmpty() -> {
+                CardRow("Code") { SelectionContainer { androidx.compose.material3.Text(pending.userCode, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = Wren.cream) } }
+                CardRow("Open ${pending.url.removePrefix("https://").removePrefix("http://")}", onClick = { runCatching { uri.openUri(pending.urlComplete ?: pending.url) } }, line = true)
+                CardRow("Cancel", onClick = { act { state.api?.trackerCancelLink(tracker) } }, line = true)
             }
-            Text(pending?.error ?: "Import what you've already watched, and keep ${tracker.label} up to date as you watch here.",
-                Modifier.padding(horizontal = metrics().gutter, vertical = 4.dp), color = if (pending?.error != null) Wren.ember else Wren.secondary,
-                style = MaterialTheme.typography.bodySmall)
+            else -> CardRow("Connect ${tracker.label}", onClick = { act { state.api?.trackerLink(tracker)?.let { runCatching { uri.openUri(it.urlComplete ?: it.url) } } } })
         }
     }
-    error?.let { Text(it, Modifier.padding(horizontal = metrics().gutter), color = Wren.ember, style = MaterialTheme.typography.bodySmall) }
 }
 
 /** Signs in a TV showing a code: to this account, or to this server as you. */
 @Composable
 fun LinkTvScreen() {
     val state = LocalAppState.current
-    val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<AppState.TvCode?>(null) }
     var linked by remember { mutableStateOf<String?>(null) }
+    fun lookUp() {
+        if (busy || normalizeTvCode(code).length < 8) return
+        busy = true
+        state.scope.launch {
+            try { pending = state.lookUpTvCode(code); error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message }
+            busy = false
+        }
+    }
     Page("Sign in a TV") {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = metrics().gutter, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            val done = linked
-            if (done != null) {
-                Text("$done is signed in as ${state.user?.displayName?.ifEmpty { null } ?: state.user?.username ?: "you"}.", color = Color.White)
-                TextButton({ linked = null; code = "" }) { Text("Sign in another TV", color = Wren.ember) }
-                return@Column
-            }
-            Text("On the TV, choose Sign in with your phone, then type the code it shows.", color = Wren.secondary)
-            OutlinedTextField(code, { code = it.uppercase(); error = null }, Modifier.fillMaxWidth(), singleLine = true,
-                placeholder = { Text("ABCD-EFGH") }, textStyle = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace),
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Wren.ember, cursorColor = Color.White))
-            Button({
-                busy = true
-                scope.launch {
-                    runCatching { state.lookUpTvCode(code) }.onSuccess { pending = it }.onFailure { error = it.message }
-                    busy = false
+        SettingsList {
+            item {
+                RowCard {
+                    Column(Modifier.padding(16.dp)) {
+                        val done = linked
+                        if (done != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Symbol(Icons.Rounded.CheckCircle, 24.dp, Wren.good)
+                                Words("$done is signed in as ${state.viewerName}", 16.sp, weight = FontWeight.SemiBold)
+                            }
+                            Capsule("Sign in another TV", { linked = null; code = "" }, Modifier.padding(top = 14.dp))
+                            return@Column
+                        }
+                        Words("Type the code on your TV", 16.sp, weight = FontWeight.Medium)
+                        Words("On the TV, choose Sign in with your phone.", 13.sp, color = Wren.secondary)
+                        Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(Modifier.weight(1f).height(48.dp).background(Wren.background, RoundedCornerShape(12.dp)).padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
+                                PlainField(code, { code = it.uppercase(); error = null }, "ABCD-EFGH", Modifier.fillMaxWidth(), ImeAction.Go, onDone = ::lookUp)
+                            }
+                            Capsule("Continue", ::lookUp, primary = true, enabled = !busy && normalizeTvCode(code).length == 8, height = 46.dp)
+                        }
+                        error?.let { Words(it, 13.sp, Modifier.padding(top = 10.dp), color = Wren.bad) }
+                    }
                 }
-            }, enabled = !busy && normalizeTvCode(code).length == 8, colors = ButtonDefaults.buttonColors(containerColor = Wren.ember)) { Text("Continue") }
-            error?.let { Text(it, color = Wren.ember, style = MaterialTheme.typography.bodySmall) }
+            }
         }
     }
     pending?.let { p ->
-        AlertDialog(
-            { pending = null },
-            confirmButton = {
-                TextButton({
-                    pending = null
-                    scope.launch { runCatching { state.approveTvCode(p) }.onSuccess { linked = p.device; code = "" }.onFailure { error = it.message } }
-                }) { Text("Sign In", color = Wren.ember) }
-            },
-            dismissButton = { TextButton({ pending = null }) { Text("Cancel") } },
-            title = { Text("Sign in this TV?") },
-            text = {
-                Text(if (p.account) "${p.device} will be signed in to your Wren TV account (${state.accountEmail ?: "this account"}) and open your servers."
-                    else "${p.device} will be signed in to ${state.server?.name ?: "this server"} as ${state.user?.displayName?.ifEmpty { null } ?: state.user?.username ?: "you"}.")
-            },
-            containerColor = Wren.surface,
-        )
-    }
-}
-
-/** How big posters and tiles are, saved to the account so every device matches. */
-@Composable
-private fun PosterSizePicker() {
-    val state = LocalAppState.current
-    var open by remember { mutableStateOf(false) }
-    val sizes = listOf("small" to "Small", "medium" to "Medium", "large" to "Large")
-    androidx.compose.foundation.layout.Box {
-        NavRow(null, "Poster size", sizes.firstOrNull { it.first == state.posterSize }?.second ?: "Medium") { open = true }
-        DropdownMenu(open, { open = false }) {
-            sizes.forEach { (v, label) ->
-                DropdownMenuItem({ Text(label) }, { open = false; state.posterSize = v }, trailingIcon = { if (state.posterSize == v) Icon(Icons.Rounded.Check, null) })
-            }
-        }
-    }
-}
-
-/** A setting that's on or off, with a line saying what it does. */
-@Composable
-private fun SwitchRow(title: String, detail: String, checked: Boolean, change: (Boolean) -> Unit) {
-    androidx.compose.foundation.layout.Row(
-        Modifier.fillMaxWidth().clickable { change(!checked) }.padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(detail, color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
-        }
-        androidx.compose.material3.Switch(checked, change)
-    }
-}
-
-@Composable
-private fun LanguagePicker(title: String, code: String?, none: String, pick: (String?) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    androidx.compose.foundation.layout.Box {
-        NavRow(null, title, languageName(code) ?: none) { open = true }
-        DropdownMenu(open, { open = false }) {
-            DropdownMenuItem({ Text(none) }, { open = false; pick(null) }, trailingIcon = { if (code == null) Icon(Icons.Rounded.Check, null) })
-            languages.forEach { l ->
-                DropdownMenuItem({ Text(languageName(l) ?: l) }, { open = false; pick(l) }, trailingIcon = { if (code == l) Icon(Icons.Rounded.Check, null) })
-            }
+        AskSheet("Sign in this TV?", if (p.account) "${p.device} will be signed in to your Wren TV account (${state.accountEmail ?: "this account"}) and open your servers."
+            else "${p.device} will be signed in to ${state.server?.name ?: "this server"} as ${state.viewerName}.", "Sign in", { pending = null }, danger = false) {
+            state.scope.launch { try { state.approveTvCode(p); linked = p.device; code = "" } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message } }
         }
     }
 }

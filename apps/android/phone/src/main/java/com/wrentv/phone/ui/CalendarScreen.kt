@@ -51,6 +51,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import com.wrentv.tv.ui.Words
 import com.wrentv.tv.data.CalendarEntry
 import com.wrentv.tv.data.CalendarKinds
 import com.wrentv.tv.data.CalendarResponse
@@ -75,7 +85,7 @@ fun CalendarScreen() {
     val state = LocalAppState.current
     val m = metrics()
     val today = remember { LocalDate.now() }
-    var view by rememberSaveable { mutableStateOf(state.store.string("calendarView", if (m.compact) "agenda" else "month")) }
+    var view by rememberSaveable { mutableStateOf(state.store.string("calendarView", "month")) }
     var atText by rememberSaveable { mutableStateOf(today.toString()) }
     val at = LocalDate.parse(atText)
     var types by rememberSaveable { mutableStateOf("all") }
@@ -116,32 +126,26 @@ fun CalendarScreen() {
         Row(Modifier.fillMaxSize()) {
             Column(Modifier.weight(1f)) {
                 ChipRow(Modifier.padding(bottom = 8.dp)) {
-                    listOfNotNull("agenda" to "Agenda", ("week" to "Week").takeIf { !m.compact }, "month" to "Month").let { if (m.compact) it else it.reversed() }.forEach { (k, name) ->
+                    listOfNotNull("month" to "Month", ("week" to "Week").takeIf { !m.compact }, "agenda" to "Agenda").forEach { (k, name) ->
                         Chip(name, shown == k) { view = k; state.store.setString("calendarView", k) }
                     }
                     Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(22.dp).background(Wren.line))
                     Chip("Everything", !mine) { mine = false }
                     Chip("My shows", mine) { mine = true }
-                    Box {
-                        var open by remember { mutableStateOf(false) }
-                        Chip(CalendarKinds.first { it.first == types }.second, types != "all", Icons.Rounded.ExpandMore) { open = true }
-                        DropdownMenu(open, { open = false }) {
-                            CalendarKinds.forEach { (k, name) -> DropdownMenuItem({ Text(name) }, { types = k; open = false }) }
-                        }
-                    }
+                    ChipMenu(Icons.Rounded.FilterList, CalendarKinds, types) { types = it }
                 }
-                Row(Modifier.fillMaxWidth().padding(start = m.gutter, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
+                Row(Modifier.fillMaxWidth().padding(horizontal = m.gutter).padding(top = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Words(
                         if (shown == "month") at.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
                         else "${from.format(DateTimeFormatter.ofPattern("MMM d"))} – ${to.format(DateTimeFormatter.ofPattern("MMM d"))}",
-                        Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        20.sp, Modifier.weight(1f), heading = true, lines = 1,
                     )
                     if (at != today) Chip("Today", false) { atText = today.toString() }
-                    IconButton({ move(-1) }) { Icon(Icons.Rounded.ChevronLeft, "Earlier") }
-                    IconButton({ move(1) }) { Icon(Icons.Rounded.ChevronRight, "Later") }
+                    RoundButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Earlier", { move(-1) }, size = 38.dp)
+                    RoundButton(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Later", { move(1) }, size = 38.dp)
                 }
                 when {
-                    c == null && error != null -> EmptyState(Icons.Rounded.Warning, "Couldn't load", error)
+                    c == null && error != null -> EmptyState(Icons.Rounded.WifiOff, "Couldn’t load", error)
                     c == null -> Loading()
                     shown == "month" -> Month(from, at, today, days, ::move) { atText = it.toString() }
                     shown == "week" -> Week(from, today, days)
@@ -175,9 +179,9 @@ private fun dayName(d: LocalDate, today: LocalDate): String = when (d) {
 
 @Composable
 private fun DayHeader(d: LocalDate, today: LocalDate) {
-    Row(Modifier.padding(top = 16.dp, bottom = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(dayName(d, today), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = if (d == today) Wren.ember else Color.White)
-        Text(d.format(DateTimeFormatter.ofPattern("MMMM d")), color = Wren.secondary)
+    Row(Modifier.padding(top = 14.dp, bottom = 2.dp).semantics { heading() }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Words(dayName(d, today), 20.sp, heading = true, color = if (d == today) Wren.emberText else Wren.cream)
+        Words(d.format(DateTimeFormatter.ofPattern("MMMM d")), 15.sp, Modifier.padding(top = 2.dp), color = Wren.secondary)
     }
 }
 
@@ -199,26 +203,22 @@ private fun rememberOpen(e: CalendarEntry): () -> Unit {
 private fun Dot(e: CalendarEntry, size: Int = 8) = Box(Modifier.size(size.dp).clip(CircleShape).background(Color(e.stateColor)))
 
 @Composable
-private fun StateLine(e: CalendarEntry) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Dot(e)
-        Text(e.stateLabel, color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
-        e.badgeLabels.forEach { Badge(it) }
-    }
-}
-
-@Composable
 private fun EntryRow(e: CalendarEntry) {
     val api = LocalAppState.current.api
+    val shape = RoundedCornerShape(12.dp)
     Row(
-        Modifier.fillMaxWidth().alpha(if (e.watched) 0.55f else 1f).clip(RoundedCornerShape(10.dp)).background(Wren.surface).clickable(onClick = rememberOpen(e)).padding(8.dp),
+        Modifier.fillMaxWidth().widthIn(max = 900.dp).alpha(if (e.watched) 0.55f else 1f).clip(shape).background(Wren.surface).clickable(onClick = rememberOpen(e)).padding(8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        RemoteImage(api?.imageUrl(e.art, "w300"), Modifier.width(124.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(7.dp)))
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(e.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(e.detail, color = Wren.secondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            StateLine(e)
+        RemoteImage(api?.imageUrl(e.art, "w300"), Modifier.width(124.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Words(e.name, 16.sp, weight = FontWeight.SemiBold, lines = 1)
+            Words(e.detail, 13.sp, color = Wren.secondary, lines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Dot(e)
+                Words(e.stateLabel, 13.sp, Modifier.weight(1f, fill = false), color = Wren.secondary, lines = 1)
+                e.badgeLabels.forEach { Badge(it) }
+            }
         }
     }
 }
@@ -228,6 +228,7 @@ private fun EntryRow(e: CalendarEntry) {
 private fun Month(first: LocalDate, at: LocalDate, today: LocalDate, days: Map<String, List<CalendarEntry>>, move: (Long) -> Unit, pick: (LocalDate) -> Unit) {
     val m = metrics()
     var drag by remember { mutableStateOf(0f) }
+    var all by remember { mutableStateOf<LocalDate?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = m.gutter, end = m.gutter, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item("grid") {
             Column(
@@ -237,42 +238,63 @@ private fun Month(first: LocalDate, at: LocalDate, today: LocalDate, days: Map<S
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (i in 0L until 7L) Text(first.plusDays(i).format(DateTimeFormatter.ofPattern("EEE")), Modifier.weight(1f), color = Wren.secondary, fontSize = 11.sp, textAlign = TextAlign.Center)
+                    for (i in 0L until 7L) Words(first.plusDays(i).format(DateTimeFormatter.ofPattern("EEE")), 12.sp, Modifier.weight(1f), color = Wren.secondary, align = if (m.compact) TextAlign.Center else TextAlign.Start)
                 }
                 for (w in 0L until 6L) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (i in 0L until 7L) {
                         val d = first.plusDays(w * 7 + i)
-                        DayCell(d, d.month == at.month, d == at, d == today, days[d.toString()].orEmpty(), Modifier.weight(1f)) { pick(d) }
+                        DayCell(d, d.month == at.month, d == at, d == today, days[d.toString()].orEmpty(), Modifier.weight(1f)) { if (m.compact) pick(d) else all = d }
                     }
                 }
             }
         }
+        // With room, a day's own cell names what's out.
+        if (!m.compact) return@LazyColumn
         val list = days[at.toString()].orEmpty()
         item("day") { DayHeader(at, today) }
         items(list, { it.id }) { EntryRow(it) }
-        if (list.isEmpty()) item("none") { Text("Nothing out", color = Wren.secondary) }
+        if (list.isEmpty()) item("none") { Words("Nothing out", 15.sp, color = Wren.secondary) }
+    }
+    all?.let { d ->
+        Sheet({ all = null }) {
+            Column(Modifier.padding(horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DayHeader(d, today)
+                days[d.toString()].orEmpty().forEach { EntryRow(it) }
+            }
+        }
     }
 }
 
 @Composable
 private fun DayCell(d: LocalDate, inMonth: Boolean, picked: Boolean, today: Boolean, list: List<CalendarEntry>, modifier: Modifier, pick: () -> Unit) {
     val compact = metrics().compact
+    val api = LocalAppState.current.api
     val shape = RoundedCornerShape(10.dp)
-    Column(
-        modifier.height(if (compact) 48.dp else 92.dp).alpha(if (inMonth) 1f else 0.4f).clip(shape).background(if (picked) Wren.ember.copy(alpha = 0.28f) else Wren.surface)
-            .border(1.dp, if (today) Wren.ember else Color.Transparent, shape).clickable(onClick = pick).padding(6.dp),
-        horizontalAlignment = if (compact) Alignment.CenterHorizontally else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp),
+    val word: @Composable () -> Unit = { Words(if (!compact && d.dayOfMonth == 1) d.format(DateTimeFormatter.ofPattern("MMM d")) else "${d.dayOfMonth}", 15.sp, weight = FontWeight.SemiBold, color = if (today) Wren.emberText else Wren.cream, lines = 1) }
+    if (compact) return Column(
+        modifier.height(48.dp).alpha(if (inMonth) 1f else 0.45f).clip(shape).background(if (picked) Wren.raisedHigh else Color.Transparent).clickable(onClickLabel = "${list.size} releases", onClick = pick),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
-        Text("${d.dayOfMonth}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (today) Wren.ember else Color.White)
-        if (compact) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) { list.take(4).forEach { Dot(it, 5) } }
-        else {
-            list.take(if (list.size > 3) 2 else 3).forEach { e ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Dot(e, 6)
-                    Text(e.name, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        word()
+        Row(Modifier.height(5.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) { list.take(4).forEach { Dot(it, 5) } }
+    }
+    // The first release's art, with everything out over it.
+    Box(modifier.height(112.dp).alpha(if (inMonth) 1f else 0.45f).clip(shape).background(Wren.cream.copy(alpha = 0.04f)).border(1.dp, if (today) Wren.ember else Color.Transparent, shape).clickable(enabled = list.isNotEmpty(), onClick = pick)) {
+        list.firstNotNullOfOrNull { it.art }?.let { art ->
+            RemoteImage(api?.imageUrl(art, "w300"), Modifier.fillMaxSize().alpha(0.55f))
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Wren.background.copy(alpha = 0.25f), 0.75f to Wren.background.copy(alpha = 0.95f))))
+        }
+        Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            word()
+            Spacer(Modifier.weight(1f))
+            val show = if (list.size > 3) 2 else list.size
+            list.take(show).forEach { e ->
+                Row(Modifier.clickable(onClick = rememberOpen(e)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Dot(e, 7)
+                    Words(e.name, 12.sp, Modifier.weight(1f), lines = 1)
                 }
             }
-            if (list.size > 3) Text("+${list.size - 2} more", fontSize = 11.sp, lineHeight = 14.sp, color = Wren.secondary)
+            if (list.size > show) Words("+${list.size - show} more", 11.sp, Modifier.padding(start = 13.dp), color = Wren.secondary)
         }
     }
 }
@@ -288,19 +310,19 @@ private fun Week(first: LocalDate, today: LocalDate, days: Map<String, List<Cale
                 for (i in 0L until 7L) {
                     val d = first.plusDays(i)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(d.format(DateTimeFormatter.ofPattern("EEE")), color = Wren.secondary, fontSize = 12.sp)
-                        Text("${d.dayOfMonth}", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = if (d == today) Wren.ember else Color.White)
+                        Words(d.format(DateTimeFormatter.ofPattern("EEE")), 12.sp, color = Wren.secondary)
+                        Words("${d.dayOfMonth}", 22.sp, heading = true, color = if (d == today) Wren.emberText else Wren.cream)
                         val list = days[d.toString()].orEmpty()
                         list.forEach { e ->
                             Column(Modifier.alpha(if (e.watched) 0.55f else 1f).clip(RoundedCornerShape(10.dp)).background(Wren.surface).clickable(onClick = rememberOpen(e)).padding(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 RemoteImage(api?.imageUrl(e.art, "w300"), Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(7.dp)))
-                                Text(e.name, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(e.detail, fontSize = 11.sp, lineHeight = 14.sp, color = Wren.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Dot(e)
+                                Words(e.name, 12.sp, weight = FontWeight.SemiBold, lines = 2)
+                                Words(e.detail, 11.sp, color = Wren.secondary, lines = 1)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { Dot(e, 6); Words(e.stateLabel, 11.sp, color = Wren.secondary, lines = 1) }
                             }
                         }
-                        if (list.isEmpty()) Text("Nothing out", fontSize = 11.sp, color = Wren.secondary)
+                        if (list.isEmpty()) Words("Nothing out", 12.sp, color = Wren.tertiary)
                     }
                 }
             }
@@ -308,25 +330,28 @@ private fun Week(first: LocalDate, today: LocalDate, days: Map<String, List<Cale
     }
 }
 
-/** The next two weeks, down the side of a tablet. */
+/** The next two weeks, down the side of a tablet: one card, a line a release. */
 @Composable
 private fun UpNext(list: List<CalendarEntry>, today: LocalDate) {
     val api = LocalAppState.current.api
-    LazyColumn(Modifier.width(280.dp).fillMaxHeight(), contentPadding = PaddingValues(end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { Text("Up next", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
-        items(list, { it.id }) { e ->
-            val d = LocalDate.parse(e.date)
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Wren.surface).clickable(onClick = rememberOpen(e)).padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                RemoteImage(api?.imageUrl(e.poster ?: e.show?.posterPath, "w154"), Modifier.size(44.dp, 66.dp).clip(RoundedCornerShape(6.dp)))
-                Column {
-                    Text(if (d <= today.plusDays(1)) dayName(d, today) else d.format(DateTimeFormatter.ofPattern("EEE, MMM d")),
-                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (d == today) Wren.ember else Wren.secondary)
-                    Text(e.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(e.detail, color = Wren.secondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    LazyColumn(Modifier.width(306.dp).fillMaxHeight(), contentPadding = PaddingValues(end = 28.dp, bottom = 32.dp)) {
+        item {
+            Column(Modifier.fillMaxWidth().background(Wren.surface, RoundedCornerShape(14.dp)).padding(16.dp)) {
+                Words("Up next", 20.sp, Modifier.padding(bottom = 8.dp), heading = true)
+                list.forEachIndexed { i, e ->
+                    val d = LocalDate.parse(e.date)
+                    if (i > 0) RowLine(0.dp)
+                    Row(Modifier.fillMaxWidth().clickable(onClick = rememberOpen(e)).padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        RemoteImage(api?.imageUrl(e.art, "w300"), Modifier.size(96.dp, 54.dp).clip(RoundedCornerShape(8.dp)))
+                        Column(Modifier.weight(1f)) {
+                            Words(if (d <= today.plusDays(1)) dayName(d, today) else d.format(DateTimeFormatter.ofPattern("EEE, MMM d")), 12.sp, weight = FontWeight.SemiBold, color = if (d == today) Wren.emberText else Wren.secondary)
+                            Words(e.name, 15.sp, weight = FontWeight.SemiBold, lines = 1)
+                            Words(e.detail, 12.sp, color = Wren.secondary, lines = 1)
+                        }
+                    }
                 }
+                if (list.isEmpty()) Words("Nothing in the next two weeks.", 15.sp, color = Wren.secondary)
             }
         }
-        if (list.isEmpty()) item { Text("Nothing in the next two weeks.", color = Wren.secondary) }
     }
 }

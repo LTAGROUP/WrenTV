@@ -1,13 +1,11 @@
 package com.wrentv.phone.ui
 
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.foundation.clickable
-import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -15,73 +13,90 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
 import coil3.compose.AsyncImage
 import com.wrentv.tv.data.Item
 import com.wrentv.tv.data.TitleView
-import com.wrentv.tv.data.roleLine
 import com.wrentv.tv.data.WatchState
-import com.wrentv.tv.ui.Tokens
-import com.wrentv.tv.ui.playTarget
+import com.wrentv.tv.data.comingDay
+import com.wrentv.tv.ui.Symbol
+import com.wrentv.tv.ui.Words
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Sizes that change between phones and tablets. */
-class Metrics(val compact: Boolean, private val scale: Float = 1f) {
+class Metrics(val compact: Boolean, val scale: Float = 1f) {
     val gutter: Dp get() = if (compact) 16.dp else 28.dp
-    /** Posters and tiles scale with the Poster Size setting. */
+    /** Posters and tiles scale with the poster size setting. */
     val poster: Dp get() = (if (compact) 112.dp else 150.dp) * scale
     val landscape: Dp get() = (if (compact) 250.dp else 280.dp) * scale
-    val heroHeight: Dp get() = if (compact) 500.dp else 560.dp
     val cardSpacing: Dp get() = if (compact) 12.dp else 16.dp
+    val rowSpacing: Dp get() = if (compact) 18.dp else 26.dp
     val gridMin: Dp get() = (if (compact) 100.dp else 150.dp) * scale
+    val hubWidth: Dp get() = if (compact) 148.dp else 184.dp
+    val hubHeight: Dp get() = if (compact) 84.dp else 104.dp
+    val heroTitle: Int get() = if (compact) 33 else 44
 }
 
 @Composable
@@ -94,21 +109,78 @@ fun metrics(): Metrics = Metrics(
     },
 )
 
+// The page's frame
+
+/** The menu runs along the top, so pages have no search bar of their own. */
+val LocalTopMenu = staticCompositionLocalOf { false }
+val TopMenuHeight = 60.dp
+
+/** Clears the status bar, and the menu on a tablet. */
 @Composable
-fun RemoteImage(url: String?, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
-    Box(modifier.background(if (contentScale == ContentScale.Crop) Color.White.copy(alpha = 0.06f) else Color.Transparent)) {
-        if (url != null) AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = contentScale)
+fun Modifier.pageTop(): Modifier = statusBarsPadding().padding(top = if (LocalTopMenu.current) TopMenuHeight else 0.dp)
+
+/** How far the page on show has scrolled, so the menu can turn solid over it. Pages without artwork say nothing and get a solid menu. */
+class PageScroll {
+    val pages = mutableStateListOf<State<Boolean>>()
+    val solid: Boolean get() = pages.lastOrNull()?.value ?: true
+}
+
+val LocalPageScroll = compositionLocalOf { PageScroll() }
+
+/** Lets the menu stay clear over a page's artwork until it scrolls by. */
+@Composable
+fun ArtworkPage(list: LazyListState) {
+    val scroll = LocalPageScroll.current
+    val far = with(LocalDensity.current) { 220.dp.toPx() }
+    val solid = remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > far } }
+    DisposableEffect(solid) { scroll.pages += solid; onDispose { scroll.pages -= solid } }
+}
+
+/** Pulling the page down loads it again. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PullDown(refresh: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+    val scope = rememberCoroutineScope()
+    val pull = rememberPullToRefreshState()
+    var on by remember { mutableStateOf(false) }
+    PullToRefreshBox(on, { on = true; refresh(); scope.launch { delay(900); on = false } }, Modifier.fillMaxSize(), pull, indicator = {
+        PullToRefreshDefaults.Indicator(pull, on, Modifier.align(Alignment.TopCenter).pageTop().padding(top = if (LocalTopMenu.current) 0.dp else 50.dp), containerColor = Wren.surfaceHigh, color = Wren.cream)
+    }, content = content)
+}
+
+/** A page with its name at the top. A pushed one has an arrow back. */
+@Composable
+fun Page(title: String, subtitle: String? = null, actions: @Composable RowScope.() -> Unit = {}, content: @Composable BoxScope.() -> Unit) {
+    val m = metrics()
+    val nav = LocalNavigator.current
+    Column(Modifier.fillMaxSize().pageTop()) {
+        val back = nav.stack().isNotEmpty()
+        Row(Modifier.fillMaxWidth().padding(start = if (back) m.gutter - 4.dp else m.gutter, end = m.gutter, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (back) RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", { nav.back() }, size = 42.dp)
+            Column(Modifier.weight(1f)) {
+                Words(title, if (back) 23.sp else 30.sp, Modifier.semantics { heading() }, heading = true, lines = 1)
+                if (subtitle != null) Words(subtitle, 13.5.sp, color = Wren.secondary, lines = 1)
+            }
+            actions()
+        }
+        Box(Modifier.weight(1f).fillMaxWidth(), content = content)
     }
 }
 
-/** Playback progress as a thin bar floating over the bottom of artwork. */
+// Pictures
+
+@Composable
+fun RemoteImage(url: String?, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop, alignment: Alignment = Alignment.Center, ground: Color = Color.White.copy(alpha = 0.06f)) {
+    Box(modifier.background(if (contentScale == ContentScale.Crop) ground else Color.Transparent)) {
+        if (url != null) AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = contentScale, alignment = alignment)
+    }
+}
+
+/** How far through something is, over the bottom of its artwork. */
 @Composable
 fun BoxScope.ProgressStrip(fraction: Double) {
-    Box(
-        Modifier.align(Alignment.BottomCenter).padding(start = 10.dp, end = 10.dp, bottom = 9.dp).fillMaxWidth().height(4.dp)
-            .clip(CircleShape).background(Color.White.copy(alpha = 0.3f)),
-    ) {
-        Box(Modifier.fillMaxWidth(fraction.toFloat().coerceIn(0.03f, 1f)).height(4.dp).clip(CircleShape).background(Color.White))
+    Box(Modifier.align(Alignment.BottomCenter).padding(start = 8.dp, end = 8.dp, bottom = 8.dp).fillMaxWidth().height(4.dp).shadow(3.dp, CircleShape).background(Color(0xFF8A8790), CircleShape)) {
+        Box(Modifier.fillMaxWidth(fraction.toFloat().coerceIn(0.03f, 1f)).height(4.dp).background(Wren.ember, CircleShape))
     }
 }
 
@@ -135,308 +207,156 @@ fun formatClock(seconds: Double): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
 }
 
-/** The main action: a white capsule with dark text. */
-@Composable
-fun PrimaryButton(text: String, icon: ImageVector?, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    Capsule(text, icon, onClick, modifier, Color.White.copy(alpha = if (enabled) 1f else 0.6f), Color.Black, enabled)
-}
+// Cards
 
-/** Secondary actions over artwork. */
+/** Artwork to tap, which sinks a little under a finger; holding it opens [menu]. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun GlassButton(text: String, icon: ImageVector?, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    Capsule(text, icon, onClick, modifier, Color.White.copy(alpha = 0.14f), Color.White, enabled)
-}
-
-@Composable
-private fun Capsule(text: String, icon: ImageVector?, onClick: () -> Unit, modifier: Modifier, bg: Color, fg: Color, enabled: Boolean) {
-    Row(
-        modifier.clip(CircleShape).background(bg).combinedClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = fg)
-        Text(text, color = fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
+fun Tappable(onClick: () -> Unit, label: String, modifier: Modifier = Modifier, menu: (@Composable (close: () -> Unit) -> Unit)? = null, content: @Composable () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Box(Modifier.scale(if (pressed || open) 0.97f else 1f).alpha(if (pressed) 0.85f else 1f).semantics(mergeDescendants = true) { contentDescription = label }
+            .combinedClickable(source, null, onLongClick = if (menu != null) { { haptic.performHapticFeedback(HapticFeedbackType.LongPress); open = true } } else null, onLongClickLabel = "More", onClick = onClick)) { content() }
+        if (menu != null) PopMenu(open, { open = false }, 290.dp) { menu { open = false } }
     }
 }
 
-/** A small quality or rating tag ("4K", "DOLBY VISION"). */
+private val CardShape = RoundedCornerShape(10.dp)
+
+/** A card's name and a line under it. */
 @Composable
-fun Badge(text: String) {
-    Text(
-        text.uppercase(), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.9f),
-        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.16f)).padding(horizontal = 6.dp, vertical = 3.dp),
+private fun CardWords(title: String, detail: String?, warn: Boolean = false) {
+    Words(title, 15.sp, Modifier.padding(top = 6.dp), weight = FontWeight.Medium, lines = 1)
+    if (!detail.isNullOrEmpty()) Words(detail, 13.sp, color = if (warn) Wren.warn else Wren.secondary, lines = 1)
+}
+
+/** A poster that opens its title. Without [width] it fills its column of a grid. */
+@Composable
+fun PosterCard(item: Item, modifier: Modifier = Modifier, width: Dp? = null, onWatchlist: Boolean = false) {
+    val state = LocalAppState.current
+    val nav = LocalNavigator.current
+    Tappable({ nav.push(Route.Detail(item.id, item)) }, item.displayTitle, modifier.then(if (width != null) Modifier.width(width) else Modifier.fillMaxWidth()), { ItemMenu(item, onWatchlist = onWatchlist) }) {
+        Column {
+            Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(CardShape), contentAlignment = Alignment.Center) {
+                RemoteImage(state.api?.imageUrl(item.posterPath), Modifier.fillMaxSize())
+                if (item.posterPath == null) Words(item.title, 16.sp, Modifier.padding(8.dp), heading = true, align = TextAlign.Center, lines = 4)
+                if (item.inProgress) item.progress?.let { ProgressStrip(it.fraction) }
+                val left = item.unwatchedCount ?: 0
+                if (item.isWatched) WatchedTick(Modifier.align(Alignment.TopEnd).padding(7.dp))
+                else if (left > 0) Words("$left", 12.sp, Modifier.align(Alignment.TopEnd).padding(6.dp).background(Wren.ember, CircleShape).padding(horizontal = 7.dp, vertical = 2.dp), weight = FontWeight.Bold, color = Color.White)
+            }
+            val n = item.childCount ?: 0
+            CardWords(item.displayTitle, if (item.kind == "show" && n > 0) "$n episode${if (n == 1) "" else "s"}" else if (item.kind != "season") item.year?.toString() else null)
+        }
+    }
+}
+
+/** Something being watched: tapping it carries on. */
+@Composable
+fun LandscapeCard(item: Item, width: Dp? = null, continuing: Boolean = false) {
+    val state = LocalAppState.current
+    val acts = rememberActs()
+    val scope = rememberCoroutineScope()
+    Tappable({ scope.launch { acts.play(item) } }, item.showTitle ?: item.title, if (width != null) Modifier.width(width) else Modifier.fillMaxWidth(), { ItemMenu(item, continuing = continuing) }) {
+        Column {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(CardShape)) {
+                RemoteImage(state.api?.imageUrl(item.stillPath ?: item.backdropPath, "w500"), Modifier.fillMaxSize())
+                item.progress?.takeIf { it.position > 0 && !it.watched }?.let { ProgressStrip(it.fraction) }
+            }
+            val left = item.progress?.let(::timeLeft)
+            if (item.kind == "episode") CardWords(item.showTitle ?: item.title, listOfNotNull("${item.episodeLabel} · ${item.title}", left).joinToString(" · "))
+            else CardWords(item.title, listOfNotNull(item.year?.toString(), left).joinToString(" · "))
+        }
+    }
+}
+
+/** A TMDB title: the server's own copy when it has one, else its listing. */
+@Composable
+fun TitleCard(t: TitleView, width: Dp? = null, rank: Int? = null, detail: String? = null) {
+    val state = LocalAppState.current
+    val acts = rememberActs()
+    val item = t.item
+    val shape = if (width != null) Modifier.width(width) else Modifier.fillMaxWidth()
+    Tappable({ acts.open(t) }, t.title, shape, { if (item != null) ItemMenu(item) else TitleMenu(t) }) {
+        Column {
+            Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(CardShape), contentAlignment = Alignment.Center) {
+                val poster = item?.posterPath ?: t.posterPath
+                RemoteImage(state.api?.imageUrl(poster), Modifier.fillMaxSize().alpha(if (item == null && !state.canStream) 0.55f else 1f))
+                if (poster == null) Words(t.title, 16.sp, Modifier.padding(8.dp), heading = true, align = TextAlign.Center, lines = 4)
+                if (item?.inProgress == true) item.progress?.let { ProgressStrip(it.fraction) }
+                if (item?.isWatched == true || t.watched) WatchedTick(Modifier.align(Alignment.TopEnd).padding(7.dp))
+                if (rank != null) Words("$rank", 15.sp, Modifier.align(Alignment.TopStart).padding(6.dp).background(Wren.background.copy(alpha = 0.82f), RoundedCornerShape(7.dp)).padding(horizontal = 8.dp, vertical = 2.dp), heading = true)
+            }
+            val home = if (t.coming) comingDay(t.availableOn)?.let { if (it == "Today" || it == "Tomorrow") "At home ${it.lowercase()}" else "At home $it" } ?: "Coming soon" else null
+            CardWords(t.title, home ?: detail ?: t.role?.takeIf { it.isNotEmpty() } ?: t.year?.toString(), warn = home != null)
+        }
+    }
+}
+
+// Rows and grids
+
+/** A row of cards under its name, which leads to the rest when there's somewhere to go. */
+@Composable
+fun Shelf(title: String, subtitle: String? = null, onOpen: (() -> Unit)? = null, state: LazyListState = rememberLazyListState(), modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) {
+    val m = metrics()
+    Column(modifier) {
+        ShelfTitle(title, subtitle, onOpen)
+        LazyRow(state = state, contentPadding = PaddingValues(horizontal = m.gutter), horizontalArrangement = Arrangement.spacedBy(m.cardSpacing), content = content)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ShelfTitle(title: String, subtitle: String? = null, onOpen: (() -> Unit)? = null) {
+    Row(
+        Modifier.padding(horizontal = metrics().gutter).padding(bottom = 10.dp).then(if (onOpen != null) Modifier.combinedClickable(null, null, onClick = onOpen) else Modifier).semantics { heading() },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Words(title, 20.sp, Modifier.weight(1f, fill = false), heading = true, lines = 1)
+        if (onOpen != null) Symbol(Icons.Rounded.ChevronRight, 23.dp, Wren.secondary)
+        if (subtitle != null) Words(subtitle, 13.sp, Modifier.padding(start = 8.dp, top = 3.dp), color = Wren.secondary, lines = 1)
+    }
+}
+
+/** Cards in as many columns as fit. */
+@Composable
+fun CardGrid(state: LazyGridState = rememberLazyGridState(), min: Dp = metrics().gridMin, top: Dp = 8.dp, content: LazyGridScope.() -> Unit) {
+    val m = metrics()
+    LazyVerticalGrid(
+        GridCells.Adaptive(min), Modifier.fillMaxSize(), state,
+        contentPadding = PaddingValues(start = m.gutter, end = m.gutter, top = top, bottom = 28.dp),
+        horizontalArrangement = Arrangement.spacedBy(m.cardSpacing), verticalArrangement = Arrangement.spacedBy(m.rowSpacing), content = content,
     )
 }
 
+fun LazyGridScope.fullWidth(key: Any? = null, content: @Composable () -> Unit) = item(key, span = { GridItemSpan(maxLineSpan) }) { content() }
+
+/** Loads what's next as the end of a grid comes near. */
 @Composable
-fun Loading(modifier: Modifier = Modifier.fillMaxSize()) {
-    Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
+fun NearEnd(grid: LazyGridState, count: Int, act: () -> Unit) {
+    val near by remember(grid, count) { derivedStateOf { count > 0 && (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= count - 12 } }
+    LaunchedEffect(near, count) { if (near) act() }
 }
 
-/** Like ContentUnavailableView: an icon, a title and a line of help. */
-@Composable
-fun EmptyState(icon: ImageVector, title: String, message: String? = null, modifier: Modifier = Modifier.fillMaxWidth().padding(top = 120.dp)) {
-    Column(modifier.padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(icon, null, Modifier.size(44.dp), tint = Wren.secondary)
-        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-        if (message != null) Text(message, color = Wren.secondary, textAlign = TextAlign.Center)
-    }
+/** Reaches [by] past both sides of what it's in. */
+fun Modifier.wide(by: Dp): Modifier = layout { m, c ->
+    val more = by.roundToPx() * 2
+    val p = m.measure(c.copy(minWidth = c.maxWidth + more, maxWidth = c.maxWidth + more))
+    layout(c.maxWidth, p.height) { p.place(-more / 2, 0) }
 }
 
-/** A titled page with a back arrow when it was pushed. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** An episode a search found, which opens its page. */
 @Composable
-fun Page(title: String, subtitle: String? = null, actions: @Composable RowScope.() -> Unit = {}, content: @Composable () -> Unit) {
-    val nav = LocalNavigator.current
-    Column(Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
-                Column {
-                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-                    if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Wren.secondary)
-                }
-            },
-            navigationIcon = {
-                if (nav.stack().isNotEmpty()) IconButton({ nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-            },
-            actions = actions,
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = Wren.background),
-        )
-        Box(Modifier.weight(1f)) { content() }
-    }
-}
-
-/** A titled row of cards that scrolls sideways. */
-@Composable
-fun Shelf(title: String, subtitle: String? = null, onOpen: (() -> Unit)? = null, state: LazyListState? = null, content: LazyListScope.() -> Unit) {
-    val m = metrics()
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            (if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier).padding(horizontal = m.gutter),
-            verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            if (subtitle != null) Text(subtitle, color = Wren.secondary, style = MaterialTheme.typography.bodyMedium)
-            // The title opens the rest of it.
-            if (onOpen != null) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Wren.secondary)
-        }
-        LazyRow(state = state ?: rememberLazyListState(), contentPadding = PaddingValues(horizontal = m.gutter), horizontalArrangement = Arrangement.spacedBy(m.cardSpacing), content = content)
-    }
-}
-
-/** A poster that opens its page, with a long-press menu. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun PosterCard(item: Item, modifier: Modifier = Modifier, width: Dp? = null, onWatchlist: Boolean = false) {
-    val nav = LocalNavigator.current
-    var menu by remember { mutableStateOf(false) }
-    Column(
-        (if (width != null) modifier.width(width) else modifier.fillMaxWidth())
-            .combinedClickable(onClick = { nav.push(Route.Detail(item.id, item)) }, onLongClick = { menu = true }),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp))) {
-            RemoteImage(LocalAppState.current.api?.imageUrl(item.posterPath), Modifier.fillMaxSize())
-            if (item.posterPath == null) {
-                Text(item.title, Modifier.align(Alignment.Center).padding(8.dp), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-            }
-            if (item.inProgress) item.progress?.let { ProgressStrip(it.fraction) }
-            if (item.isWatched) {
-                Icon(Icons.Rounded.CheckCircle, "Watched", Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).clip(CircleShape).background(Color.White), tint = Wren.ember)
-            } else if ((item.unwatchedCount ?: 0) > 0) {
-                Text(
-                    "${item.unwatchedCount}", fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).clip(CircleShape).background(Wren.ember).padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-            ItemMenu(item, menu, { menu = false }, onWatchlist)
-        }
-        Text(item.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-        val n = item.childCount
-        val sub = when {
-            item.kind == "show" && n != null && n > 0 -> "$n episode${if (n == 1) "" else "s"}"
-            item.kind != "season" -> item.year?.toString()
-            else -> null
-        }
-        if (sub != null) Text(sub, color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-/** A wide still, for Continue Watching and episodes. Tapping plays. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun LandscapeCard(item: Item, modifier: Modifier = Modifier, width: Dp? = null, onClick: (() -> Unit)? = null) {
-    val nav = LocalNavigator.current
-    val state = LocalAppState.current
-    var menu by remember { mutableStateOf(false) }
-    Column(
-        (if (width != null) modifier.width(width) else modifier.fillMaxWidth())
-            .combinedClickable(onClick = onClick ?: { nav.play(item.playTarget()) }, onLongClick = { menu = true }),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
-            RemoteImage(state.api?.imageUrl(item.stillPath ?: item.backdropPath, "w500"), Modifier.fillMaxSize())
-            item.progress?.let { p -> if (p.position > 0 && !p.watched) ProgressStrip(p.fraction) }
-            ItemMenu(item, menu, { menu = false })
-        }
-        val left = item.progress?.let(::timeLeft)
-        if (item.kind == "episode") {
-            Text(item.showTitle ?: item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
-            Text(listOfNotNull("${item.episodeLabel} · ${item.title}", left).joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
-        } else {
-            Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
-            Text(listOfNotNull(item.year?.toString(), left).joinToString(" · "), color = Wren.secondary, style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-/** A TMDB title: opens the library item when the server has it; otherwise streams it, or links to TMDB. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun TitleCard(title: TitleView, modifier: Modifier = Modifier, width: Dp? = null, rank: Int? = null) {
+fun EpisodeResult(item: Item) {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    val context = LocalContext.current
-    var menu by remember { mutableStateOf(false) }
-    val item = title.item
-    val dim = item == null && !state.canStream
-    Column(
-        (if (width != null) modifier.width(width) else modifier.fillMaxWidth()).combinedClickable(
-            onClick = {
-                when {
-                    item != null -> nav.push(Route.Detail(item.id, item))
-                    state.canStream -> nav.push(Route.StreamTitle(title.tmdbId, title.mediaType, title.title))
-                    else -> context.startActivity(Intent(Intent.ACTION_VIEW, tmdbUrl(title).toUri()))
-                }
-            },
-            onLongClick = { if (item != null) menu = true },
-        ),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp))) {
-            RemoteImage(state.api?.imageUrl(title.posterPath), Modifier.fillMaxSize())
-            if (title.posterPath == null) Text(title.title, Modifier.align(Alignment.Center).padding(8.dp), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-            if (rank != null) {
-                Text(
-                    "$rank", fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(6.dp).clip(RoundedCornerShape(5.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 7.dp, vertical = 3.dp),
-                )
-            }
-            if (dim) {
-                Text(
-                    "NOT IN LIBRARY", fontSize = 9.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.7f)).padding(vertical = 4.dp),
-                )
-            } else if (item?.inProgress == true) {
-                item.progress?.let { ProgressStrip(it.fraction) }
-            }
-            if (item == null && title.watched) {
-                Icon(Icons.Rounded.CheckCircle, "Watched", Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).clip(CircleShape).background(Color.White), tint = Wren.ember)
-            }
-            if (item != null) ItemMenu(item, menu, { menu = false })
-        }
-        Text(title.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-        (title.roleLine ?: title.year?.toString())?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Wren.secondary, style = MaterialTheme.typography.bodySmall) }
-    }
-}
-
-fun tmdbUrl(t: TitleView) = "https://www.themoviedb.org/${if (t.mediaType == "show") "tv" else "movie"}/${t.tmdbId}"
-
-/** The long-press menu on a movie, show or episode. */
-@Composable
-fun ItemMenu(item: Item, expanded: Boolean, dismiss: () -> Unit, onWatchlist: Boolean = false) {
-    val state = LocalAppState.current
-    val nav = LocalNavigator.current
-    val scope = rememberCoroutineScope()
-    DropdownMenu(expanded, dismiss) {
-        if (item.isPlayable) {
-            DropdownMenuItem({ Text(if (item.inProgress) "Resume" else "Play") }, { dismiss(); nav.play(item.playTarget()) })
-            if (item.inProgress) DropdownMenuItem({ Text("Start over") }, { dismiss(); nav.play(item.playTarget(fromStart = true)) })
-        }
-        DropdownMenuItem({ Text("Details") }, { dismiss(); nav.push(Route.Detail(item.id, item)) })
-        if (item.kind == "episode" && item.showId != null) {
-            DropdownMenuItem({ Text("Go to show") }, { dismiss(); nav.push(Route.Detail(item.showId!!)) })
-        }
-        val mark = { watched: Boolean ->
-            dismiss()
-            scope.launch { runCatching { state.api?.setWatched(item.id, watched) }; state.refreshTick++ }
-        }
-        if (!item.isWatched) DropdownMenuItem({ Text("Mark as watched") }, { mark(true) })
-        // Part way through counts too: unwatching clears where it left off.
-        if (item.isWatched || item.inProgress) DropdownMenuItem({ Text("Mark as unwatched") }, { mark(false) })
-        if (item.kind == "movie" || item.kind == "show") {
-            DropdownMenuItem({ Text(if (onWatchlist) "Remove from watchlist" else "Add to watchlist") }, {
-                dismiss()
-                scope.launch { runCatching { state.api?.setWatchlist(item.id, !onWatchlist) }; state.refreshTick++ }
-            })
+    Tappable({ nav.push(Route.Detail(item.id, item)) }, "${item.showTitle}, ${item.title}", Modifier.width(metrics().landscape), { ItemMenu(item) }) {
+        Column {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(CardShape)) { RemoteImage(state.api?.imageUrl(item.stillPath ?: item.backdropPath, "w500"), Modifier.fillMaxSize()) }
+            CardWords(item.showTitle ?: item.title, "${item.episodeLabel} · ${item.title}")
         }
     }
 }
-
-/** Placeholder shelf while a row loads. */
-@Composable
-fun SkeletonShelf(title: String) {
-    val m = metrics()
-    Shelf(title) {
-        items(7) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.width(m.poster).aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.06f)))
-                Box(Modifier.width(m.poster * 0.7f).height(10.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.06f)))
-            }
-        }
-    }
-}
-
-/** A channel's logo, or its initials when it has none. */
-@Composable
-fun ChannelLogo(logo: String?, name: String, modifier: Modifier) {
-    val api = LocalAppState.current.api
-    val url = logo?.takeIf { it.isNotEmpty() }?.let { if (it.startsWith("http")) it else api?.absolute(it) }
-    Box(modifier.clip(RoundedCornerShape(6.dp)).background(Color.White.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
-        if (url != null) AsyncImage(url, null, Modifier.fillMaxSize().padding(3.dp), contentScale = ContentScale.Fit)
-        else Text(name.split(" ").take(2).mapNotNull { it.firstOrNull() }.joinToString("").uppercase(), color = Wren.secondary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-    }
-}
-
-/** A choice on a page: cream when it's on, the same in every app. */
-@Composable
-fun Chip(text: String, selected: Boolean, icon: ImageVector? = null, onClick: () -> Unit) {
-    Row(
-        Modifier.height(36.dp).clip(CircleShape).background(if (selected) Color(Tokens.text) else Color.White.copy(alpha = 0.09f))
-            .combinedClickable(onClick = onClick).padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        val ink = Color(if (selected) Tokens.ink else Tokens.text)
-        if (icon != null) Icon(icon, null, Modifier.size(16.dp), tint = ink)
-        Text(text, color = ink, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1)
-    }
-}
-
-/** The page's choices in one row under its banner, scrolling when they don't fit. */
-@Composable
-fun ChipRow(modifier: Modifier = Modifier, chips: @Composable RowScope.() -> Unit) {
-    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = metrics().gutter),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), content = chips)
-}
-
-/** A large switch between a few views of a page: the open one in ember, the others plain beside it. */
-@Composable
-fun <T> ViewSwitch(options: List<Triple<T, String, ImageVector>>, selected: T, modifier: Modifier = Modifier, pick: (T) -> Unit) {
-    Row(modifier.clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.08f)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        options.forEach { (key, label, icon) ->
-            val on = key == selected
-            Row(
-                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(11.dp)).background(if (on) Wren.ember else Color.Transparent).clickable { pick(key) },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            ) {
-                Icon(icon, null, Modifier.size(20.dp), tint = if (on) Color.White else Wren.secondary)
-                Text(label, color = if (on) Color.White else Wren.secondary, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-@Composable
-fun Gap(h: Dp) = Spacer(Modifier.height(h))
