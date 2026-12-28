@@ -36,9 +36,6 @@ const (
 	liveCushion = 20
 	// How many two-second segments stay available: about a minute.
 	liveSegments = 30
-	// What may wait for ffmpeg, in reads. A provider's opening burst comes
-	// faster than ffmpeg starts, and it's what fills the cushion.
-	remuxChunks = 1024
 )
 
 var targetDuration = regexp.MustCompile(`(?m)^#EXT-X-TARGETDURATION:(\d+)`)
@@ -121,18 +118,15 @@ func (m *remuxer) run(x *Session) (fed bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	sub := x.svc.subscribe(x.ChannelID, x.cands, remuxChunks)
+	sub := x.svc.subscribe(x.ChannelID, x.cands)
 	defer sub.leave()
 	// Nothing to start ffmpeg for until the channel answers.
-	var first []byte
-	select {
-	case <-x.ctx.Done():
-		return false, x.ctx.Err()
-	case b, ok := <-sub.ch:
-		if !ok {
-			return false, sub.failure()
+	first, ok := sub.next(x.ctx.Done())
+	if !ok {
+		if x.ctx.Err() != nil {
+			return false, x.ctx.Err()
 		}
-		first = b
+		return false, sub.failure()
 	}
 	if err := cmd.Start(); err != nil {
 		return false, err
@@ -145,11 +139,7 @@ func (m *remuxer) run(x *Session) (fed bool, err error) {
 			if _, err := in.Write(b); err != nil {
 				return
 			}
-			select {
-			case b, ok = <-sub.ch:
-			case <-exited:
-				return
-			}
+			b, ok = sub.next(exited)
 		}
 	})
 	err = cmd.Wait()

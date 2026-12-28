@@ -33,10 +33,6 @@ var (
 
 const (
 	tsPacket = 188
-	// How far a viewer may fall behind, in reads, before skipping ahead.
-	subscriberChunks = 128
-	// What a viewer joining late is given to start on.
-	backlogBytes = 1 << 20
 	// Other providers' copies of a channel that are tried.
 	maxAlternates = 3
 )
@@ -56,16 +52,15 @@ type feed struct {
 	cancel context.CancelFunc
 
 	// Guarded by s.feeds.mu.
-	subs      map[*subscriber]struct{}
-	backlog   [][]byte
-	backBytes int
-	err       error
-	closed    bool
+	subs    map[*subscriber]struct{}
+	backlog backlog
+	err     error
+	closed  bool
 }
 
 type subscriber struct {
-	f  *feed
-	ch chan []byte
+	*queue
+	f *feed
 }
 
 type feeds struct {
@@ -74,8 +69,7 @@ type feeds struct {
 }
 
 // subscribe joins a channel's upstream, opening it if nobody is watching.
-// chunks is how far it may fall behind.
-func (s *Service) subscribe(key string, cands []candidate, chunks int) *subscriber {
+func (s *Service) subscribe(key string, cands []candidate) *subscriber {
 	s.feeds.mu.Lock()
 	defer s.feeds.mu.Unlock()
 	if s.feeds.m == nil {
@@ -88,12 +82,9 @@ func (s *Service) subscribe(key string, cands []candidate, chunks int) *subscrib
 		s.feeds.m[key] = f
 		safe.Go("live TV upstream", f.run)
 	}
-	sub := &subscriber{f: f, ch: make(chan []byte, chunks)}
-	for _, b := range f.backlog {
-		select {
-		case sub.ch <- b:
-		default:
-		}
+	sub := &subscriber{f: f, queue: newQueue()}
+	for _, c := range f.backlog.chunks {
+		sub.push(c.b)
 	}
 	f.subs[sub] = struct{}{}
 	return sub
@@ -121,7 +112,7 @@ func (f *feed) closeLocked() {
 	f.closed = true
 	f.cancel()
 	for sub := range f.subs {
-		close(sub.ch)
+		sub.close()
 	}
 	f.subs = map[*subscriber]struct{}{}
 	if f.s.feeds.m[f.key] == f {
@@ -137,24 +128,9 @@ func (f *feed) send(b []byte) {
 	if f.closed {
 		return
 	}
-	f.backlog, f.backBytes = append(f.backlog, b), f.backBytes+len(b)
-	for len(f.backlog) > 1 && (f.backBytes > backlogBytes || len(f.backlog) > subscriberChunks/2) {
-		f.backBytes -= len(f.backlog[0])
-		f.backlog = f.backlog[1:]
-	}
+	f.backlog.add(b)
 	for sub := range f.subs {
-		for {
-			select {
-			case sub.ch <- b:
-			default:
-				select {
-				case <-sub.ch:
-				default:
-				}
-				continue
-			}
-			break
-		}
+		sub.push(b)
 	}
 }
 
@@ -422,17 +398,14 @@ func (s *Service) sourceUp(id string) {
 // serveTS passes a continuous MPEG-TS stream through, from the channel's
 // shared upstream. The response stays open while the upstream is reopened.
 func (x *Session) serveTS(ctx context.Context, w http.ResponseWriter) {
-	sub := x.svc.subscribe(x.ChannelID, x.cands, subscriberChunks)
+	sub := x.svc.subscribe(x.ChannelID, x.cands)
 	defer sub.leave()
 	flusher, _ := w.(http.Flusher)
 	started := false
 	for {
-		var b []byte
-		var ok bool
-		select {
-		case <-ctx.Done():
+		b, ok := sub.next(ctx.Done())
+		if ctx.Err() != nil {
 			return
-		case b, ok = <-sub.ch:
 		}
 		if !ok {
 			if !started {
