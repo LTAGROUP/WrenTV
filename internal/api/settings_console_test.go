@@ -81,3 +81,21 @@ func TestPlayFirstSetting(t *testing.T) {
 		t.Fatal(code)
 	}
 }
+
+func TestSubtitleSiteOrderSetting(t *testing.T) {
+	o := opsServer(t)
+	get := func() any {
+		return o.json(t, 200, "GET", "/api/admin/settings", nil)["subtitles"].(map[string]any)["first"]
+	}
+	if get() != "best" {
+		t.Fatalf("to begin with: %v", get())
+	}
+	for _, v := range []string{"subdl", "opensubtitles", "best"} {
+		if code, _ := o.call("PATCH", "/api/admin/settings", map[string]any{"subtitles": map[string]any{"first": v}}); code != 200 || get() != v {
+			t.Fatalf("%s: %d, %v", v, code, get())
+		}
+	}
+	if code, _ := o.call("PATCH", "/api/admin/settings", map[string]any{"subtitles": map[string]any{"first": "addic7ed"}}); code != 400 {
+		t.Fatal(code)
+	}
+}

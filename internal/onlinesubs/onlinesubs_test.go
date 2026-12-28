@@ -112,3 +112,47 @@ func TestSearchAndFetch(t *testing.T) {
 		t.Fatalf("subdl fetch %q %v", vtt, err)
 	}
 }
+
+func TestSiteOrder(t *testing.T) {
+	const file = "Film.2024.1080p.WEB-DL.x264-GRP"
+	found := func() []Result {
+		return []Result{
+			{Provider: "opensubtitles", ID: "exact", Name: file, Language: "en", Downloads: 900, hashMatch: true},
+			{Provider: "opensubtitles", ID: "web", Name: "Film.2024.WEB-DL", Language: "en", Downloads: 800},
+			{Provider: "opensubtitles", ID: "disc", Name: "Film.2024.BluRay", Language: "en", Downloads: 700},
+			{Provider: "subdl", ID: "s-web", Name: "Film.2024.WEBRip", Language: "en"},
+			{Provider: "subdl", ID: "s-plain", Name: "Film 2024", Language: "en"},
+			{Provider: "subdl", ID: "s-disc", Name: "Film.2024.BluRay", Language: "en"},
+			{Provider: "subdl", ID: "s-machine", Name: file, Language: "en", Machine: true},
+			{Provider: "subdl", ID: "s-fr", Name: file, Language: "fr"},
+		}
+	}
+	for first, want := range map[string]string{
+		"":              "exact s-machine web s-web s-plain disc s-disc s-fr",
+		"subdl":         "s-web s-plain exact s-machine web disc s-disc s-fr",
+		"opensubtitles": "exact web s-machine s-web s-plain disc s-disc s-fr",
+	} {
+		s := New(func() config.SubtitlesConfig { return config.SubtitlesConfig{First: first} }, "test")
+		var got []string
+		for _, r := range s.rank(found(), Query{Languages: []string{"en"}, Release: file}) {
+			got = append(got, r.ID)
+		}
+		if g := strings.Join(got, " "); g != want {
+			t.Errorf("first %q:\n got %s\nwant %s", first, g, want)
+		}
+	}
+}
+
+func TestTurns(t *testing.T) {
+	var rs []Result
+	for _, id := range strings.Fields("a1 a2 a3 a4 b1 b2 b3") {
+		rs = append(rs, Result{Provider: id[:1], ID: id})
+	}
+	var got []string
+	for _, r := range Turns(rs, 2) {
+		got = append(got, r.ID)
+	}
+	if g := strings.Join(got, " "); g != "a1 a2 b1 b2 a3 a4 b3" {
+		t.Fatal(g)
+	}
+}

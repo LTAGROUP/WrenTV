@@ -125,7 +125,8 @@ const CODES = [['en', 'English'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'G
 // A code set by hand stays selectable.
 const languages = (v) => [['', 'No preference'], ...(v && !CODES.some(([c]) => c === v) ? [[v, v]] : []), ...CODES];
 
-const LANGS = ['playback.audioLanguage', 'playback.subtitleLanguage', 'subtitles.openSubtitlesApiKey', 'subtitles.openSubtitlesUsername', 'subtitles.openSubtitlesPassword', 'subtitles.subdlApiKey'];
+const LANGS = ['playback.audioLanguage', 'playback.subtitleLanguage', 'subtitles.openSubtitlesApiKey', 'subtitles.openSubtitlesUsername', 'subtitles.openSubtitlesPassword', 'subtitles.subdlApiKey', 'subtitles.first'];
+const SITES = [['best', 'Best match from either'], ['subdl', 'SubDL first'], ['opensubtitles', 'OpenSubtitles first']];
 const Languages = () => html`<${SettingsForm} keys=${LANGS}>${(form, s) => html`
   <${Panel} title="Default languages" sub="For viewers who haven't chosen their own">
     <${Field} row label="Audio" error=${form.errors['playback.audioLanguage']}><${Select} ...${form.pick('playback.audioLanguage')} options=${languages(form.value['playback.audioLanguage'])} /></${Field}>
@@ -136,6 +137,8 @@ const Languages = () => html`<${SettingsForm} keys=${LANGS}>${(form, s) => html`
     <${Setting} form=${form} name="subtitles.openSubtitlesUsername" label="OpenSubtitles username" hint="Optional: raises the daily download limit." />
     <${Key} form=${form} name="subtitles.openSubtitlesPassword" saved=${s.subtitles?.openSubtitlesPasswordSet} label="OpenSubtitles password" />
     <${Key} form=${form} name="subtitles.subdlApiKey" saved=${s.subtitles?.subdlKeySet} label="SubDL key" hint=${html`Optional. Free from <${Out} href="https://subdl.com/panel/api">subdl.com</${Out}>.`} />
+    <${Field} row label="Order" hint="The other is still used when the first one's subtitles don't fit, or its downloads run out for the day." error=${form.errors['subtitles.first']}>
+      <${Select} ...${form.pick('subtitles.first')} options=${SITES} /></${Field}>
   </${Panel}>`}</${SettingsForm}>`;
 
 // ---------- skip buttons ----------

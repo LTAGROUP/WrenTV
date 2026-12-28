@@ -39,6 +39,8 @@ const (
 	// autoTries is how many subtitles are fetched for a file and language
 	// before giving up: the sites allow few downloads a day.
 	autoTries = 4
+	// siteTries is how many of those one site gets before the others' turn.
+	siteTries = 2
 	// ownWait is how long the file's own track has to show a line.
 	ownWait = 20 * time.Second
 	// judgeWait is how long a subtitle is checked before it's taken on trust.
@@ -216,7 +218,7 @@ func (s *Server) findSubtitle(ctx context.Context, sess *stream.Session, it *db.
 		return
 	}
 	spent := false
-	for _, r := range rs {
+	for _, r := range onlinesubs.Turns(rs, siteTries) {
 		if ctx.Err() != nil || a.started >= autoTries {
 			break
 		}

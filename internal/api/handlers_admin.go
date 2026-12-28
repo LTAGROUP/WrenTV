@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -84,6 +85,7 @@ type subtitlesView struct {
 	OpenSubtitlesUsername    string `json:"openSubtitlesUsername"`
 	OpenSubtitlesPasswordSet bool   `json:"openSubtitlesPasswordSet"`
 	SubDLKeySet              bool   `json:"subdlKeySet"`
+	First                    string `json:"first"` // opensubtitles, subdl or best
 }
 
 type subtitlesPatch struct {
@@ -91,6 +93,7 @@ type subtitlesPatch struct {
 	OpenSubtitlesUsername *string `json:"openSubtitlesUsername"`
 	OpenSubtitlesPassword *string `json:"openSubtitlesPassword"`
 	SubDLAPIKey           *string `json:"subdlApiKey"`
+	First                 *string `json:"first"`
 }
 
 type streamingView struct {
@@ -205,7 +208,7 @@ func (s *Server) settings() settingsView {
 		ServerName:  c.ServerName, PublicURL: c.PublicURL, HWAccel: c.Transcode.HWAccel, TMDBKeySet: c.Metadata.TMDBAPIKey != "",
 		OMDbKeySet: c.Metadata.OMDbAPIKey != "", Fingerprint: c.Markers.Fingerprint, Community: c.Markers.Community, Streaming: sv,
 		Subtitles: subtitlesView{OpenSubtitlesKeySet: c.Subtitles.OpenSubtitles.APIKey != "", OpenSubtitlesUsername: c.Subtitles.OpenSubtitles.Username,
-			OpenSubtitlesPasswordSet: c.Subtitles.OpenSubtitles.Password != "", SubDLKeySet: c.Subtitles.SubDL.APIKey != ""}, UserDefaults: c.Users,
+			OpenSubtitlesPasswordSet: c.Subtitles.OpenSubtitles.Password != "", SubDLKeySet: c.Subtitles.SubDL.APIKey != "", First: cmp.Or(c.Subtitles.First, config.SubsBest)}, UserDefaults: c.Users,
 		Webhooks: hooks, IntegrationKey: c.IntegrationKey, SimklClientID: c.Simkl.ClientID, SimklSecret: maskSecret(c.Simkl.ClientSecret),
 		TraktClientID: c.Trakt.ClientID, TraktSecret: maskSecret(c.Trakt.ClientSecret), RemoteAccess: s.remoteAccess(), LiveTV: s.liveTVView(),
 	}
@@ -633,6 +636,16 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			if p.OpenSubtitlesPassword != nil {
 				oc.Password = *p.OpenSubtitlesPassword
+			}
+			if p.First != nil {
+				switch *p.First {
+				case config.SubsBest:
+					c.Subtitles.First = ""
+				case config.SubsOpenSubtitles, config.SubsSubDL:
+					c.Subtitles.First = *p.First
+				default:
+					return &fieldError{"subtitles.first", "That isn't a subtitle site."}
+				}
 			}
 		}
 		if req.Streaming != nil {

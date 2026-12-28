@@ -101,16 +101,28 @@ func TestAutoSubtitles(t *testing.T) {
 	var mu sync.Mutex
 	downloads := map[string]int{}
 	spent := false
+	var sites config.SubtitlesConfig
+	sites.OpenSubtitles.APIKey = "k"
 	subs := onlinesubs.New(func() config.SubtitlesConfig {
-		var c config.SubtitlesConfig
-		c.OpenSubtitles.APIKey = "k"
-		return c
+		mu.Lock()
+		defer mu.Unlock()
+		return sites
 	}, "test")
+	subDLSeed := int64(55) // what SubDL's files say: another episode, or this one
 	subs.UseTransport(roundTrip(func(r *http.Request) (*http.Response, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		code, body := 200, ""
 		switch {
+		case r.URL.Host == "api.subdl.com":
+			var rows []string
+			for i := range 6 {
+				rows = append(rows, fmt.Sprintf(`{"release_name":"Dl %d","language":"EN","url":"/subtitle/%d.zip"}`, i, i))
+			}
+			body = `{"status":true,"subtitles":[` + strings.Join(rows, ",") + `]}`
+		case r.URL.Host == "dl.subdl.com":
+			downloads["subdl"]++
+			body = dialogue(subDLSeed, 900, 0)
 		case strings.HasSuffix(r.URL.Path, "/subtitles"):
 			row := func(id, n int) string {
 				return fmt.Sprintf(`{"attributes":{"language":"en","download_count":%d,"release":"Film %d","files":[{"file_id":%d}]}}`, n, id, id)
@@ -203,5 +215,27 @@ func TestAutoSubtitles(t *testing.T) {
 	}
 	if downloads["1"] != 1 || downloads["2"] != 0 {
 		t.Fatalf("a spent site was asked again: %v", downloads)
+	}
+	// SubDL first: two of its that don't fit, then OpenSubtitles has its turn;
+	// and where SubDL's fits, OpenSubtitles gives up no downloads.
+	for _, c := range []struct {
+		seed         int64
+		title        string
+		subdl, opens int
+	}{{55, "Film 2", 2, 2}, {1, "Dl 0", 1, 0}} {
+		d.ExecContext(ctx, `DELETE FROM subtitle_fits`)
+		d.ExecContext(ctx, `DELETE FROM online_subtitles`)
+		os.RemoveAll(s.onlineSubsDir())
+		s.autoSubs.mu.Lock()
+		s.autoSubs.rest = map[string]time.Time{}
+		s.autoSubs.mu.Unlock()
+		mu.Lock()
+		sites.SubDL.APIKey, sites.First = "k", config.SubsSubDL
+		spent, downloads, subDLSeed = false, map[string]int{}, c.seed
+		mu.Unlock()
+		v := finish(ask(""))
+		if v.State != autoOn || !strings.HasPrefix(v.Track.Title, c.title) || downloads["subdl"] != c.subdl || downloads["1"]+downloads["2"]+downloads["3"] != c.opens {
+			t.Fatalf("SubDL first, want %s: %+v %v", c.title, v, downloads)
+		}
 	}
 }

@@ -97,8 +97,9 @@ func (s *Service) providers() []provider {
 func (s *Service) Enabled() bool { return len(s.providers()) > 0 }
 
 // Search asks every provider at once. Results come in the order of the
-// wanted languages, then those timed for the playing file's release, then
-// most downloaded; one provider failing only drops its results.
+// wanted languages, then the site set to go first, then those timed for the
+// playing file's release, then most downloaded; one provider failing only
+// drops its results.
 func (s *Service) Search(ctx context.Context, q Query) ([]Result, error) {
 	ps := s.providers()
 	if len(ps) == 0 {
@@ -157,10 +158,22 @@ func (s *Service) rank(out []Result, q Query) []Result {
 		}
 		return len(rank)
 	}
+	first := ""
+	if s.Cfg != nil {
+		first = s.Cfg().First
+	}
+	// Only what could fit goes ahead for its site: one timed for another cut,
+	// or a machine's, waits behind the other site's good ones.
+	ahead := func(r Result) bool {
+		return first != "" && r.Provider == first && !r.Machine && (r.hashMatch || r.score >= 0)
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if ra, rb := langRank(a.Language), langRank(b.Language); ra != rb {
 			return ra < rb
+		}
+		if aa, ab := ahead(a), ahead(b); aa != ab {
+			return aa
 		}
 		if a.hashMatch != b.hashMatch {
 			return a.hashMatch
@@ -174,6 +187,23 @@ func (s *Service) rank(out []Result, q Query) []Result {
 		return a.Downloads > b.Downloads
 	})
 	return out
+}
+
+// Turns puts at most n of each site's results at the front, in the order
+// they came, with the rest after: tried one by one with few tries, a site
+// with many that don't fit would keep the next from ever being asked.
+func Turns(rs []Result, n int) []Result {
+	out, rest := make([]Result, 0, len(rs)), []Result{}
+	had := map[string]int{}
+	for _, r := range rs {
+		if had[r.Provider] < n {
+			had[r.Provider]++
+			out = append(out, r)
+		} else {
+			rest = append(rest, r)
+		}
+	}
+	return append(out, rest...)
 }
 
 func cmpErr(have, err error) error {

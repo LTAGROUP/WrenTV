@@ -221,7 +221,17 @@ type MarkersConfig struct {
 type SubtitlesConfig struct {
 	OpenSubtitles OpenSubtitlesConfig `yaml:"opensubtitles"`
 	SubDL         SubDLConfig         `yaml:"subdl"`
+	// First is the site whose subtitles are tried first, SubsOpenSubtitles
+	// or SubsSubDL. Empty takes the best match from either.
+	First string `yaml:"first,omitempty"`
 }
+
+// The subtitle sites, by the names their results carry.
+const (
+	SubsBest          = "best"
+	SubsOpenSubtitles = "opensubtitles"
+	SubsSubDL         = "subdl"
+)
 
 // OpenSubtitlesConfig is an opensubtitles.com API consumer key. An account
 // is optional and raises the daily download limit.
