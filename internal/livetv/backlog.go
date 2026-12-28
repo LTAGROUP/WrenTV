@@ -136,15 +136,23 @@ const (
 	pcrLost = 4 << 20
 )
 
+// pcrOf is the clock in a packet, for those with one.
+func pcrOf(p []byte) (pid int, pcr int64, ok bool) {
+	// An adaptation field that's long enough and says it has a clock.
+	if p[3]&0x20 == 0 || p[4] < 7 || p[5]&0x10 == 0 {
+		return 0, 0, false
+	}
+	return int(p[1]&0x1f)<<8 | int(p[2]),
+		int64(p[6])<<25 | int64(p[7])<<17 | int64(p[8])<<9 | int64(p[9])<<1 | int64(p[10])>>7, true
+}
+
 func (c *tsClock) read(b []byte) {
 	for ; len(b) >= tsPacket && b[0] == 0x47; b = b[tsPacket:] {
 		c.quiet += tsPacket
-		// An adaptation field that's long enough and says it has a clock.
-		if b[3]&0x20 == 0 || b[4] < 7 || b[5]&0x10 == 0 {
+		pid, pcr, ok := pcrOf(b)
+		if !ok {
 			continue
 		}
-		pid := int(b[1]&0x1f)<<8 | int(b[2])
-		pcr := int64(b[6])<<25 | int64(b[7])<<17 | int64(b[8])<<9 | int64(b[9])<<1 | int64(b[10])>>7
 		if c.known && pid != c.pid && c.quiet < pcrLost {
 			continue // another programme's
 		}

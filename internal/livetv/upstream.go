@@ -50,6 +50,7 @@ type feed struct {
 	cands  []candidate
 	ctx    context.Context
 	cancel context.CancelFunc
+	source string // the provider last read from; only run uses it
 
 	// Guarded by s.feeds.mu.
 	subs    map[*subscriber]struct{}
@@ -288,6 +289,14 @@ func (f *feed) pull(c candidate) (healthy bool, err error) {
 	buf := make([]byte, 64<<10)
 	var rest []byte
 	up := false
+	// The same provider starts again a little way back; another one's clock
+	// has nothing to do with it.
+	join := &splice{state: spliceDone}
+	if f.source == c.source {
+		f.s.feeds.mu.Lock()
+		join = newSplice(f.backlog.clock)
+		f.s.feeds.mu.Unlock()
+	}
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
@@ -305,7 +314,16 @@ func (f *feed) pull(c candidate) (healthy bool, err error) {
 			}
 			rest = append([]byte(nil), data[whole:]...)
 			if whole > 0 {
-				f.send(data[:whole:whole])
+				joining := join.state != spliceDone
+				fresh := join.next(data[:whole:whole])
+				if joining && join.state == spliceDone {
+					slog.Info("live TV connection resumed", "channel", f.key, "source", c.source,
+						"repeat_skipped", join.skipped.Round(100*time.Millisecond))
+				}
+				if len(fresh) > 0 {
+					f.source = c.source
+					f.send(fresh)
+				}
 			}
 		}
 		if rerr != nil {
