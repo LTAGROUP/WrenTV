@@ -117,12 +117,12 @@ func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "playable item not found")
 		return
 	}
-	files, err := s.playableFiles(r.Context(), it)
+	files, checking, err := s.offeredFiles(r.Context(), it)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	looking := s.Streaming != nil && s.Streaming.Looking(it.ID)
+	looking := checking || s.Streaming != nil && s.Streaming.Looking(it.ID)
 	writeJSON(w, 200, map[string]any{"versions": versionViews(files), "looking": looking})
 }
 

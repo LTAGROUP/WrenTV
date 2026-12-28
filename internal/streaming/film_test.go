@@ -49,6 +49,7 @@ func TestFilmTurnsDown(t *testing.T) {
 		{dune, "Dune.Part.Three.2026.1080p.x264-GRP", "", reasonNoSource},
 		{dune, "Dune.Part.Two.2024.2160p.WEB-DL", "", reasonOtherFilm},
 		{dune, "Dune.Part.3.2026.2160p.AMZN.WEB-DL", "", ""},
+		{dune, "Dune.Part.Three.2026.1080p.WEB.h264-ETHEL", "Dune.Part.Three.2026/readme.mkv", reasonReadMe},
 		{film{title: "Dune: Part Three", year: 2026}, "Dune.Part.Three.2026.1080p.x264-GRP", "", ""},
 		// Out at home: a title posted in another language is told by its year.
 		{film{title: "Amélie", original: "Le Fabuleux Destin d'Amélie Poulain", year: 2001}, "Le.Fabuleux.Destin.dAmelie.2001.1080p.BluRay", "", ""},

@@ -479,7 +479,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		if warm {
 			s.warmItem(it, p.User)
 		}
-		files, _ := s.playableFiles(ctx, it)
+		files, checking, _ := s.offeredFiles(ctx, it)
 		views := []FileView{}
 		for _, f := range files {
 			v := FileView{MediaFile: f, FileName: displayFileName(f.Path), Label: versionLabel(f)}
@@ -500,7 +500,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		if soon, date := s.comingSoon(ctx, it); soon {
 			resp["comingSoon"], resp["availableOn"] = true, date
 		}
-		resp["looking"] = streamed && s.Streaming.Looking(it.ID)
+		resp["looking"] = checking || streamed && s.Streaming.Looking(it.ID)
 	}
 	writeJSON(w, 200, resp)
 }

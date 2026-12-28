@@ -27,11 +27,16 @@ func (f film) known() bool { return f.title != "" }
 // Why a film's release is turned down.
 const (
 	reasonOtherFilm = "named for another film"
+	reasonReadMe    = "its file is a readme, not a film"
 	reasonNoSource  = "doesn't say what it was copied from, and the film isn't out at home yet"
 )
 
 // sourceRE is a release name saying it came from a proper source.
 var sourceRE = regexp.MustCompile(`(?i)\b(web|web[ ._-]?(dl|rip)|blu[ ._-]?ray|bd[ ._-]?(rip|remux)|br[ ._-]?rip|remux|hd[ ._-]?dvd|dvd([ ._-]?rip|\d)?|hdtv|uhdtv|amzn|nf|dsnp|hmax|atvp|pcok|pmtp|itunes|hulu|ma)\b`)
+
+// readMeRE is a file named for a note about a download: a fake dressed up as
+// a video.
+var readMeRE = regexp.MustCompile(`(?i)^read[ ._-]?me\b`)
 
 // yearRangeRE is a collection's span of years, "2012-2015".
 var yearRangeRE = regexp.MustCompile(`\b((?:19|20)\d\d)\s*[-–]\s*((?:19|20)\d\d)\b`)
@@ -106,6 +111,9 @@ func (f film) turnsDown(name, fileName string) string {
 	}
 	if _, fileOther := f.names(path.Base(fileName)); fileName != "" && fileOther {
 		return reasonOtherFilm
+	}
+	if readMeRE.MatchString(path.Base(fileName)) && !readMeRE.MatchString(f.title) {
+		return reasonReadMe
 	}
 	if f.early {
 		if !this {

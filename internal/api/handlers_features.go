@@ -387,6 +387,7 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		c.Group = c.GroupOf()
+		c.Posters = tilePosters(c, items, s.canStream(r))
 		out = append(out, shownCollection(r, c))
 	}
 	// Grouped into shelves, each in the usual order.
@@ -1179,4 +1180,26 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	added, _ := s.DB.RecentlyAdded(ctx, 24)
 	writeJSON(w, 200, map[string]any{"days": days, "stats": stats, "library": lib, "nowPlaying": s.nowPlayingFor(r), "recent": recent,
 		"recentlyAdded": added})
+}
+
+// tilePosters are the posters of a collection's first few titles, so its tile
+// can show them without asking for its page.
+func tilePosters(c *db.Collection, items []*db.Item, canStream bool) []string {
+	const n = 3
+	var out []string
+	add := func(p string) {
+		if p != "" && len(out) < n && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	// Someone who streams sees all of a list, whether it's in the library or not.
+	if c.Kind == "tmdb" && canStream {
+		for _, t := range uniqueTitles(c) {
+			add(t.PosterPath)
+		}
+	}
+	for _, it := range items {
+		add(it.PosterPath)
+	}
+	return out
 }

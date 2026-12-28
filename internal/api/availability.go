@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -24,10 +25,86 @@ func (s *Server) comingSoon(ctx context.Context, it *db.Item) (soon bool, date s
 	if out {
 		return false, ""
 	}
-	if files, err := s.playableFiles(ctx, it); err != nil || len(files) > 0 {
+	if files, _, err := s.offeredFiles(ctx, it); err != nil || len(files) > 0 {
 		return false, ""
 	}
 	return true, date
+}
+
+// offeredFiles are the versions a title's page shows. Before a film is out
+// at home most of what's posted under its name is fake, and only its length
+// gives that away, so a stream found for one is kept back until it has been
+// measured. checking says that's going on, and to ask again.
+func (s *Server) offeredFiles(ctx context.Context, it *db.Item) (files []*db.MediaFile, checking bool, err error) {
+	files, err = s.playableFiles(ctx, it)
+	if err != nil || it.Kind != "movie" || s.Streaming == nil {
+		return files, false, err
+	}
+	unmeasured := func(f *db.MediaFile) bool {
+		if f.StreamID == "" || fileLength(f) > 0 {
+			return false
+		}
+		st, err := s.DB.GetStream(ctx, f.StreamID)
+		// One that can't be read without starting it can't be measured.
+		return err == nil && s.Streaming.Probeable(st)
+	}
+	if !slices.ContainsFunc(files, unmeasured) {
+		return files, false, nil
+	}
+	if out, _ := s.Streaming.OutAtHome(ctx, it); out {
+		return files, false, nil
+	}
+	var pending []*db.MediaFile
+	files = slices.DeleteFunc(files, func(f *db.MediaFile) bool {
+		if !unmeasured(f) {
+			return false
+		}
+		pending = append(pending, f)
+		return true
+	})
+	return files, s.measure(it, pending), nil
+}
+
+// measureAgain is how long a stream that couldn't be measured is left.
+const measureAgain = time.Minute
+
+// measuring are the films whose streams are being measured, or were lately.
+var measuring = struct {
+	sync.Mutex
+	m map[string]*measurement
+}{m: map[string]*measurement{}}
+
+type measurement struct {
+	busy  bool
+	ended time.Time
+}
+
+// measure starts measuring a film's streams in the background, dropping
+// those that can't be it. It reports whether that's under way.
+func (s *Server) measure(it *db.Item, files []*db.MediaFile) bool {
+	measuring.Lock()
+	defer measuring.Unlock()
+	if m := measuring.m[it.ID]; m != nil && (m.busy || time.Since(m.ended) < measureAgain) {
+		return m.busy
+	}
+	for id, m := range measuring.m {
+		if !m.busy && time.Since(m.ended) > measureAgain {
+			delete(measuring.m, id)
+		}
+	}
+	m := &measurement{busy: true}
+	measuring.m[it.ID] = m
+	safe.Go("measure streams", func() {
+		defer func() {
+			measuring.Lock()
+			m.busy, m.ended = false, time.Now()
+			measuring.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		s.checkLengths(ctx, it, files, true)
+	})
+	return true
 }
 
 // soonWait is how long a page waits to learn which of its films aren't out.
@@ -139,7 +216,7 @@ func (s *Server) handleFindVersions(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	files, _ := s.playableFiles(ctx, it)
+	files, _, _ := s.offeredFiles(ctx, it)
 	writeJSON(w, http.StatusAccepted, map[string]any{"itemId": it.ID, "looking": true, "versions": versionViews(files)})
 }
 

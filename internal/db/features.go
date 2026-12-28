@@ -224,6 +224,8 @@ type Collection struct {
 	// Group is the shelf the collection sits on: "Collections",
 	// "Franchises", "Lists", "Charts" or "Smart Collections".
 	Group string `json:"group,omitempty"`
+	// Posters are its first few titles', for its tile. Only lists have them.
+	Posters []string `json:"posters,omitempty"`
 }
 
 // collectionGroups is the order shelves of collections are shown in.
