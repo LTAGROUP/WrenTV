@@ -52,7 +52,7 @@ struct MainView: View {
         .sheet(item: Bindable(state).collecting) { CollectSheet(item: $0) }
         .background {
             KeyCatcher { e in
-                guard e.keyCode == Key.escape, state.playing == nil, state.live == nil else { return false }
+                guard e.keyCode == Key.escape, state.playing == nil, state.live == nil, state.profiles.page == nil else { return false }
                 if menus.open != nil { menus.close(); return true }
                 guard !path.isEmpty else { return false }
                 back()
@@ -87,7 +87,7 @@ struct MainView: View {
         } else {
             out += state.libraries.map { TabItem(tab: .library($0.id), title: $0.name) }
         }
-        if state.server?.liveTv == true { out.append(TabItem(tab: .liveTV, title: "Live TV")) }
+        if state.server?.liveTv == true, !state.isKids { out.append(TabItem(tab: .liveTV, title: "Live TV")) }
         out.append(TabItem(tab: .collections, title: "Collections"))
         if state.canStream || state.libraries.contains(where: { $0.type == "shows" }) { out.append(TabItem(tab: .calendar, title: "Calendar")) }
         out.append(TabItem(tab: .watchlist, title: "Watchlist"))

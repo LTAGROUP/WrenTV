@@ -5,14 +5,23 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var state = state
-        Group {
-            if state.restoring {
-                WrenSpinner().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if state.user == nil {
-                NavigationStack { ConnectView() }
-            } else {
-                MainView()
+        let covered = state.profiles.page != nil || state.profiles.greeting != nil
+        ZStack {
+            Group {
+                if state.restoring {
+                    WrenSpinner().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if state.profiles.waiting != nil {
+                    Color.clear
+                } else if state.user == nil {
+                    NavigationStack { ConnectView() }
+                } else {
+                    // Everything starts over for each person.
+                    MainView().id(state.user?.id)
+                }
             }
+            .disabled(covered)
+            .accessibilityHidden(covered)
+            ProfileLayer()
         }
         .background(Color.wrenBackground.ignoresSafeArea())
         .fullScreenCover(item: $state.playing) { target in

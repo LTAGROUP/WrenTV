@@ -33,7 +33,8 @@ struct PlayerView: View {
             guard let api = state.api ?? (target.localFile != nil ? WrenTVAPI(baseURL: state.serverURL ?? URL(string: "http://localhost:32500")!) : nil) else { return dismiss() }
             let m = PlayerModel(target: target, api: api, online: state.api != nil)
             let downloads = state.downloads
-            m.onLocalProgress = { id, pos, dur in downloads.savePosition(id, position: pos, duration: dur) }
+            let who = downloads.viewer
+            m.onLocalProgress = { id, pos, dur in downloads.savePosition(id, position: pos, duration: dur, for: who) }
             model = m
             m.start()
             poke()

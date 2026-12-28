@@ -42,7 +42,7 @@ struct WrenTVApp: App {
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updater.checkForUpdates(nil) }
-                if state.user != nil {
+                if state.user != nil, !state.isKids {
                     Button("Sign Out") { state.signOut() }
                 }
             }

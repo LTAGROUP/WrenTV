@@ -12,6 +12,8 @@ struct SettingsPage: View {
     @State private var loaded = false
     @State private var links = TrackerLinks()
     @State private var part = "account"
+    @Environment(\.openWindow) private var openWindow
+    @AppStorage(ProfileStore.askKey) private var asks = false
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
     @State private var samples: [String] = []
 
@@ -87,11 +89,12 @@ struct SettingsPage: View {
 
     private var account: some View {
         VStack(alignment: .leading, spacing: 34) {
+            profiles
             CardSection("Account") {
                 HStack(spacing: 16) {
-                    Avatar(name: state.user?.displayName ?? "", size: 52)
+                    ViewerFace(size: 52)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(state.user?.displayName ?? "").font(.heading(size: 18))
+                        Text(state.viewerName).font(.heading(size: 18))
                         Text(state.accountEmail ?? state.user?.username ?? "").font(.system(size: 12.5)).foregroundStyle(Color.wrenMuted)
                     }
                     Spacer()
@@ -108,8 +111,43 @@ struct SettingsPage: View {
         }
     }
 
+    @ViewBuilder
+    private var profiles: some View {
+        if let me = state.profile {
+            CardSection("Profiles", footer: state.profiles.canManage ? "Only the main profile sees this list. Everyone else can change their own name, monster and PIN." : nil) {
+                ForEach(state.profiles.canManage ? state.profiles.list : [me]) { p in
+                    person(p.name, p.about(now: p.id == me.id)) { ProfileFace(p, size: 42) } open: { state.profiles.page = .edit(p.id) }
+                }
+                if state.profiles.canManage { person("Add profile", nil) { AddFace(size: 42) } open: { state.profiles.page = .add } }
+                if state.profiles.list.count > 1 || me.hasPin {
+                    SettingToggle("Ask who’s watching", detail: asks ? "Every time Wren TV opens on this Mac" : "This Mac opens on the last profile used", isOn: $asks)
+                }
+            }
+        }
+    }
+
+    private func person(_ name: String, _ detail: String?, @ViewBuilder face: () -> some View, open: @escaping () -> Void) -> some View {
+        Button {
+            open()
+            // The pages about profiles are over the main window.
+            if ownWindow { openWindow(id: "main") }
+        } label: {
+            HStack(spacing: 14) {
+                face()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.system(size: 14, weight: .medium))
+                    if let detail { Text(detail).font(.system(size: 12.5)).foregroundStyle(Color.wrenMuted) }
+                }
+                Spacer(minLength: 12)
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Color.wrenMuted)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).handPointer()
+    }
+
     private var playback: some View {
-        CardSection("Playback", footer: "Saved to your account, so it applies on every device.") {
+        CardSection("Playback", footer: "\(state.profile == nil ? "Saved to your account" : "Saved to your profile"), so it applies on every device.") {
             SettingRow("Audio language", detail: "Movies and episodes start in it when they have it") {
                 PickField(id: "audio", options: [("", "The file’s own")] + Languages.all,
                           selection: Binding(get: { prefs.audioLanguage }, set: { v in save { $0.audioLanguage = v } }))
@@ -207,6 +245,8 @@ struct SettingsWindow: View {
         Group {
             if state.user == nil {
                 ContentUnavailableView("Sign in first", systemImage: "gearshape", description: Text("Your settings are saved to your account."))
+            } else if state.isKids {
+                ContentUnavailableView("Not on kids’ profiles", systemImage: "gearshape", description: Text("Switch to another profile to change settings."))
             } else {
                 SettingsPage(ownWindow: true)
             }
@@ -334,7 +374,7 @@ struct LinkTVSection: View {
     var body: some View {
         CardSection("Sign in a TV", footer: error) {
             if let linked {
-                SettingRow("\(linked) is signed in as \(state.user?.displayName ?? "you")") {
+                SettingRow("\(linked) is signed in as \(state.user == nil ? "you" : state.viewerName)") {
                     Button("Sign in another") { self.linked = nil; code = "" }.buttonStyle(.softCapsule)
                 }
             } else {
@@ -365,7 +405,7 @@ struct LinkTVSection: View {
             if p.account {
                 Text("\(p.device) will be signed in to your Wren TV account (\(state.accountEmail ?? "this account")) and open your servers.")
             } else {
-                Text("\(p.device) will be signed in to \(state.server?.name ?? "this server") as \(state.user?.displayName ?? "you").")
+                Text("\(p.device) will be signed in to \(state.server?.name ?? "this server") as \(state.user == nil ? "you" : state.viewerName).")
             }
         }
     }

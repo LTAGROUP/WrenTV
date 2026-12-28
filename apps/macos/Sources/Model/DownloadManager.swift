@@ -32,6 +32,10 @@ struct OfflineItem: Codable, Identifiable, Hashable {
     /// The poster's name in the downloads folder.
     var poster: String?
     var position: Double = 0
+    /// The profiles that downloaded it, and where each is in it. Nil from
+    /// before there were profiles.
+    var owners: [String]?
+    var places: [String: Double]?
     var duration: Double = 0
     var addedAt = Date()
 
@@ -48,7 +52,16 @@ struct OfflineItem: Codable, Identifiable, Hashable {
 @MainActor
 @Observable
 final class DownloadManager {
-    private(set) var items: [OfflineItem] = []
+    /// Everything saved here, whoever downloaded it.
+    private var all: [OfflineItem] = []
+    /// Whose downloads are on show; nil shows everyone's.
+    private(set) var viewer = DownloadViewer.saved
+
+    /// The viewer's downloads, each at the place they left it.
+    var items: [OfflineItem] {
+        guard let viewer else { return all }
+        return all.compactMap { $0.seen(by: viewer) }
+    }
 
     @ObservationIgnored private var api: WrenTVAPI?
     @ObservationIgnored private var maxConcurrent = 2
@@ -76,7 +89,7 @@ final class DownloadManager {
         if let data = try? Data(contentsOf: indexURL),
            let saved = try? JSONDecoder().decode([OfflineItem].self, from: data) {
             // Transfers don't survive a quit; they resume once signed in.
-            items = saved.map { var x = $0; if x.active { x.status = .waiting; x.message = nil }; return x }
+            all = saved.map { var x = $0; if x.active { x.status = .waiting; x.message = nil }; return x }
         }
     }
 
@@ -89,6 +102,23 @@ final class DownloadManager {
         pump()
     }
 
+    /// Shows one profile's downloads.
+    func show(for id: String, main: String, others: [String]) {
+        let v = DownloadViewer(id: id, main: main, others: others)
+        guard v != viewer else { return }
+        viewer = v
+        DownloadViewer.save(v)
+    }
+
+    /// Nobody is signed in, so everything that plays offline is listed. Not
+    /// where someone has a PIN or a kids' profile, which signing out would
+    /// otherwise be a way around: those wait for someone to sign in.
+    func signedOut(hide: Bool) {
+        disconnect()
+        viewer = hide ? .nobody : nil
+        DownloadViewer.save(viewer)
+    }
+
     func disconnect() {
         api = nil
         for t in preparing.values { t.cancel() }
@@ -98,6 +128,8 @@ final class DownloadManager {
     // MARK: Queries
 
     func item(_ id: String) -> OfflineItem? { items.first { $0.id == id } }
+
+    private func stored(_ id: String) -> OfflineItem? { all.first { $0.id == id } }
 
     func localURL(_ x: OfflineItem) -> URL? {
         guard x.status == .done, let f = x.file else { return nil }
@@ -114,15 +146,20 @@ final class DownloadManager {
     /// Queues a movie or episode. `show` names the show for episodes.
     func add(_ it: Item, show: Item?, fileId: String? = nil, server: String) {
         guard it.isPlayable else { return }
-        if let i = items.firstIndex(where: { $0.id == it.id }) {
-            if items[i].status == .failed || items[i].status == .paused { resume(it.id) }
+        if let i = all.firstIndex(where: { $0.id == it.id }) {
+            if let viewer, !viewer.has(all[i].owners) {
+                all[i].claim(viewer)
+                save()
+            }
+            if all[i].status == .failed || all[i].status == .paused { resume(it.id) }
             return
         }
-        let x = OfflineItem(id: it.id, server: server, kind: it.kind, title: it.title, showId: it.showId ?? show?.id,
+        var x = OfflineItem(id: it.id, server: server, kind: it.kind, title: it.title, showId: it.showId ?? show?.id,
                             showTitle: show?.title ?? it.showTitle, seasonNumber: it.seasonNumber, episodeNumber: it.episodeNumber,
                             year: it.year ?? show?.year, overview: it.overview, runtimeMin: it.runtimeMin,
                             posterPath: it.kind == "episode" ? (it.stillPath ?? show?.posterPath) : it.posterPath, fileId: fileId)
-        items.append(x)
+        if let viewer { x.owners = [viewer.id] }
+        all.append(x)
         save()
         pump()
     }
@@ -147,23 +184,36 @@ final class DownloadManager {
     }
 
     func remove(_ id: String) {
+        // Someone else's too: it only leaves this list.
+        if let viewer, let i = all.firstIndex(where: { $0.id == id }), !viewer.others.isDisjoint(with: all[i].owners ?? []) {
+            all[i].owners?.removeAll { $0 == viewer.id }
+            all[i].places?[viewer.id] = nil
+            save()
+            return
+        }
         preparing[id]?.cancel()
         preparing[id] = nil
         tasks.removeValue(forKey: id)?.cancel()
-        if let x = item(id) {
+        if let x = stored(id) {
             for name in [x.file, x.poster].compactMap({ $0 }) {
                 try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
             }
         }
         try? FileManager.default.removeItem(at: resumeURL(id))
-        items.removeAll { $0.id == id }
+        all.removeAll { $0.id == id }
         save()
         pump()
     }
 
-    func savePosition(_ id: String, position: Double, duration: Double) {
+    /// `who` was watching, as the player may finish after someone else came in.
+    func savePosition(_ id: String, position: Double, duration: Double, for who: DownloadViewer?) {
         update(id) {
-            $0.position = position
+            if let who {
+                if $0.owners == nil, who.isMain { $0.claim(who) }
+                $0.places = ($0.places ?? [:]).merging([who.id: position]) { $1 }
+            } else {
+                $0.position = position
+            }
             if duration > 0 { $0.duration = duration }
         }
         save()
@@ -178,8 +228,8 @@ final class DownloadManager {
     /// Starts waiting downloads up to the per-user limit.
     private func pump() {
         guard api != nil else { return }
-        var running = items.filter(\.active).count
-        for x in items where x.status == .waiting {
+        var running = all.filter(\.active).count
+        for x in all where x.status == .waiting {
             guard running < maxConcurrent else { break }
             running += 1
             start(x.id)
@@ -187,7 +237,7 @@ final class DownloadManager {
     }
 
     private func start(_ id: String) {
-        guard let api, let x = item(id) else { return }
+        guard let api, let x = stored(id) else { return }
         update(id) { $0.status = .preparing; $0.message = nil }
         preparing[id] = Task { [weak self] in
             defer { self?.preparing[id] = nil }
@@ -230,7 +280,7 @@ final class DownloadManager {
     }
 
     private func fetchPoster(_ id: String, api: WrenTVAPI) async {
-        guard let x = item(id), x.poster == nil, let url = api.imageURL(x.posterPath, size: x.isEpisode ? "w300" : "w342"),
+        guard let x = stored(id), x.poster == nil, let url = api.imageURL(x.posterPath, size: x.isEpisode ? "w300" : "w342"),
               let (data, _) = try? await URLSession.shared.data(from: url), !data.isEmpty else { return }
         let name = "\(id).jpg"
         try? data.write(to: folder.appendingPathComponent(name))
@@ -270,14 +320,14 @@ final class DownloadManager {
                 save()
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(30))
-                    if self?.item(id)?.status == .paused { self?.resume(id) }
+                    if self?.stored(id)?.status == .paused { self?.resume(id) }
                 }
                 return
             }
             fail(id, body?["error"] ?? HTTPURLResponse.localizedString(forStatusCode: status))
             return
         }
-        let ext = ((item(id)?.fileName ?? "") as NSString).pathExtension
+        let ext = ((stored(id)?.fileName ?? "") as NSString).pathExtension
         let name = "\(id).\(ext.isEmpty ? "mkv" : ext)"
         let dest = folder.appendingPathComponent(name)
         try? FileManager.default.removeItem(at: dest)
@@ -311,13 +361,13 @@ final class DownloadManager {
     // MARK: Index
 
     private func update(_ id: String, _ f: (inout OfflineItem) -> Void) {
-        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
-        f(&items[i])
+        guard let i = all.firstIndex(where: { $0.id == id }) else { return }
+        f(&all[i])
     }
 
     private func save() {
         lastSave = Date()
-        if let data = try? JSONEncoder().encode(items) { try? data.write(to: indexURL, options: .atomic) }
+        if let data = try? JSONEncoder().encode(all) { try? data.write(to: indexURL, options: .atomic) }
     }
 }
 

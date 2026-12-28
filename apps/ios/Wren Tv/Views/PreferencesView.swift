@@ -12,6 +12,7 @@ struct PreferencesView: View {
     @State private var links = TrackerLinks()
     @State private var confirmSignOut = false
     @State private var part = Part.account
+    @AppStorage(ProfileStore.askKey) private var asks = false
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
 
     private enum Part: String, CaseIterable {
@@ -88,6 +89,7 @@ struct PreferencesView: View {
     private var form: some View {
         Form {
             Group {
+                profiles
                 account
                 playback.disabled(!loaded)
                 Section {
@@ -111,12 +113,52 @@ struct PreferencesView: View {
 
     // MARK: Parts
 
+    @ViewBuilder
+    private var profiles: some View {
+        if let me = state.profile {
+            Section {
+                ForEach(state.profiles.canManage ? state.profiles.list : [me]) { p in
+                    Button { state.profiles.page = .edit(p.id) } label: {
+                        HStack(spacing: 13) {
+                            ProfileFace(p, size: 42)
+                            RowName(p.name, p.about(now: p.id == me.id))
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(Color.wrenMuted)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                }
+                if state.profiles.canManage {
+                    Button { state.profiles.page = .add } label: {
+                        HStack(spacing: 13) {
+                            AddFace(size: 42)
+                            RowName("Add profile")
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                }
+                if state.profiles.list.count > 1 || me.hasPin {
+                    Toggle(isOn: $asks) {
+                        RowName("Ask who’s watching", asks ? "Every time Wren TV opens on this \(UIDevice.current.model)" : "This \(UIDevice.current.model) opens on the last profile used")
+                    }
+                }
+            } header: { RowsHeading("Profiles") } footer: {
+                if state.profiles.canManage { Text("Only the main profile sees this list. Everyone else can change their own name, monster and PIN.") }
+            }
+        }
+    }
+
     private var account: some View {
         Section {
             HStack(spacing: 14) {
-                Avatar(name: state.user?.displayName ?? "", size: 50)
+                ViewerFace(size: 50)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(state.user?.displayName ?? "").font(.heading(size: 18))
+                    Text(state.viewerName).font(.heading(size: 18))
                     Text(state.accountEmail ?? state.user?.username ?? "").font(.footnote).foregroundStyle(Color.wrenMuted).lineLimit(1)
                 }
             }
@@ -153,7 +195,7 @@ struct PreferencesView: View {
             } label: { RowName("Subtitles", "Found online when a file has none that fit") }
             Toggle(isOn: bind(\.forcedSubtitles, true)) { RowName("Forced subtitles", "Foreign-language lines and signs, even with subtitles off") }
             Toggle(isOn: bind(\.foreignAudioSubtitles, true)) { RowName("Subtitles with foreign audio", "In your audio language, when a title plays in another") }
-        } header: { RowsHeading("Playback") } footer: { Text("Saved to your account, so it applies on every device.") }
+        } header: { RowsHeading("Playback") } footer: { Text("\(state.profile == nil ? "Saved to your account" : "Saved to your profile"), so it applies on every device.") }
     }
 
     private var watching: some View {

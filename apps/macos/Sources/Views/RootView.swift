@@ -8,15 +8,19 @@ struct RootView: View {
             Group {
                 if state.restoring {
                     WrenSpinner().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if state.profiles.waiting != nil {
+                    Color.clear
                 } else if state.user == nil {
                     ConnectView()
                 } else {
-                    MainView()
+                    // Everything starts over for each person.
+                    MainView().id(state.user?.id)
                 }
             }
             // The page waits underneath as it was, out of reach.
-            .disabled(covered)
-            .accessibilityHidden(covered)
+            .disabled(covered || asking)
+            .accessibilityHidden(covered || asking)
+            ProfileLayer()
             PlayerLayer()
         }
         .background(Color.wrenBackground.ignoresSafeArea())
@@ -24,6 +28,7 @@ struct RootView: View {
         .background(WindowSetup(buttonsHidden: covered))
     }
 
+    private var asking: Bool { state.profiles.page != nil || state.profiles.greeting != nil }
     private var covered: Bool { state.playing != nil || state.live != nil }
 }
 

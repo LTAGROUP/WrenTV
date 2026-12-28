@@ -81,6 +81,9 @@ final class AppState {
     /// Streaming is on for this server and this user may use it.
     var canStream: Bool { (server?.streaming ?? false) && (limits?.canStream ?? true) }
 
+    /// The account's profiles, and the page about them that's open.
+    let profiles = ProfileStore()
+
     private var eventsTask: Task<Void, Never>?
     private var pathMonitor: NWPathMonitor?
     private var picking: Task<Void, Never>?
@@ -97,7 +100,7 @@ final class AppState {
     var accountServersError: String?
     /// Servers others want to share with this account, until answered.
     var accountInvites: [ServerInvite] = []
-    private let accountClient = AccountClient(.wrenTV)
+    let accountClient = AccountClient(.wrenTV)
 
     var isAdmin: Bool { user.map { $0.isAdmin || $0.role == "owner" || $0.role == "admin" } ?? false }
 
@@ -146,7 +149,7 @@ final class AppState {
         if info.usesAccounts, let session = Keychain.session(for: accountClient.keychainKey) {
             await serverSignIn(url: base, serverId: UserDefaults.standard.string(forKey: "serverId") ?? info.serverId, session: session)
         } else if let token = Keychain.get(s) {
-            await finishSignIn(url: url, auth: TokenSource(localToken: token), email: nil)
+            await finishSignIn(url: url, auth: TokenSource(localToken: token), email: nil, key: s)
         }
     }
 
@@ -248,7 +251,8 @@ final class AppState {
         api = nil
         user = nil
         limits = nil
-        libraries = []
+        forgetViewer()
+        profiles.clear()
         accessIssue = nil
         downloads.disconnect()
         forgetServer()
@@ -285,10 +289,8 @@ final class AppState {
         let resp = createOwner
             ? try await anon.setupOwner(username: username, password: password)
             : try await anon.login(username: username, password: password)
-        Keychain.set(resp.token, for: url.absoluteString)
-        let api = WrenTVAPI(baseURL: url, auth: TokenSource(localToken: resp.token))
-        limits = (try? await api.me())?.limits
-        signedIn(api: api, user: resp.user)
+        await finishSignIn(url: url, auth: TokenSource(localToken: resp.token), email: nil, key: url.absoluteString, fresh: true)
+        if let issue = accessIssue { accessIssue = nil; throw WrenTVError(message: issue) }
     }
 
     /// Wren TV account servers. Returns false when the new account must confirm
@@ -335,11 +337,12 @@ final class AppState {
         }
         let key = Keychain.serverTokenKey(id)
         let auth = TokenSource(account: accountClient, session: session, serverToken: Keychain.get(key) ?? "")
-        if Keychain.get(key) == nil {
+        let fresh = Keychain.get(key) == nil
+        if fresh {
             do {
                 let ticket = try await accountClient.serverTicket(server: id, accessToken: try await auth.accountToken())
                 let r = try await WrenTVAPI(baseURL: url).exchange(ticket: ticket, device: Self.deviceName)
-                Keychain.set(r.token, for: key)
+                // Saved once someone has said who's watching.
                 await auth.setServerToken(r.token)
             } catch let e as WrenTVError where e.status == 404 || e.status == 405 {
                 accessIssue = "\(name) needs to be updated before this version of the app can sign in to it."
@@ -358,7 +361,7 @@ final class AppState {
                 return
             }
         }
-        let rejected = await finishSignIn(url: url, auth: auth, email: session.email, keepAccountOn401: !retried)
+        let rejected = await finishSignIn(url: url, auth: auth, email: session.email, key: key, fresh: fresh, keepAccountOn401: !retried)
         if rejected, !retried {
             // The server no longer takes its old token (signed out there, or
             // it was reset): ask for a new one, once.
@@ -370,16 +373,16 @@ final class AppState {
     /// Returns true when the server turned the token down and
     /// `keepAccountOn401` left the sign-in alone for the caller to retry.
     @discardableResult
-    private func finishSignIn(url: URL, auth: TokenSource, email: String?, keepAccountOn401: Bool = false) async -> Bool {
+    private func finishSignIn(url: URL, auth: TokenSource, email: String?, key: String, fresh: Bool = false, keepAccountOn401: Bool = false) async -> Bool {
         let api = WrenTVAPI(baseURL: url, auth: auth)
         accountEmail = email
         if let session = await auth.accountSession { account = session }
         do {
             let me = try await api.me()
             accessIssue = nil
-            limits = me.limits
-            signedIn(api: api, user: me.user)
-            pickAddress()
+            await arrive(api: api, me: me, key: key, fresh: fresh)
+        } catch let e as WrenTVError where e.profileGone {
+            await profileWasDeleted(api: api)
         } catch let e as WrenTVError where e.status == 401 {
             if keepAccountOn401 { return true }
             clearCredentials()
@@ -393,22 +396,44 @@ final class AppState {
         return false
     }
 
-    private func signedIn(api: WrenTVAPI, user: User) {
+    func signedIn(api: WrenTVAPI, user: User) {
         self.api = api
         self.user = user
         downloads.connect(api: api, limits: limits)
         Task { await reloadLibraries() }
         // Poster size follows the account to every device.
         Task {
-            if let size = try? await api.prefs().posterSize, PosterSize(rawValue: size) != nil {
+            guard let p = try? await api.prefs(), self.user?.id == user.id else { return }
+            if let size = p.posterSize, PosterSize(rawValue: size) != nil {
                 UserDefaults.standard.set(size, forKey: PosterSize.key)
+            } else if profiles.list.count > 1 {
+                // Not the last person's.
+                UserDefaults.standard.removeObject(forKey: PosterSize.key)
             }
         }
         listen()
+        pickAddress()
+    }
+
+    /// Lets go of everything that's one viewer's, before another comes in.
+    func forgetViewer() {
+        eventsTask?.cancel()
+        pendingRefresh?.cancel()
+        playing = nil
+        live = nil
+        collecting = nil
+        toast = nil
+        libraries = []
+        liveChannels = []
+        liveFavorites = []
+        liveRecents = []
+        liveShows = []
     }
 
     private func clearCredentials() {
         if let url = serverURL { Keychain.set(nil, for: url.absoluteString) }
+        // The address may have changed since signing in.
+        if !profiles.key.isEmpty { Keychain.set(nil, for: profiles.key) }
         for id in [server?.serverId, UserDefaults.standard.string(forKey: "serverId")] {
             if let id, !id.isEmpty { Keychain.set(nil, for: Keychain.serverTokenKey(id)) }
         }
@@ -468,15 +493,19 @@ final class AppState {
     }
 
     func signOut() {
-        // Account servers are found through the account next time, not by address.
-        if server?.usesAccounts == true || account != nil { forgetServer() }
+        let byAccount = server?.usesAccounts == true || account != nil
         clearCredentials()
+        // Account servers are found through the account next time, not by
+        // address. After the above, which goes by the address.
+        if byAccount { forgetServer() }
         eventsTask?.cancel()
         api = nil
         user = nil
         limits = nil
-        libraries = []
-        downloads.disconnect()
+        forgetViewer()
+        let hide = profiles.list.contains { $0.kids || $0.hasPin }
+        profiles.clear()
+        downloads.signedOut(hide: hide)
     }
 
     func reloadLibraries() async {
@@ -494,16 +523,32 @@ final class AppState {
             server?.streaming = info.streaming
             server?.liveTv = info.liveTv
         }
-        if let me = try? await api.me() {
+        do {
+            let me = try await api.me()
+            // Someone else may have come in meanwhile.
+            guard me.user.id == user?.id else { return }
             limits = me.limits
-            downloads.connect(api: api, limits: me.limits)
-        }
+            downloads.connect(api: self.api ?? api, limits: me.limits)
+            await refreshProfiles()
+        } catch let e as WrenTVError where e.profileGone {
+            if user != nil { await profileWasDeleted(api: api) }
+        } catch {}
     }
 
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
+    @ObservationIgnored private var goneObserver: NSObjectProtocol?
 
     private func listen() {
         eventsTask?.cancel()
+        if goneObserver == nil {
+            goneObserver = NotificationCenter.default.addObserver(forName: WrenTVAPI.profileGone, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    // Asks again: it may be a late answer about whoever was here before.
+                    guard let self, self.user != nil else { return }
+                    await self.refreshStatus()
+                }
+            }
+        }
         if activeObserver == nil {
             activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in await self?.refreshStatus() }

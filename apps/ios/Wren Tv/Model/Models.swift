@@ -96,6 +96,8 @@ struct ServerInfo: Codable {
     var liveTv: Bool?
     /// Account servers also take local (username) accounts the admin added.
     var localAccounts: Bool?
+    /// Several people can have a profile each on one account.
+    var profiles: Bool?
 
     /// Signs in with a Wren TV account (email) rather than a server-local username.
     var usesAccounts: Bool { authMode == "supabase" && supabase != nil }
@@ -110,6 +112,8 @@ struct AuthResponse: Codable {
 
 struct MeResponse: Codable {
     var user: User
+    /// Who's watching. Nil on servers from before profiles.
+    var profile: Profile?
     var limits: UserLimitsInfo?
 }
 

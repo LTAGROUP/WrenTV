@@ -206,7 +206,7 @@ private struct AccountButton: View {
         MenuButton(id: "account", minWidth: 286, style: { _ in PlainPress() }) {
             AccountMenu(open: open)
         } label: {
-            Avatar(name: state.user?.displayName ?? "", size: 32)
+            ViewerFace(size: 34)
                 .overlay(Circle().strokeBorder(Color.wrenCream, lineWidth: 2).padding(-4).opacity(on ? 1 : 0))
                 .overlay(alignment: .topTrailing) {
                     // Something is downloading.
@@ -234,6 +234,7 @@ struct Avatar: View {
 
 private struct AccountMenu: View {
     @Environment(AppState.self) private var state
+    @Environment(\.menus) private var menus
     @Environment(\.openURL) private var openURL
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
     let open: (Tab) -> Void
@@ -269,19 +270,36 @@ private struct AccountMenu: View {
     private var main: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                Avatar(name: state.user?.displayName ?? "", size: 46)
+                ViewerFace(size: 50)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(state.user?.displayName ?? "").font(.heading(size: 17)).lineLimit(1)
+                    Text(state.viewerName).font(.heading(size: 17)).lineLimit(1)
                     Text(role).font(.system(size: 12.5)).foregroundStyle(Color.wrenMuted)
                 }
             }
             .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 6)
             MenuDivider()
+            if !state.profiles.list.isEmpty {
+                ProfileSwitchRow { menus?.close() }
+                MenuDivider()
+                if let me = state.profile, !me.kids {
+                    MenuRow(me.main ? "Manage profiles" : "Edit my profile", symbol: "pencil") { state.profiles.page = me.main ? .manage : .edit(me.id) }
+                    MenuDivider()
+                }
+            }
             MenuRow("Watchlist", symbol: "bookmark") { open(.watchlist) }
             if showsDownloads {
                 let n = state.downloads.items.filter(\.active).count
                 MenuRow("Downloads", symbol: "arrow.down.circle", trailing: n > 0 ? "\(n) now" : nil) { open(.downloads) }
             }
+            if !state.isKids { grownUps }
+        }
+        .task { await state.refreshProfiles() }
+    }
+
+    /// What a kids' profile goes without.
+    @ViewBuilder
+    private var grownUps: some View {
+        Group {
             MenuRow("Settings", symbol: "gearshape") { open(.settings) }
             MenuDivider()
             MenuRow("Poster size", symbol: "rectangle.grid.2x2", trailing: "\(PosterSize(rawValue: posterSize)?.label ?? "Medium")  ›", keepsOpen: true) { part = "size" }
@@ -309,8 +327,10 @@ private struct AccountMenu: View {
 
     private var role: String {
         guard let u = state.user else { return "" }
-        if u.role == "owner" { return "Owner" }
-        return state.isAdmin ? "Admin" : "Member"
+        let role = u.role == "owner" ? "Owner" : state.isAdmin ? "Admin" : nil
+        guard let p = state.profile else { return role ?? "Member" }
+        if p.kids { return "Kids’ profile" }
+        return ([p.main ? "Main profile" : "Profile"] + [role].compactMap { $0 }).joined(separator: " · ")
     }
 
     private var subtitles: String {

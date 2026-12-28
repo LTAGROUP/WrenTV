@@ -9,6 +9,12 @@ import UIKit
 struct WrenTVError: LocalizedError {
     var message: String
     var status: Int = 0
+    /// The profile in use was deleted: only listing and opening others works.
+    var profileGone = false
+    /// The profile opens with its PIN, or with another than the one sent.
+    var pinRequired = false
+    /// Too many tries: seconds until the next.
+    var retryAfter: Int?
     var errorDescription: String? { message }
 }
 
@@ -22,6 +28,9 @@ struct WrenTVAPI: Sendable {
         c.timeoutIntervalForRequest = 30
         return URLSession(configuration: c)
     }()
+
+    /// Posted when the server says the open profile was deleted.
+    static let profileGone = Notification.Name("WrenTVProfileGone")
 
     static let decoder = JSONDecoder()
     static let encoder = JSONEncoder()
@@ -77,9 +86,12 @@ struct WrenTVAPI: Sendable {
         let (data, resp) = try await Self.session.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if status >= 400 {
-            struct Body: Decodable { var error: String? } // not [String: String]: a stopped stream's also says "stopped": true
-            let msg = (try? JSONDecoder().decode(Body.self, from: data))?.error
-            throw WrenTVError(message: msg ?? HTTPURLResponse.localizedString(forStatusCode: status), status: status)
+            // Not [String: String]: a stopped stream's also says "stopped": true.
+            struct Body: Decodable { var error: String?; var profileGone: Bool?; var pinRequired: Bool?; var retryAfter: Int? }
+            let b = try? JSONDecoder().decode(Body.self, from: data)
+            if b?.profileGone == true { NotificationCenter.default.post(name: Self.profileGone, object: nil) }
+            throw WrenTVError(message: b?.error ?? HTTPURLResponse.localizedString(forStatusCode: status), status: status,
+                              profileGone: b?.profileGone ?? false, pinRequired: b?.pinRequired ?? false, retryAfter: b?.retryAfter)
         }
         return (data, status)
     }

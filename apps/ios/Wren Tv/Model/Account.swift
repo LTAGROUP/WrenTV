@@ -292,6 +292,14 @@ actor TokenSource {
         kind = .account(account, session, serverToken: serverToken)
     }
 
+    /// The same sign-in, with the token of another profile.
+    func opening(_ token: String) -> TokenSource {
+        switch kind {
+        case .local: TokenSource(localToken: token)
+        case .account(let c, let s, _): TokenSource(account: c, session: s, serverToken: token)
+        }
+    }
+
     var email: String? {
         if case .account(_, let s, _) = kind { return s.email }
         return nil

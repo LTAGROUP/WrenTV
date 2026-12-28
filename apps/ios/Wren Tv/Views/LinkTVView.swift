@@ -55,7 +55,7 @@ struct LinkTVView: View {
             VStack(alignment: .leading, spacing: 12) {
                 if let linked {
                     card {
-                        Label("\(linked) is signed in as \(state.user?.displayName ?? "you")", systemImage: "checkmark.circle.fill").font(.body.weight(.semibold)).foregroundStyle(Color.wrenGood)
+                        Label("\(linked) is signed in as \(state.user == nil ? "you" : state.viewerName)", systemImage: "checkmark.circle.fill").font(.body.weight(.semibold)).foregroundStyle(Color.wrenGood)
                         Button("Sign in another TV") { self.linked = nil; code = "" }.buttonStyle(.glassCapsule).padding(.top, 14)
                     }
                 } else {
@@ -91,7 +91,7 @@ struct LinkTVView: View {
             if p.account {
                 Text("\(p.device) will be signed in to your Wren TV account (\(state.accountEmail ?? "this account")) and open your servers.")
             } else {
-                Text("\(p.device) will be signed in to \(state.server?.name ?? "this server") as \(state.user?.displayName ?? "you").")
+                Text("\(p.device) will be signed in to \(state.server?.name ?? "this server") as \(state.user == nil ? "you" : state.viewerName).")
             }
         }
     }

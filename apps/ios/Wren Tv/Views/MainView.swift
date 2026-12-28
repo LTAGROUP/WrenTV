@@ -304,9 +304,11 @@ struct MoreView: View {
                     PageLink(title: "Watchlist", symbol: "bookmark", note: saved.flatMap { $0 > 0 ? "\($0)" : nil }, value: PageRoute.watchlist)
                     PageLink(title: "Downloads", symbol: "arrow.down.to.line", note: loading > 0 ? "\(loading) now" : nil, value: PageRoute.downloads)
                 }
-                Section {
-                    PageLink(title: "Settings", symbol: "gearshape", value: PageRoute.preferences)
-                    PageLink(title: "Sign in a TV", symbol: "tv", value: PageRoute.linkTV)
+                if !state.isKids {
+                    Section {
+                        PageLink(title: "Settings", symbol: "gearshape", value: PageRoute.preferences)
+                        PageLink(title: "Sign in a TV", symbol: "tv", value: PageRoute.linkTV)
+                    }
                 }
             }
             .listRowBackground(Color.wrenPanel)
@@ -440,6 +442,5 @@ extension View {
 
 extension AppState {
     /// The server has live TV channels.
-    var hasLiveTV: Bool { server?.liveTv == true }
-
+    var hasLiveTV: Bool { server?.liveTv == true && !isKids }
 }
