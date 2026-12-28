@@ -430,6 +430,12 @@ const aacFrame = 1024
 // one the way a single continuous encode would.
 const aacPreroll = 8
 
+// aacLayouts are the speaker layouts AAC has a number for. FFmpeg describes any
+// other in the stream itself, among them 5.1 with side speakers, which is how
+// most DTS decodes, and Android's decoder turns that away. The nearest of these
+// is used instead: side speakers become back ones, with nothing mixed down.
+const aacLayouts = "7.1|5.1|5.0|4.0|3.0|stereo|mono"
+
 // encodeAAC writes segment n's audio as AAC frames on one grid shared by every
 // segment (1024 samples each, counted from the start of the file), so
 // consecutive segments join exactly. Encoding each segment on its own instead
@@ -473,7 +479,7 @@ func (r *remuxer) encodeAAC(ctx context.Context, a *media.Stream, n int, out str
 		// A couple of frames past the end, so the last kept one isn't the padded tail.
 		args = append(args, "-t", strconv.FormatFloat(timeOf(end+2-from), 'f', 6, 64))
 	}
-	args = append(args, "-ar", strconv.Itoa(rate), "-c:a", "aac", "-b:a", "384k",
+	args = append(args, "-af", "aformat=channel_layouts="+aacLayouts, "-ar", strconv.Itoa(rate), "-c:a", "aac", "-b:a", "384k",
 		"-bsf:a", fmt.Sprintf("noise=drop=%s,setts=ts=N*%d/%d/TB", drop, aacFrame, rate),
 		"-map_chapters", "-1", "-map_metadata", "-1",
 		"-output_ts_offset", strconv.FormatFloat(timeOf(first)+tsOffset, 'f', 6, 64),
