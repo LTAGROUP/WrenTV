@@ -1,9 +1,6 @@
 package com.wrentv.tv.ui
 
-import android.content.Context
-import android.graphics.Color as AColor
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -20,22 +17,21 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import coil3.request.SuccessResult
-import coil3.request.allowHardware
-import coil3.toBitmap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import com.wrentv.tv.ui.screens.HeroEntry
@@ -90,9 +86,9 @@ fun Modifier.ambient(backdrop: String?, entry: (() -> HeroEntry)? = null): Modif
 }
 
 /**
- * The backdrop behind a page: the art at its own colours in the top right,
- * fading (not darkening) into a background tinted from the art, so rows
- * and titles on the left and bottom stay readable.
+ * The artwork behind a page: edge to edge along the top, fading into the
+ * page below and behind the words on the left. A page without a hero has a
+ * faint blurred wash instead.
  */
 @Composable
 fun AmbientBackdrop(routeKey: String) {
@@ -106,56 +102,49 @@ fun AmbientBackdrop(routeKey: String) {
             if (it != null) {
                 // Start fetching now, so the art is ready when the pause ends.
                 api?.imageUrl(it, "w1280")?.let { u -> SingletonImageLoader.get(context).enqueue(ImageRequest.Builder(context).data(u).build()) }
-                delay(260)
+                if (shown != null) delay(260)
             }
             shown = it
         }
     }
     val url = shown?.let { api?.imageUrl(it, "w1280") }
-    val wash = ambient.wash.takeIf { ambient.route == routeKey && url == null }?.let { api?.imageUrl(it, "w185") }
-    var tint by remember { mutableStateOf<Color?>(null) }
-    LaunchedEffect(url, wash) { tint = (url ?: wash)?.let { dominantColor(context, it) } ?: tint.takeIf { url != null || wash != null } }
-    val base = Wren.background
-    // A wash on its own stays fainter than art's: just a hint of colour.
-    val bg by animateColorAsState(tint?.let { lerp(base, it, if (url != null) 0.42f else 0.26f) } ?: base, tween(700), label = "ambient")
-    Box(Modifier.fillMaxSize().background(bg)) {
-        Crossfade(url, animationSpec = tween(650), label = "backdrop") { u ->
+    val wash = ambient.wash.takeIf { ambient.route == routeKey && url == null }?.let { api?.imageUrl(it, "w300") }
+    Box(Modifier.fillMaxSize()) {
+        Crossfade(url, animationSpec = tween(700), label = "backdrop") { u ->
             if (u == null) return@Crossfade
-            Box(Modifier.fillMaxSize()) {
-                AsyncImage(
-                    model = u, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopEnd,
-                    modifier = Modifier.align(Alignment.TopEnd).fillMaxWidth(0.74f).fillMaxHeight(0.8f)
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            // Fade the left and bottom edges out into the tint.
-                            drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.45f to Color.Black), blendMode = BlendMode.DstIn)
-                            drawRect(Brush.verticalGradient(0.5f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
-                        },
-                )
+            Box(Modifier.fillMaxWidth().fillMaxHeight(0.8f)) {
+                AsyncImage(model = u, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
+                HeroScrim(Modifier.fillMaxSize())
             }
+        }
+        Crossfade(wash, animationSpec = tween(400), label = "wash") { u ->
+            if (u == null) return@Crossfade
+            AsyncImage(
+                model = u, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxWidth().fillMaxHeight(0.62f).alpha(0.3f).blur(26.dp)
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(Brush.verticalGradient(listOf(Color.Black, Color.Transparent)), blendMode = BlendMode.DstIn)
+                    },
+            )
         }
     }
 }
 
-private val tints = object : android.util.LruCache<String, Color>(200) {}
+/** The faint wash behind a page that has no hero, from a title on it. */
+@Composable
+fun HeaderArt(path: String?) {
+    val ambient = LocalAmbient.current
+    val route = LocalRouteKey.current
+    LaunchedEffect(path) { ambient.clear(route, null, path) }
+}
 
-/** The art's main colour, favouring saturated pixels, kept dark enough for white text. */
-private suspend fun dominantColor(context: Context, url: String): Color? = tints.get(url) ?: extractColor(context, url)?.also { tints.put(url, it) }
-
-private suspend fun extractColor(context: Context, url: String): Color? = runCatching {
-    val req = ImageRequest.Builder(context).data(url).size(32, 18).allowHardware(false).build()
-    val bmp = (SingletonImageLoader.get(context).execute(req) as? SuccessResult)?.image?.toBitmap() ?: return null
-    var r = 0.0; var g = 0.0; var b = 0.0; var w = 0.0
-    val hsv = FloatArray(3)
-    for (y in 0 until bmp.height) for (x in 0 until bmp.width) {
-        val p = bmp.getPixel(x, y)
-        AColor.colorToHSV(p, hsv)
-        val k = hsv[1] * hsv[2] + 0.04
-        r += AColor.red(p) * k; g += AColor.green(p) * k; b += AColor.blue(p) * k; w += k
-    }
-    if (w == 0.0) return null
-    AColor.colorToHSV(AColor.rgb((r / w).toInt(), (g / w).toInt(), (b / w).toInt()), hsv)
-    hsv[2] = hsv[2].coerceAtMost(0.62f)
-    Color(AColor.HSVToColor(hsv))
-}.getOrNull()
+/** Fades artwork into the page: below, and behind the words on the left. */
+@Composable
+fun HeroScrim(modifier: Modifier = Modifier) {
+    val bg = Wren.background
+    Box(modifier
+        .background(Brush.verticalGradient(0.3f to bg.copy(alpha = 0f), 0.55f to bg.copy(alpha = 0.35f), 0.8f to bg.copy(alpha = 0.78f), 0.985f to bg))
+        .background(Brush.horizontalGradient(0f to bg.copy(alpha = 0.8f), 0.28f to bg.copy(alpha = 0.5f), 0.58f to bg.copy(alpha = 0f))))
+}

@@ -58,6 +58,9 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -141,15 +144,15 @@ fun TvTextField(
         runCatching { outer.requestFocus() }
     }
     Column(modifier.width(width)) {
-        if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium, color = Wren.secondary, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
+        if (label.isNotEmpty()) Words(label, 14.sp, Modifier.padding(start = 4.dp, bottom = 6.dp), color = Wren.secondary)
         Box {
             Surface(
                 onClick = { editing = true },
                 modifier = Modifier.fillMaxWidth().height(56.dp).focusRequester(outer).focusProperties { canFocus = !editing },
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
                 colors = ClickableSurfaceDefaults.colors(
-                    containerColor = Color.White.copy(alpha = 0.08f), contentColor = Wren.text,
-                    focusedContainerColor = Color.White.copy(alpha = 0.95f), focusedContentColor = Color.Black,
+                    containerColor = Wren.cream.copy(alpha = 0.08f), contentColor = Wren.text,
+                    focusedContainerColor = Wren.cream, focusedContentColor = Wren.ink,
                 ),
                 scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
             ) {
@@ -213,11 +216,11 @@ fun Panel(onDismiss: () -> Unit, title: String, width: Dp = 560.dp, content: @Co
                     if (k.action == android.view.KeyEvent.ACTION_DOWN && k.repeatCount == 0) armed = true
                     !armed
                 }
-                .width(width).heightIn(max = 620.dp).background(Wren.surface, RoundedCornerShape(20.dp))
-                .border(1.dp, Wren.line, RoundedCornerShape(20.dp)).padding(28.dp),
+                .width(width).heightIn(max = 500.dp).background(Wren.surfaceHigh, RoundedCornerShape(20.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(20.dp)).padding(24.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.headlineMedium, color = Wren.text)
-            Spacer(Modifier.height(18.dp))
+            Words(title, 23.sp, heading = true)
+            Spacer(Modifier.height(14.dp))
             content()
         }
     }
@@ -252,11 +255,11 @@ fun ConfirmPanel(title: String, message: String, confirm: String, onDismiss: () 
     Panel(onDismiss, title) {
         val fr = remember { FocusRequester() }
         LaunchedEffect(Unit) { awaitFrame(); runCatching { fr.requestFocus() } }
-        Text(message, style = MaterialTheme.typography.bodyLarge, color = Wren.secondary)
+        Words(message, 15.5.sp, color = Wren.secondary)
         Spacer(Modifier.height(24.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            PillButton("Cancel", onDismiss, Modifier.focusRequester(fr))
-            PillButton(confirm, { onConfirm(); onDismiss() }, primary = !destructive)
+            Capsule("Cancel", onDismiss, Modifier.focusRequester(fr))
+            Capsule(confirm, { onConfirm(); onDismiss() }, primary = !destructive, danger = destructive)
         }
     }
 }
@@ -272,75 +275,55 @@ fun ListRow(
     checked: Boolean? = null,
     leading: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
+    trailing: (@Composable (focused: Boolean) -> Unit)? = null,
 ) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.fillMaxWidth(),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent, contentColor = Wren.text,
-            focusedContainerColor = Color.White, focusedContentColor = Color.Black,
-            disabledContainerColor = Color.Transparent, disabledContentColor = Wren.tertiary,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
-    ) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (checked != null) {
-                Box(Modifier.width(22.dp)) { if (checked) Icon(Icons.Rounded.Check, null, Modifier.size(22.dp), tint = Wren.ember) }
-            }
+    val shape = RoundedCornerShape(12.dp)
+    Press(onClick, modifier.fillMaxWidth(), shape, enabled = enabled, ring = false, grow = 1f) { focused ->
+        val ink = if (focused) Wren.ink else Wren.cream
+        val quiet = if (focused) Wren.ink.copy(alpha = 0.7f) else Wren.secondary
+        Row(Modifier.fillMaxWidth().background(if (focused) Wren.cream else Color.Transparent, shape).heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (checked != null) Box(Modifier.width(20.dp)) { if (checked) Tick(20.dp) }
             leading?.invoke()
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (!detail.isNullOrEmpty()) {
-                    Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        color = androidx.tv.material3.LocalContentColor.current.copy(alpha = 0.65f))
-                }
+                Words(title, 16.sp, weight = FontWeight.Medium, color = ink, lines = 2)
+                if (!detail.isNullOrEmpty()) Words(detail, 13.5.sp, color = quiet, lines = 2)
             }
-            if (value != null) {
-                Text(value, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-                    color = androidx.tv.material3.LocalContentColor.current.copy(alpha = 0.7f))
-            }
+            if (value != null) Words(value, 15.sp, color = quiet, lines = 1)
+            trailing?.invoke(focused)
         }
     }
 }
 
 /** An on/off row. */
 @Composable
-fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, detail: String? = null) {
-    Surface(
-        onClick = { onChange(!checked) },
-        modifier = modifier.fillMaxWidth(),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent, contentColor = Wren.text,
-            focusedContainerColor = Color.White, focusedContentColor = Color.Black,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
-    ) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
-                if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall,
-                    color = androidx.tv.material3.LocalContentColor.current.copy(alpha = 0.65f))
-            }
-            Box(
-                Modifier.size(width = 52.dp, height = 30.dp).background(if (checked) Wren.ember else Color.Gray.copy(alpha = 0.45f), CircleShape).padding(4.dp),
-                contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-            ) {
-                Box(Modifier.size(22.dp).background(Color.White, CircleShape))
-            }
+fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, detail: String? = null, enabled: Boolean = true) =
+    ListRow(title, { onChange(!checked) }, modifier, detail, enabled = enabled, trailing = { EmberSwitch(checked) })
+
+/** A row whose choices open in a menu beside its value. */
+@Composable
+fun <T> PickRow(title: String, options: List<Pair<T, String>>, selection: T, onPick: (T) -> Unit, modifier: Modifier = Modifier, detail: String? = null, enabled: Boolean = true) {
+    val m = rememberMenu()
+    ListRow(title, { m.open = true }, modifier, detail, enabled = enabled, trailing = { focused ->
+        val ink = if (focused) Wren.ink else Wren.cream
+        Row(Modifier.menuAnchor(m).background(ink.copy(alpha = 0.09f), RoundedCornerShape(9.dp)).padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Words(options.firstOrNull { it.first == selection }?.second ?: "", 14.5.sp, color = ink, lines = 1)
+            Symbol(Icons.Rounded.UnfoldMore, 18.dp, ink.copy(alpha = 0.6f))
         }
-    }
+    })
+    Menu(m) { options.forEach { (v, name) -> MenuRow(name, { m.open = false; onPick(v) }, selected = v == selection) } }
 }
 
-/** A titled group of settings rows. */
+/** A titled card of settings rows. */
 @Composable
-fun FormSection(title: String, footer: String? = null, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
-        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = Wren.secondary, modifier = Modifier.padding(start = 18.dp, bottom = 8.dp))
-        Column(Modifier.fillMaxWidth().background(Wren.surface, RoundedCornerShape(16.dp)).padding(6.dp)) { content() }
-        if (footer != null) Text(footer, style = MaterialTheme.typography.bodySmall, color = Wren.tertiary, modifier = Modifier.padding(start = 18.dp, top = 8.dp, end = 18.dp))
+fun FormSection(title: String, footer: String? = null, subtitle: String? = null, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 22.dp)) {
+        Row(Modifier.padding(start = 4.dp, bottom = 9.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.Bottom) {
+            Words(title, 18.sp, heading = true)
+            if (subtitle != null) Words(subtitle, 14.sp, color = Wren.secondary)
+        }
+        Column(Modifier.fillMaxWidth().background(Wren.surface, RoundedCornerShape(16.dp)).border(1.dp, Color.White.copy(alpha = 0.05f), RoundedCornerShape(16.dp)).padding(6.dp)) { content() }
+        if (footer != null) Words(footer, 13.sp, Modifier.padding(start = 4.dp, top = 8.dp, end = 4.dp), color = Wren.secondary)
     }
 }
 

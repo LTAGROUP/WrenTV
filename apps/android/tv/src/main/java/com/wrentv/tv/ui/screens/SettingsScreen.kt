@@ -1,87 +1,109 @@
 package com.wrentv.tv.ui.screens
 
-import androidx.compose.foundation.layout.padding
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.ClosedCaptionOff
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.PersonOutline
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.runtime.mutableIntStateOf
-import com.wrentv.tv.data.WrenCollection
-import com.wrentv.tv.player.DeviceCaps
+import androidx.compose.ui.unit.sp
 import com.wrentv.tv.data.ContinueAfters
 import com.wrentv.tv.data.OfflineItem
+import com.wrentv.tv.data.ProfilePage
 import com.wrentv.tv.data.Tracker
 import com.wrentv.tv.data.TrackerStatus
 import com.wrentv.tv.data.UserPrefs
 import com.wrentv.tv.data.WatchedPercents
-import com.wrentv.tv.data.continueAfterLabel
-import com.wrentv.tv.data.languageName
-import com.wrentv.tv.ui.QrCode
-import kotlinx.coroutines.delay
-import com.wrentv.tv.ui.Choice
-import com.wrentv.tv.ui.ChoicePanel
+import com.wrentv.tv.data.WrenCollection
+import com.wrentv.tv.data.about
+import com.wrentv.tv.data.profile
+import com.wrentv.tv.data.viewerName
+import com.wrentv.tv.player.DeviceCaps
+import com.wrentv.tv.ui.AddFace
 import com.wrentv.tv.ui.ConfirmPanel
 import com.wrentv.tv.ui.FormSection
 import com.wrentv.tv.ui.ListRow
 import com.wrentv.tv.ui.LocalAppState
 import com.wrentv.tv.ui.LocalNavigator
 import com.wrentv.tv.ui.LocalNotices
-import com.wrentv.tv.ui.Wren
+import com.wrentv.tv.ui.PageGutter
+import com.wrentv.tv.ui.PickRow
+import com.wrentv.tv.ui.PosterSizes
+import com.wrentv.tv.ui.Press
+import com.wrentv.tv.ui.ProfileFace
+import com.wrentv.tv.ui.QrCode
+import com.wrentv.tv.ui.RemoteImage
 import com.wrentv.tv.ui.ReportScroll
 import com.wrentv.tv.ui.Route
+import com.wrentv.tv.ui.SubtitlePreview
+import com.wrentv.tv.ui.SubtitleStyleRows
+import com.wrentv.tv.ui.Symbol
 import com.wrentv.tv.ui.ToggleRow
 import com.wrentv.tv.ui.TopBarSpace
+import com.wrentv.tv.ui.ViewerFace
+import com.wrentv.tv.ui.ViewerLanguages
+import com.wrentv.tv.ui.Words
+import com.wrentv.tv.ui.Wren
 import com.wrentv.tv.ui.formatBytes
 import com.wrentv.tv.ui.rememberFocus
+import com.wrentv.tv.ui.rememberLoaded
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Locale
 
-/** ISO 639-1 codes the server understands. */
-private val Languages = listOf(
-    "en", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "hi", "ru", "ar", "nl", "sv", "no", "da", "fi",
-    "pl", "tr", "el", "he", "th", "vi", "id", "cs", "hu", "ro", "uk", "ta", "te", "tl", "fa",
-)
+private enum class Part(val title: String, val icon: ImageVector) {
+    Account("Account", Icons.Rounded.PersonOutline), Playback("Playback", Icons.Rounded.PlayArrow), Subtitles("Subtitles", Icons.Rounded.ClosedCaptionOff),
+    Watching("Watching", Icons.Rounded.Visibility), Browsing("Browsing", Icons.Rounded.GridView), ThisTv("This TV", Icons.Rounded.Tv),
+}
 
-private fun languageChoices(none: String): List<Choice<String>> =
-    listOf(Choice("", none)) + Languages.map { Choice(it, languageName(it) ?: it) }.sortedBy { it.label.lowercase(Locale.getDefault()) }
+private val hdrModes = listOf("auto" to "Automatic", "on" to "Always on", "off" to "Off (convert to SDR)")
 
-private enum class SettingsPanel { Audio, Subtitles, Watched, ContinueAfter, PosterSize, Screensaver, Hdr, SignOut }
-
-private val hdrChoices = listOf(Choice("auto", "Automatic"), Choice("on", "Always On"), Choice("off", "Off (convert to SDR)"))
-
-private val posterSizes = listOf(Choice("small", "Small"), Choice("medium", "Medium"), Choice("large", "Large"))
-
+/** Settings: a list of its parts down the side, and the one the remote is on beside it. */
 @Composable
 fun SettingsScreen() {
     val state = LocalAppState.current
-    val nav = LocalNavigator.current
     val notices = LocalNotices.current
-    val context = LocalContext.current
-    val list = rememberLazyListState()
-    ReportScroll(list)
+    var part by rememberSaveable { mutableStateOf(Part.Account) }
     var prefs by remember { mutableStateOf<UserPrefs?>(null) }
-    var panel by remember { mutableStateOf<SettingsPanel?>(null) }
     LaunchedEffect(state.user?.id) { prefs = runCatching { state.api?.prefs() }.getOrNull() }
-    var collections by remember { mutableStateOf<List<WrenCollection>?>(null) }
-    LaunchedEffect(state.user?.id) { collections = runCatching { state.api?.collections() }.getOrNull() }
-
     fun save(p: UserPrefs) {
         val before = prefs
         prefs = p
@@ -90,140 +112,167 @@ fun SettingsScreen() {
                 state.api?.setPrefs(p)?.let { prefs = it }
             } catch (e: Exception) {
                 prefs = before
-                notices.show("Couldn't save: ${e.message}")
+                notices.show("Couldn’t save: ${e.message}")
             }
         }
     }
+    val lists = Part.entries.associateWith { rememberLazyListState() }
+    ReportScroll(lists.getValue(part))
+    val tab = remember { FocusRequester() }
+    Column(Modifier.fillMaxSize().padding(horizontal = PageGutter)) {
+        Words("Settings", 34.sp, Modifier.padding(top = TopBarSpace, bottom = 16.dp), heading = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+            // Left from anywhere comes back to the part that's showing.
+            Column(Modifier.width(186.dp).focusProperties { onEnter = { runCatching { tab.requestFocus() } } }.focusGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Part.entries.forEach { p ->
+                    PartTab(p, part == p, Modifier.then(if (part == p) Modifier.focusRequester(tab) else Modifier).rememberFocus("part:${p.name}", default = p == part)) { part = p }
+                }
+            }
+            Crossfade(part, label = "part", modifier = Modifier.weight(1f)) { p ->
+                LazyColumn(Modifier.fillMaxSize().focusGroup(), state = lists.getValue(p), contentPadding = PaddingValues(bottom = 60.dp)) {
+                    item {
+                        Column {
+                            when (p) {
+                                Part.Account -> AccountPart()
+                                Part.Playback -> PlaybackPart(prefs, ::save)
+                                Part.Subtitles -> SubtitlesPart()
+                                Part.Watching -> WatchingPart(prefs, ::save)
+                                Part.Browsing -> BrowsingPart()
+                                Part.ThisTv -> ThisTvPart()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
-    val user = state.user
+@Composable
+private fun PartTab(p: Part, on: Boolean, modifier: Modifier, choose: () -> Unit) {
+    // Moving onto it shows it; there's nothing to press for.
+    Press(choose, modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) choose() }, RoundedCornerShape(10.dp), ring = false, grow = 1f) { focused ->
+        val ink = if (focused) Wren.ink else Wren.cream.copy(alpha = if (on) 1f else 0.72f)
+        Row(Modifier.fillMaxWidth().height(42.dp).background(if (focused) Wren.cream else if (on) Wren.cream.copy(alpha = 0.11f) else Color.Transparent, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+            Symbol(p.icon, 20.dp, ink)
+            Words(p.title, 16.sp, weight = if (on || focused) FontWeight.SemiBold else FontWeight.Normal, color = ink, lines = 1)
+        }
+    }
+}
+
+@Composable
+private fun AccountPart() {
+    val state = LocalAppState.current
+    val nav = LocalNavigator.current
+    var leaving by remember { mutableStateOf(false) }
+    val opens: @Composable (Boolean) -> Unit = { Symbol(Icons.AutoMirrored.Rounded.KeyboardArrowRight, 22.dp, if (it) Wren.ink.copy(alpha = 0.7f) else Wren.secondary) }
+    state.profile?.let { me ->
+        val manage = state.profiles.canManage
+        FormSection("Profiles", if (manage) "Only the main profile sees this list. Everyone else can change their own name, monster and PIN." else null) {
+            (if (manage) state.profiles.list else listOf(me)).forEach { p ->
+                ListRow(p.name, { state.profiles.page = ProfilePage.Edit(p.id) }, Modifier.rememberFocus("set:p:${p.id}"), detail = p.about(p.id == me.id), leading = { ProfileFace(p, 42.dp) }, trailing = opens)
+            }
+            if (manage) ListRow("Add profile", { state.profiles.page = ProfilePage.Add }, Modifier.rememberFocus("set:p:add"), leading = { AddFace(42.dp) }, trailing = opens)
+        }
+    }
     val server = state.server
-    val appVersion = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: ""
-    }
-
-    LazyColumn(
-        Modifier.fillMaxSize(), state = list,
-        contentPadding = PaddingValues(top = TopBarSpace, bottom = 48.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        item("header") {
-            Text("Settings", style = MaterialTheme.typography.displaySmall, color = Wren.text, modifier = Modifier.width(860.dp).padding(top = 28.dp, bottom = 24.dp))
-        }
-        item("account") {
-            Column(Modifier.width(860.dp)) {
-                FormSection("Account") {
-                    ListRow(
-                        user?.displayName?.ifEmpty { null } ?: user?.username ?: "",
-                        {}, Modifier.rememberFocus("set:account", default = true),
-                        detail = listOfNotNull(state.accountEmail ?: user?.username, roleName(user?.role, user?.isAdmin == true)).joinToString(" · "),
-                    )
-                    ListRow(server?.name ?: "Server", {}, detail = connectionLabel(state.api?.baseUrl?.toString()), value = server?.version?.let { "v$it" })
-                }
-                FormSection("Playback", "Movies and episodes start with audio and subtitles in these languages when they have them. Saved to your account, so it applies on every device.") {
-                    val p = prefs
-                    ListRow("Audio language", { panel = SettingsPanel.Audio }, Modifier.rememberFocus("set:audio"),
-                        value = if (p == null) "…" else languageName(p.audioLanguage) ?: "File's default", enabled = p != null)
-                    ListRow("Subtitles", { panel = SettingsPanel.Subtitles }, Modifier.rememberFocus("set:subs"),
-                        value = if (p == null) "…" else languageName(p.subtitleLanguage) ?: "Off", enabled = p != null)
-                    ToggleRow("Forced subtitles", p?.forcedSubtitles ?: true, { on -> p?.let { save(it.copy(forcedSubtitles = on)) } },
-                        Modifier.rememberFocus("set:forced"), detail = "With subtitles off, still show foreign-language lines and signs")
-                    ToggleRow("Subtitles with foreign audio", p?.foreignAudioSubtitles ?: true, { on -> p?.let { save(it.copy(foreignAudioSubtitles = on)) } },
-                        Modifier.rememberFocus("set:foreign"), detail = "When a title plays in another language, show subtitles in your audio language")
-                }
-                FormSection("Watching", "Saved to your account, so it applies on every device.") {
-                    val p = prefs
-                    ListRow("Counts as watched at", { panel = SettingsPanel.Watched }, Modifier.rememberFocus("set:watched"),
-                        detail = "How far in a movie or episode is marked watched", value = if (p == null) "…" else "${p.watchedPercent}%", enabled = p != null)
-                    ListRow("Add to Continue Watching after", { panel = SettingsPanel.ContinueAfter }, Modifier.rememberFocus("set:continue"),
-                        detail = "How long you watch before it's on Continue Watching", value = if (p == null) "…" else continueAfterLabel(p.continueAfter), enabled = p != null)
-                }
-                FormSection("Browsing") {
-                    ListRow("Page layouts", { nav.push(Route.Layouts) }, Modifier.rememberFocus("set:layouts"),
-                        detail = "Which rows each page shows, and in what order")
-                    ListRow("Poster size", { panel = SettingsPanel.PosterSize }, Modifier.rememberFocus("set:posters"),
-                        detail = "How big titles are on Home and as you browse, saved to your account",
-                        value = posterSizes.firstOrNull { it.value == state.posterSize }?.label ?: "Medium")
-                }
-                Tracker.entries.forEach { TrackerSection(it) }
-                FormSection("Picture", "Kept on this TV.") {
-                    val context = LocalContext.current
-                    val detected = remember { DeviceCaps.displayHdr(context).first }
-                    ListRow("HDR", { panel = SettingsPanel.Hdr }, Modifier.rememberFocus("set:hdr"),
-                        detail = if (detected) "This TV reports HDR" else "This TV doesn't report HDR. Check its HDMI input's HDR setting (Input Signal Plus on Samsung)",
-                        value = hdrChoices.firstOrNull { it.value == state.hdrMode }?.label ?: "Automatic")
-                }
-                FormSection("Sound", "Kept on this TV.") {
-                    ListRow("Interface Sounds", { state.uiSounds = !state.uiSounds }, Modifier.rememberFocus("set:sounds"),
-                        detail = "A click as you move around", value = if (state.uiSounds) "On" else "Off")
-                    ListRow("Theme Music", { state.themeMusic = !state.themeMusic }, Modifier.rememberFocus("set:theme"),
-                        detail = "Plays a show's theme on its page", value = if (state.themeMusic) "On" else "Off")
-                }
-                FormSection("Screensaver", "Comes up after a few idle minutes. Kept on this TV.") {
-                    ListRow("Show", { panel = SettingsPanel.Screensaver }, Modifier.rememberFocus("set:screensaver"),
-                        detail = "Artwork that drifts past, with the time", value = screensaverLabel(state.screensaver, collections))
-                }
-                val saved = state.downloads.items
-                if (saved.isNotEmpty() || state.limits?.canDownload == true) {
-                    FormSection("Downloads on this TV") {
-                        val done = saved.count { it.status == OfflineItem.Status.DONE }
-                        ListRow("Downloads", { nav.push(Route.Downloads) }, Modifier.rememberFocus("set:downloads"),
-                            detail = "$done saved" + (saved.size - done).takeIf { it > 0 }?.let { " · $it in progress" }.orEmpty(),
-                            value = formatBytes(saved.sumOf { if (it.status == OfflineItem.Status.DONE) it.size else it.received }))
-                    }
-                }
-                FormSection("This TV", "Wren TV for Android TV $appVersion") {
-                    if (state.account != null) {
-                        ListRow("Switch Server", { state.switchServer() }, Modifier.rememberFocus("set:switch"),
-                            detail = "Your other servers, or ones shared with you")
-                    }
-                    ListRow("Sign Out", { panel = SettingsPanel.SignOut }, Modifier.rememberFocus("set:signout"),
-                        detail = "Downloads stay on this TV")
-                }
+    FormSection("Account") {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            ViewerFace(state, 50.dp)
+            Column {
+                Words(state.viewerName, 18.sp, heading = true, lines = 1)
+                Words(state.accountEmail ?: state.user?.username ?: "", 13.5.sp, color = Wren.secondary, lines = 1)
             }
         }
+        if (state.account != null) ListRow("Server", { state.switchServer() }, Modifier.rememberFocus("set:switch"), detail = listOfNotNull(server?.name, connectionLabel(state.api?.baseUrl?.toString())).joinToString(" · "), value = "Switch server")
+        else Column(Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
+            Words("Server", 16.sp, weight = FontWeight.Medium)
+            Words(listOfNotNull(server?.name, connectionLabel(state.api?.baseUrl?.toString())).joinToString(" · "), 13.5.sp, color = Wren.secondary, lines = 1)
+        }
+        ListRow("Sign out", { leaving = true }, Modifier.rememberFocus("set:signout"), detail = "Downloads stay on this TV")
     }
+    Tracker.entries.forEach { TrackerSection(it) }
+    val saved = state.downloads.items
+    if (saved.isNotEmpty() || state.limits?.canDownload == true) FormSection("Downloads") {
+        val done = saved.count { it.status == OfflineItem.Status.DONE }
+        ListRow("Downloads on this TV", { nav.push(Route.Downloads) }, Modifier.rememberFocus("set:downloads"),
+            detail = "$done saved" + (saved.size - done).takeIf { it > 0 }?.let { " · $it in progress" }.orEmpty(),
+            value = formatBytes(saved.sumOf { if (it.status == OfflineItem.Status.DONE) it.size else it.received }), trailing = opens)
+    }
+    if (leaving) ConfirmPanel("Sign out?", "You’ll need to sign in again to watch from ${server?.name ?: "this server"}.", "Sign out", { leaving = false }, destructive = true) { state.signOut() }
+}
 
-    when (panel) {
-        null -> {}
-        SettingsPanel.Audio -> ChoicePanel("Audio Language", languageChoices("File's default track"), prefs?.audioLanguage ?: "", { panel = null }) {
-            prefs?.let { p -> save(p.copy(audioLanguage = it)) }
-        }
-        SettingsPanel.Subtitles -> ChoicePanel("Subtitles", languageChoices("Off"), prefs?.subtitleLanguage ?: "", { panel = null }) {
-            prefs?.let { p -> save(p.copy(subtitleLanguage = it)) }
-        }
-        SettingsPanel.Watched -> ChoicePanel("Counts as Watched At", WatchedPercents.map { Choice(it, "$it%") }, prefs?.watchedPercent, { panel = null }) {
-            prefs?.let { p -> save(p.copy(watchedPercent = it)) }
-        }
-        SettingsPanel.ContinueAfter -> ChoicePanel("Add to Continue Watching After", ContinueAfters.map { Choice(it.first, it.second) }, prefs?.continueAfter, { panel = null }) {
-            prefs?.let { p -> save(p.copy(continueAfter = it)) }
-        }
-        SettingsPanel.PosterSize -> ChoicePanel("Poster Size", posterSizes, state.posterSize, { panel = null }) { state.posterSize = it }
-        SettingsPanel.Screensaver -> ChoicePanel("Screensaver", screensaverChoices(collections), state.screensaver, { panel = null }) {
-            state.screensaver = it
-        }
-        SettingsPanel.Hdr -> ChoicePanel("HDR", hdrChoices, state.hdrMode, { panel = null }) { state.hdrMode = it }
-        SettingsPanel.SignOut -> ConfirmPanel("Sign out?", "You'll need to sign in again to watch from ${server?.name ?: "this server"}.", "Sign Out", { panel = null }, destructive = true) {
-            state.signOut()
-        }
+@Composable
+private fun PlaybackPart(p: UserPrefs?, save: (UserPrefs) -> Unit) {
+    val state = LocalAppState.current
+    val on = p != null
+    FormSection("Playback", "${if (state.profile == null) "Saved to your account" else "Saved to your profile"}, so it applies on every device.") {
+        PickRow("Audio language", listOf("" to "The file’s own") + ViewerLanguages, p?.audioLanguage ?: "", { p?.copy(audioLanguage = it)?.let(save) }, Modifier.rememberFocus("set:audio"), "Movies and episodes start in it when they have it", on)
+        PickRow("Subtitles", listOf("" to "Off") + ViewerLanguages, p?.subtitleLanguage ?: "", { p?.copy(subtitleLanguage = it)?.let(save) }, Modifier.rememberFocus("set:subs"), "Found online when a file has none that fit", on)
+        ToggleRow("Forced subtitles", p?.forcedSubtitles ?: true, { p?.copy(forcedSubtitles = it)?.let(save) }, Modifier.rememberFocus("set:forced"), "Foreign-language lines and signs, even with subtitles off", on)
+        ToggleRow("Subtitles with foreign audio", p?.foreignAudioSubtitles ?: true, { p?.copy(foreignAudioSubtitles = it)?.let(save) }, Modifier.rememberFocus("set:foreign"), "In your audio language, when a title plays in another", on)
     }
 }
 
-private fun screensaverChoices(collections: List<WrenCollection>?): List<Choice<String>> =
-    listOf(Choice("auto", "Library Highlights", "What's popular, new and on Home")) +
-        collections.orEmpty().filter { it.active != false }.map { Choice("collection:${it.id}", it.name, it.group ?: "Collection") } +
-        Choice("clock", "Clock Only")
-
-private fun screensaverLabel(value: String, collections: List<WrenCollection>?): String = when {
-    value == "clock" -> "Clock Only"
-    value.startsWith("collection:") -> collections?.firstOrNull { it.id == value.removePrefix("collection:") }?.name ?: "A collection"
-    else -> "Library Highlights"
+@Composable
+private fun SubtitlesPart() = FormSection("Subtitle style", "Kept on this TV. Subtitles that are pictures (from Blu-rays and DVDs), and some with a design of their own, only change size and height.") {
+    SubtitlePreview(Modifier.padding(8.dp).fillMaxWidth().height(150.dp))
+    SubtitleStyleRows()
 }
 
-private fun roleName(role: String?, admin: Boolean): String? = when {
-    role == "owner" -> "Owner"
-    admin || role == "admin" -> "Admin"
-    else -> null
+@Composable
+private fun WatchingPart(p: UserPrefs?, save: (UserPrefs) -> Unit) = FormSection("Watching") {
+    val after = p?.continueAfter ?: 30
+    PickRow("Counts as watched at", WatchedPercents.map { it to "$it%" }, p?.watchedPercent ?: 90, { p?.copy(watchedPercent = it)?.let(save) }, Modifier.rememberFocus("set:watched"), "How far in a movie or episode is done", p != null)
+    PickRow("Add to Continue Watching after", ContinueAfters + if (ContinueAfters.any { it.first == after }) emptyList() else listOf(after to "$after seconds"), after, { p?.copy(continueAfter = it)?.let(save) },
+        Modifier.rememberFocus("set:continue"), "How long you watch before it’s there", p != null)
 }
+
+@Composable
+private fun BrowsingPart() {
+    val state = LocalAppState.current
+    val nav = LocalNavigator.current
+    // Real posters to show the sizes with.
+    val samples = rememberLoaded<List<String>>("settings:posters") {
+        state.api?.layout("home", 0, 6)?.rows?.flatMap { r -> r.titles.orEmpty().mapNotNull { it.posterPath } + r.items.orEmpty().mapNotNull { it.posterPath } }?.distinct()?.take(9)
+    }
+    FormSection("Browsing", "The poster size is saved to your account, so every app you sign in to uses it.") {
+        PickRow("Poster size", PosterSizes, state.posterSize, { state.posterSize = it }, Modifier.rememberFocus("set:posters"), "How big posters and tiles are")
+        val w = 74.dp * posterSizeScale(state.posterSize)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).height(w * 1.5f).clip(RoundedCornerShape(8.dp)), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            samples.value.orEmpty().forEach { RemoteImage(state.api?.imageUrl(it), Modifier.size(w, w * 1.5f).clip(RoundedCornerShape(8.dp))) }
+        }
+        ListRow("Page layouts", { nav.push(Route.Layouts) }, Modifier.rememberFocus("set:layouts"), "Choose the rows on Home, Movies and TV Shows, and their order", trailing = { Symbol(Icons.AutoMirrored.Rounded.KeyboardArrowRight, 22.dp, if (it) Wren.ink.copy(alpha = 0.7f) else Wren.secondary) })
+    }
+}
+
+private fun posterSizeScale(size: String) = when (size) { "small" -> 0.85f; "large" -> 1.25f; else -> 1f }
+
+@Composable
+private fun ThisTvPart() {
+    val state = LocalAppState.current
+    val context = LocalContext.current
+    val detected = remember { DeviceCaps.displayHdr(context).first }
+    val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "" }
+    val collections = rememberLoaded<List<WrenCollection>>("collections:null") { state.api?.collections(null) }
+    FormSection("Picture") {
+        PickRow("HDR", hdrModes, state.hdrMode, { state.hdrMode = it }, Modifier.rememberFocus("set:hdr"),
+            if (detected) "This TV reports HDR" else "This TV doesn’t report HDR. Check its HDMI input’s HDR setting (Input Signal Plus on Samsung)")
+    }
+    FormSection("Sound") {
+        ToggleRow("Interface sounds", state.uiSounds, { state.uiSounds = it }, Modifier.rememberFocus("set:sounds"), "A click as you move around")
+        ToggleRow("Theme music", state.themeMusic, { state.themeMusic = it }, Modifier.rememberFocus("set:theme"), "Plays a show’s theme on its page")
+    }
+    FormSection("Screensaver", "Everything here is kept on this TV. Wren TV for Android TV $version") {
+        PickRow("Show", screensaverChoices(collections.value), state.screensaver, { state.screensaver = it }, Modifier.rememberFocus("set:screensaver"), "Artwork that drifts past with the time, after a few idle minutes")
+    }
+}
+
+private fun screensaverChoices(collections: List<WrenCollection>?): List<Pair<String, String>> =
+    listOf("auto" to "Library highlights") +
+        collections.orEmpty().filter { it.active != false }.map { "collection:${it.id}" to it.name } +
+        ("clock" to "Clock only")
 
 /** Where the TV reaches the server, in words: the address itself means nothing on the couch. */
 private fun connectionLabel(url: String?): String? {
@@ -266,8 +315,7 @@ private fun TrackerSection(tracker: Tracker) {
             else -> null
         }) {
             ListRow("Linked to ${a.username.ifEmpty { tracker.label }}", {}, Modifier.rememberFocus("set:${tracker.id}"))
-            ListRow("Send what I watch to ${tracker.label}", { act { state.api?.trackerScrobble(tracker, !a.scrobble) } }, Modifier.rememberFocus("set:${tracker.id}-scrobble"),
-                value = if (a.scrobble) "On" else "Off")
+            ToggleRow("Send what I watch to ${tracker.label}", a.scrobble, { on -> act { state.api?.trackerScrobble(tracker, on) } }, Modifier.rememberFocus("set:${tracker.id}-scrobble"))
             ListRow("Import history again", { act { state.api?.trackerImport(tracker) } }, Modifier.rememberFocus("set:${tracker.id}-import"), enabled = !s.importing)
             ListRow("Disconnect", { act { state.api?.trackerUnlink(tracker) } }, Modifier.rememberFocus("set:${tracker.id}-unlink"))
         }
@@ -275,8 +323,8 @@ private fun TrackerSection(tracker: Tracker) {
             Row(Modifier.fillMaxWidth().padding(18.dp), horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
                 QrCode(pending.urlComplete ?: pending.url, size = 160.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("On your phone, open ${pending.url.removePrefix("https://")} and enter", style = MaterialTheme.typography.bodyLarge, color = Wren.secondary)
-                    Text(pending.userCode, style = MaterialTheme.typography.displaySmall, color = Wren.text)
+                    Words("On your phone, open ${pending.url.removePrefix("https://")} and enter", 15.sp, color = Wren.secondary)
+                    Words(pending.userCode, 34.sp, heading = true)
                 }
             }
             ListRow("Cancel", { act { state.api?.trackerCancelLink(tracker) } }, Modifier.rememberFocus("set:${tracker.id}-cancel"))

@@ -1,62 +1,59 @@
 package com.wrentv.tv.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.BookmarkAdded
-import androidx.compose.material.icons.rounded.CellTower
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Theaters
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.gestures.BringIntoViewSpec
-import androidx.compose.ui.layout.onSizeChanged
-import kotlinx.coroutines.delay
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.layout.SubcomposeLayout
-import androidx.compose.ui.unit.Dp
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.BoxWithConstraints
-import com.wrentv.tv.player.ThemeMusic
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,22 +61,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
-import com.wrentv.tv.data.Studio
-import androidx.compose.ui.text.style.TextAlign
 import com.wrentv.tv.data.CastMember
 import com.wrentv.tv.data.Extras
 import com.wrentv.tv.data.Item
@@ -87,101 +84,105 @@ import com.wrentv.tv.data.ItemDetail
 import com.wrentv.tv.data.MediaFileView
 import com.wrentv.tv.data.OfflineItem
 import com.wrentv.tv.data.Ratings
-import com.wrentv.tv.data.UserPrefs
-import com.wrentv.tv.data.WrenCollection
-import com.wrentv.tv.data.languageName
+import com.wrentv.tv.data.Studio
+import com.wrentv.tv.data.UpcomingEpisode
+import com.wrentv.tv.data.comingDay
+import com.wrentv.tv.player.ThemeMusic
 import com.wrentv.tv.ui.ArtCard
 import com.wrentv.tv.ui.Badge
-import com.wrentv.tv.ui.Chip
-import com.wrentv.tv.ui.Choice
-import com.wrentv.tv.ui.ChoicePanel
-import com.wrentv.tv.ui.ConfirmPanel
+import com.wrentv.tv.ui.Capsule
 import com.wrentv.tv.ui.EmptyState
+import com.wrentv.tv.ui.EpisodeCard
+import com.wrentv.tv.ui.HeroScrim
 import com.wrentv.tv.ui.ListRow
+import com.wrentv.tv.ui.Loaded
 import com.wrentv.tv.ui.Loading
 import com.wrentv.tv.ui.LocalAppState
 import com.wrentv.tv.ui.LocalNavigator
 import com.wrentv.tv.ui.LocalNotices
+import com.wrentv.tv.ui.Menu
+import com.wrentv.tv.ui.MenuDivider
+import com.wrentv.tv.ui.MenuRow
 import com.wrentv.tv.ui.PageGutter
 import com.wrentv.tv.ui.Panel
 import com.wrentv.tv.ui.PillButton
 import com.wrentv.tv.ui.PlayTarget
-import com.wrentv.tv.ui.ProgressStrip
+import com.wrentv.tv.ui.Press
 import com.wrentv.tv.ui.RemoteImage
 import com.wrentv.tv.ui.RoundButton
 import com.wrentv.tv.ui.Route
+import com.wrentv.tv.ui.SeasonName
 import com.wrentv.tv.ui.SectionTitle
 import com.wrentv.tv.ui.Shelf
+import com.wrentv.tv.ui.Symbol
 import com.wrentv.tv.ui.TitleCard
-import com.wrentv.tv.ui.ToggleRow
+import com.wrentv.tv.ui.UpcomingCard
+import com.wrentv.tv.ui.Words
 import com.wrentv.tv.ui.Wren
+import com.wrentv.tv.ui.WrenSpinner
 import com.wrentv.tv.ui.formatBytes
 import com.wrentv.tv.ui.formatDuration
+import com.wrentv.tv.ui.menuAnchor
 import com.wrentv.tv.ui.playTarget
 import com.wrentv.tv.ui.rememberFocus
 import com.wrentv.tv.ui.rememberLoaded
-import com.wrentv.tv.ui.timeLeft
+import com.wrentv.tv.ui.rememberMenu
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** A movie, show, season or episode, filling the screen. */
 @Composable
 fun DetailScreen(itemId: String, seed: Item?) {
     val state = LocalAppState.current
     val detail = rememberLoaded<ItemDetail>("item:$itemId", state.refreshTick) { state.api?.item(itemId) }
     val extras = rememberLoaded<Extras>("extras:$itemId") { state.api?.extras(itemId) }
-    val prefs = rememberLoaded<UserPrefs>("prefs") { state.api?.prefs() }
     val item = detail.value?.item ?: seed
     if (item == null) {
-        if (detail.error != null) EmptyState("Couldn't load", detail.error, Modifier.padding(top = 120.dp), Icons.Rounded.WifiOff) else Loading(Modifier.padding(top = 120.dp))
+        if (detail.error != null) EmptyState("Couldn’t load", detail.error, Modifier.padding(top = 120.dp), Icons.Rounded.WifiOff) else Loading(Modifier.padding(top = 120.dp))
         return
     }
-    DetailPage(item, detail.value, extras.value, prefs.value)
+    DetailPage(item, detail, extras.value, extras.value != null || extras.error != null)
 }
 
-/** Which panel is open over the page. */
-private sealed interface DetailPanel {
-    data object Version : DetailPanel
-    data class Download(val item: Item) : DetailPanel
-    data class Episode(val item: Item) : DetailPanel
+/** Looking for more versions of a title, and what came of it. */
+private class Look {
+    var on by mutableStateOf(false)
+    var note by mutableStateOf<String?>(null)
+    /** The versions there were before the last look, so new ones say so. */
+    var known by mutableStateOf<Set<String>?>(null)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DetailPage(item: Item, detail: ItemDetail?, extras: Extras?, prefs: UserPrefs?) {
+private fun DetailPage(item: Item, loaded: Loaded<ItemDetail>, extras: Extras?, extrasLoaded: Boolean) {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    val notices = LocalNotices.current
+    val detail = loaded.value
+    // The file to play; null lets the server pick the best fit.
     var versionId by rememberSaveable(item.id) { mutableStateOf<String?>(null) }
-    var panel by remember { mutableStateOf<DetailPanel?>(null) }
+    var downloading by remember { mutableStateOf<Item?>(null) }
+    val look = remember(item.id) { Look() }
+    val menu = rememberItemMenu()
     val list = rememberLazyListState()
     val show = detail?.show ?: if (item.kind == "show") item else null
     val backdrop = item.backdropPath ?: detail?.show?.backdropPath ?: item.stillPath
     ThemeEffect(item, show)
+    WatchLook(item.id, loaded, look)
+    LaunchedEffect(detail?.files) { if (versionId != null && detail?.files?.none { it.id == versionId } == true) versionId = null }
 
     fun play(target: Item, fromStart: Boolean = false) {
         val showTitle = if (target.kind == "episode") detail?.show?.title ?: (if (item.kind == "show") item.title else null) ?: target.showTitle else null
         nav.play(target.playTarget(showTitle, fromStart, if (target.id == item.id) versionId else null))
     }
 
-    fun toggleWatched(target: Item) {
-        state.scope.launch {
-            try {
-                state.api?.setWatched(target.id, !target.isWatched)
-                state.refreshTick++
-            } catch (e: Exception) {
-                notices.show(e.message)
-            }
-        }
-    }
-
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // The backdrop stays put behind everything and dims as the page scrolls.
-        val dim = if (list.firstVisibleItemIndex > 0) 0.35f else 1f
-        RemoteImage(state.api?.imageUrl(backdrop, "w1280"), Modifier.fillMaxSize().alpha(dim))
-        Box(
-            Modifier.fillMaxSize()
-                .background(Brush.verticalGradient(0f to Color.Transparent, 0.45f to Color.Black.copy(alpha = 0.55f), 0.8f to Wren.background))
-                .background(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.85f), 0.6f to Color.Transparent)),
-        )
+        // The artwork stays put behind everything and dims as the page scrolls.
+        val dim by animateFloatAsState(if (list.firstVisibleItemIndex > 0) 0.3f else 1f, tween(300), label = "dim")
+        Box(Modifier.fillMaxSize().alpha(dim)) {
+            RemoteImage(state.api?.imageUrl(backdrop, "w1280"), Modifier.fillMaxSize(), alignment = Alignment.TopCenter)
+            HeroScrim(Modifier.fillMaxSize())
+        }
         // The TV default keeps whatever has focus at a fixed spot, so moving along the
         // buttons nudged the page up and down. This page scrolls only to bring
         // something on screen; the rows inside keep the default.
@@ -191,112 +192,101 @@ private fun DetailPage(item: Item, detail: ItemDetail?, extras: Extras?, prefs: 
         // The logo gets the room the rest of the hero leaves: with the buttons above the
         // bottom band, a long summary would otherwise push it off the top of the screen.
         val logoRoom = maxHeight * (1 - HeroBottomBand) - LogoTopMargin
-        // Ratings and tracks arrive just after the page opens and grow the hero; it shows
-        // once they're in (or after a moment without them), so the logo is sized only once.
-        val settled = detail != null && (extras != null || (item.kind != "movie" && item.kind != "show"))
+        // Ratings arrive just after the page opens and grow the hero; it shows once
+        // they're in (or after a moment without them), so the logo is sized only once.
+        val settled = detail != null && (extrasLoaded || (item.kind != "movie" && item.kind != "show"))
         var waited by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { delay(1200); waited = true }
         val heroAlpha by animateFloatAsState(if (settled || waited) 1f else 0f, tween(240), label = "hero")
         val spec = remember(list) { DetailScroll(list) { if (inHero) heroHeight else null } }
-        // Ratings and tracks arrive after the page opens; the hero settles again as it grows.
         LaunchedEffect(heroHeight, inHero) {
             if (inHero) list.animateScrollToItem(0, spec.heroScroll(heroHeight, list.layoutInfo.viewportSize.height.toFloat()))
         }
+        val heroMin = maxHeight * 0.8f
         CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
-        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 56.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            item("hero") {
-                Column(
-                    Modifier.onSizeChanged { heroHeight = it.height }.onFocusChanged { inHero = it.hasFocus }
-                        .graphicsLayer { alpha = heroAlpha }
-                        .padding(start = PageGutter, end = PageGutter, top = 150.dp).width(820.dp),
-                ) {
-                    FitTitle(logoRoom, { TitleBlock(item, detail, nav, it) }) {
-                        Spacer(Modifier.height(14.dp))
-                        // The ratings pills below carry the score; the star would repeat it.
-                        val scored = extras != null && (item.kind == "movie" || item.kind == "show") && extras.ratings.hasAny
-                        MetaLine(metaParts(item, star = !scored), listOfNotNull(item.contentRating?.takeIf { it.isNotEmpty() }) + currentFile(detail, versionId)?.badges.orEmpty())
-                        if (extras != null && (item.kind == "movie" || item.kind == "show")) {
-                            RatingsRow(extras.ratings, Modifier.padding(top = 12.dp))
+            LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 56.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                item("hero") {
+                    Box(
+                        Modifier.fillMaxWidth().heightIn(min = heroMin).onSizeChanged { heroHeight = it.height }.onFocusChanged { inHero = it.hasFocus }
+                            .graphicsLayer { alpha = heroAlpha }.padding(start = PageGutter, end = PageGutter, top = LogoTopMargin),
+                        contentAlignment = Alignment.BottomStart,
+                    ) {
+                        FitTitle(logoRoom, { TitleBlock(item, detail, it) }) {
+                            Hero(item, detail, extras, versionId)
+                            Actions(item, detail, extras, versionId, { versionId = it }, look, ::play, { menu.collect(it) }) { downloading = it }
+                            val note = look.note ?: if (detail?.coming == true) "This isn’t out to watch at home yet. Add it to your watchlist to find it when it is." else null
+                            Box(Modifier.height(30.dp).padding(top = 8.dp)) { if (note != null) Words(note, 14.sp, color = Wren.secondary, lines = 1) }
                         }
-                        item.tagline?.takeIf { it.isNotEmpty() }?.let {
-                            Text(it, style = MaterialTheme.typography.titleMedium.copy(fontStyle = FontStyle.Italic), color = Wren.secondary, modifier = Modifier.padding(top = 12.dp))
-                        }
-                        item.overview?.takeIf { it.isNotEmpty() }?.let {
-                            Text(it, style = MaterialTheme.typography.bodyLarge, color = Color.White.copy(alpha = 0.85f), maxLines = 4, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 12.dp))
-                        }
-                        val files = detail?.files.orEmpty()
-                        if (item.isPlayable && files.isNotEmpty()) {
-                            TrackRow(files, versionId, prefs, { panel = DetailPanel.Version }, Modifier.padding(top = 16.dp))
-                        }
-                        Spacer(Modifier.height(22.dp))
-                        Actions(item, detail, extras, versionId, ::play, ::toggleWatched) { panel = it }
                     }
                 }
-            }
-            when {
-                item.kind == "show" && !detail?.children.isNullOrEmpty() -> item("seasons") {
-                    CompositionLocalProvider(LocalBringIntoViewSpec provides rows) { Seasons(item, detail!!, ::play) { panel = it } }
+                fun row(key: String, content: @Composable () -> Unit) = item(key) { CompositionLocalProvider(LocalBringIntoViewSpec provides rows) { content() } }
+                when {
+                    item.kind == "show" && !detail?.children.isNullOrEmpty() -> row("seasons") { Seasons(item, detail!!, ::play, menu) }
+                    item.kind == "season" && detail != null -> row("episodes") { EpisodeStrip(detail.children.orEmpty(), detail.upcoming.orEmpty(), detail.nextEpisode?.id, ::play, menu) }
                 }
-                item.kind == "season" && detail != null -> item("episodes") {
-                    CompositionLocalProvider(LocalBringIntoViewSpec provides rows) { EpisodeRow(detail.children.orEmpty(), ::play) { panel = DetailPanel.Episode(it) } }
-                }
-            }
-            if (extras != null && (item.kind == "movie" || item.kind == "show")) {
-                if (extras.cast.isNotEmpty()) item("cast") { CompositionLocalProvider(LocalBringIntoViewSpec provides rows) { CastShelf(extras.cast) } }
-                extras.franchise?.takeIf { it.titles.size >= 2 }?.let { f ->
-                    item("franchise") {
-                        CompositionLocalProvider(LocalBringIntoViewSpec provides rows) {
+                if (extras != null && (item.kind == "movie" || item.kind == "show")) {
+                    if (extras.cast.isNotEmpty()) row("cast") { CastShelf(extras.cast) }
+                    extras.franchise?.takeIf { it.titles.isNotEmpty() }?.let { f ->
+                        row("franchise") {
                             Shelf(f.name, subtitle = "${f.titles.size} films") {
-                                items(f.titles, key = { it.id }) { t -> TitleCard(t, Modifier.rememberFocus("franchise:${t.id}")) }
+                                items(f.titles.distinctBy { it.id }, key = { it.id }) { t -> TitleCard(t, Modifier.rememberFocus("franchise:${t.id}"), onLongClick = { menu.open(t) }) }
                             }
                         }
                     }
-                }
-                if (extras.moreLikeThis.isNotEmpty()) item("more") {
-                    CompositionLocalProvider(LocalBringIntoViewSpec provides rows) {
-                        Shelf("More Like This") {
-                            items(extras.moreLikeThis, key = { it.id }) { t -> TitleCard(t, Modifier.rememberFocus("more:${t.id}")) }
+                    val shown = extras.franchise?.titles.orEmpty().map { it.id }.toSet()
+                    val like = extras.moreLikeThis.distinctBy { it.id }.filter { it.id !in shown }
+                    if (like.isNotEmpty()) row("more") {
+                        Shelf("More like this") {
+                            items(like, key = { it.id }) { t -> TitleCard(t, Modifier.rememberFocus("more:${t.id}"), onLongClick = { menu.open(t) }) }
                         }
                     }
+                    if (extras.studios.isNotEmpty()) row("studios") { StudioShelf(extras.studios) }
                 }
-                if (extras.studios.isNotEmpty()) item("studios") {
-                    CompositionLocalProvider(LocalBringIntoViewSpec provides rows) { StudioShelf(extras.studios) }
-                }
+                val files = detail?.files.orEmpty()
+                if (files.isNotEmpty()) item("files") { FileSection(files) }
             }
-            val files = detail?.files.orEmpty()
-            if (files.isNotEmpty()) item("files") { FileSection(files) }
-        }
         }
     }
+    downloading?.let { DownloadPanel(it, show, if (it.id == item.id) versionId else null) { downloading = null } }
+}
 
-    when (val p = panel) {
-        null -> {}
-        DetailPanel.Version -> ChoicePanel(
-            "Version",
-            listOf(Choice<String?>(null, "Automatic", "The best one that plays without converting")) +
-                detail?.files.orEmpty().map { Choice<String?>(it.id, versionName(it), fileSummary(it)) },
-            versionId, { panel = null },
-        ) { versionId = it }
-        is DetailPanel.Download -> DownloadPanel(p.item, show, if (p.item.id == item.id) versionId else null) { panel = null }
-        is DetailPanel.Episode -> {
-            val ep = p.item
-            Panel({ panel = null }, "${ep.episodeLabel} · ${ep.title}") {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ListRow(if (ep.inProgress) "Resume" else "Play", { panel = null; play(ep) }, Modifier.rememberFocus("ep:play", default = true))
-                    if (ep.inProgress) ListRow("Play from Beginning", { panel = null; play(ep, fromStart = true) })
-                    ListRow("Episode Details", { panel = null; nav.push(Route.Detail(ep.id, ep)) })
-                    ListRow(if (ep.isWatched) "Mark as Unwatched" else "Mark as Watched", { panel = null; toggleWatched(ep) })
-                    if (detail?.canDownload == true) {
-                        val x = state.downloads.item(ep.id)
-                        if (x != null) ListRow("Remove Download", { panel = null; state.downloads.remove(x.id) })
-                        else ListRow("Download", { panel = null; state.downloads.add(ep, show, server = state.server?.name ?: "") })
-                    }
-                }
+/** Follows a look for versions until it's over, showing what it finds as it comes. */
+@Composable
+private fun WatchLook(id: String, loaded: Loaded<ItemDetail>, look: Look) {
+    val state = LocalAppState.current
+    LaunchedEffect(id, loaded.value?.looking) {
+        val api = state.api
+        if (loaded.value?.looking != true || api == null) return@LaunchedEffect
+        if (look.known == null) look.known = loaded.value?.files.orEmpty().map { it.id }.toSet()
+        look.on = true
+        look.note = "Looking for new versions…"
+        var misses = 0
+        while (true) {
+            delay(2000)
+            val v = try { api.versions(id) } catch (e: CancellationException) { throw e } catch (_: Exception) { if (++misses > 5) break else continue }
+            misses = 0
+            if (v.versions.size != loaded.value?.files.orEmpty().size) {
+                try { api.item(id) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }?.let { loaded.value = it.copy(looking = true) }
             }
+            if (!v.looking) break
+        }
+        val new = loaded.value?.files.orEmpty().count { it.id !in look.known.orEmpty() }
+        look.on = false
+        look.note = if (new > 0) "Found $new new version${if (new == 1) "" else "s"}." else "Nothing new was found. You have the best there is right now."
+        // In the app's scope, as the page having what it asked for ends this.
+        state.scope.launch {
+            runCatching { api.item(id) }.getOrNull()?.let { loaded.value = it }
+            delay(8000)
+            look.note = null
         }
     }
 }
+
+/** The share of the screen kept clear below the hero's buttons. */
+private const val HeroBottomBand = 0.16f
+private val LogoMax = 140.dp
+private val LogoMin = 64.dp
+private val LogoTopMargin = 40.dp
 
 /**
  * Scrolls only as far as it takes to show the target, keeping a band at the top
@@ -307,12 +297,6 @@ private fun DetailPage(item: Item, detail: ItemDetail?, extras: Extras?, prefs: 
  * opened instead: at the top, or only as far down as shows the buttons.
  */
 @OptIn(ExperimentalFoundationApi::class)
-/** The share of the screen kept clear below the hero's buttons. */
-private const val HeroBottomBand = 0.16f
-private val LogoMax = 150.dp
-private val LogoMin = 64.dp
-private val LogoTopMargin = 28.dp
-
 private class DetailScroll(val list: LazyListState, val hero: () -> Int?) : BringIntoViewSpec {
     private val TOP = 0.06f
     private val BOTTOM = HeroBottomBand
@@ -356,18 +340,6 @@ private fun ThemeEffect(item: Item, show: Item?) {
     }
 }
 
-private fun currentFile(detail: ItemDetail?, versionId: String?): MediaFileView? {
-    val files = detail?.files ?: return null
-    return files.firstOrNull { it.id == versionId } ?: files.maxByOrNull { it.width }
-}
-
-private fun metaParts(item: Item, star: Boolean = true): List<String> = listOfNotNull(
-    item.year?.toString(),
-    item.runtimeMin?.takeIf { it > 0 }?.let { formatDuration(it * 60.0) },
-    item.rating?.takeIf { star && it > 0 }?.let { "★ %.1f".format(it) },
-    item.airDate?.takeIf { it.isNotEmpty() && item.kind == "episode" },
-) + item.genres.orEmpty().take(3)
-
 /**
  * The title over what's below it, with the logo sized in the same pass to the room the
  * rest leaves, so it opens at its final size.
@@ -388,171 +360,180 @@ private fun FitTitle(room: Dp, title: @Composable (logoHeight: Dp) -> Unit, belo
     }
 }
 
+
 @Composable
-private fun TitleBlock(item: Item, detail: ItemDetail?, nav: com.wrentv.tv.ui.Navigator, logoHeight: Dp = LogoMax) {
+private fun TitleBlock(item: Item, detail: ItemDetail?, logoHeight: Dp) {
     val state = LocalAppState.current
+    val nav = LocalNavigator.current
     val logo = item.logoPath ?: detail?.show?.logoPath
     if (item.kind == "episode" || item.kind == "season") {
         detail?.show?.let { show ->
-            Text(show.title, style = MaterialTheme.typography.headlineSmall, color = Wren.secondary)
-            Spacer(Modifier.height(4.dp))
+            // The show's name leads to it.
+            Press({ nav.push(Route.Detail(show.id, show)) }, Modifier.rememberFocus("act:show").padding(bottom = 6.dp), RoundedCornerShape(10.dp), label = show.title, ring = false) { focused ->
+                Box(Modifier.border(2.dp, if (focused) Wren.cream else Color.Transparent, RoundedCornerShape(10.dp)).padding(6.dp)) {
+                    if (logo != null) AsyncImage(state.api?.imageUrl(logo, "w500"), show.title, Modifier.width(220.dp).height(58.dp), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
+                    else Words(show.title, 20.sp, heading = true, color = Wren.secondary)
+                }
+            }
         }
-        Text(
-            if (item.kind == "episode") "${item.episodeLabel} — ${item.title}" else item.displayTitle,
-            style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold), color = Wren.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
+        Words(if (item.kind == "episode") "${item.episodeLabel} · ${item.title}" else item.displayTitle, 34.sp, heading = true, lines = 2)
     } else if (logo != null) {
-        AsyncImage(state.api?.imageUrl(logo, "w500"), item.title, Modifier.width(440.dp).height(logoHeight),
-            contentScale = ContentScale.Fit, alignment = Alignment.BottomStart)
-    } else {
-        Text(item.title, style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold), color = Wren.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        AsyncImage(state.api?.imageUrl(logo, "w500"), item.title, Modifier.width(400.dp).height(logoHeight), contentScale = ContentScale.Fit, alignment = Alignment.BottomStart)
+    } else Words(item.title, 42.sp, heading = true, lines = 2)
+}
+
+/** What's under the title: its details, scores and story. */
+@Composable
+private fun Hero(item: Item, detail: ItemDetail?, extras: Extras?, versionId: String?) {
+    val nav = LocalNavigator.current
+    val titled = item.kind == "movie" || item.kind == "show"
+    val parts = listOfNotNull(
+        item.year?.toString(), item.contentRating?.takeIf { it.isNotEmpty() }, item.runtimeMin?.takeIf { it > 0 }?.let { formatDuration(it * 60.0) },
+        item.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) },
+    )
+    val file = detail?.files?.firstOrNull { it.id == versionId } ?: detail?.files?.firstOrNull()
+    Column(Modifier.widthIn(max = 720.dp)) {
+        Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            if (parts.isNotEmpty()) Words(parts.joinToString(" · "), 15.sp, color = Wren.cream.copy(alpha = 0.8f), lines = 1)
+            if (titled) item.genres.orEmpty().take(3).forEach { g ->
+                Press({ nav.push(Route.GenreItems(g)) }, Modifier.rememberFocus("genre:$g"), ring = false) { focused ->
+                    Words(g, 13.5.sp, Modifier.background(if (focused) Wren.cream else Wren.cream.copy(alpha = 0.1f), CircleShape).padding(horizontal = 11.dp, vertical = 4.dp), color = if (focused) Wren.ink else Wren.cream, lines = 1)
+                }
+            }
+            file?.badges.orEmpty().forEach { Badge(it) }
+        }
+        if (extras != null && titled) RatingsRow(extras.ratings, Modifier.padding(top = 9.dp))
+        item.tagline?.takeIf { it.isNotEmpty() }?.let {
+            Text(it, style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic, fontSize = 16.sp), color = Wren.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
+        }
+        item.overview?.takeIf { it.isNotEmpty() }?.let { Words(it, 15.5.sp, Modifier.padding(top = 7.dp), color = Wren.cream.copy(alpha = 0.9f), lines = 3) }
     }
 }
 
-private val Ratings.hasAny: Boolean
-    get() = (rottenTomatoes ?: 0) > 0 || (imdb ?: 0.0) > 0 || (metacritic ?: 0) > 0 || (tmdb ?: 0.0) > 0
-
-/** IMDb, Rotten Tomatoes, Metacritic and TMDB scores as small pills. */
+/** Rotten Tomatoes, IMDb, Metacritic and TMDB scores. */
 @Composable
 private fun RatingsRow(r: Ratings, modifier: Modifier = Modifier) {
-    val pills = buildList {
-        r.rottenTomatoes?.takeIf { it > 0 }?.let { add((if (it >= 60) "🍅" else "🤢") to "$it%") }
-        r.imdb?.takeIf { it > 0 }?.let { add("IMDb" to "%.1f".format(it)) }
-        r.metacritic?.takeIf { it > 0 }?.let { add("MC" to "$it") }
-        r.tmdb?.takeIf { it > 0 }?.let { add("TMDB" to "%.1f".format(it)) }
-    }
-    if (pills.isEmpty()) return
+    val rt = r.rottenTomatoes?.takeIf { it > 0 }
+    val imdb = r.imdb?.takeIf { it > 0 }
+    val mc = r.metacritic?.takeIf { it > 0 }
+    val tmdb = r.tmdb?.takeIf { it > 0 }
+    if (rt == null && imdb == null && mc == null && tmdb == null) return
+    val shape = RoundedCornerShape(7.dp)
+    @Composable fun pill(content: @Composable () -> Unit) = Row(Modifier.background(Color.White.copy(alpha = 0.08f), shape).border(1.dp, Color.White.copy(alpha = 0.12f), shape).padding(horizontal = 9.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { content() }
+    @Composable fun score(t: String) = Words(t, 14.sp, weight = FontWeight.Bold, lines = 1)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        pills.forEach { (label, value) ->
-            Row(
-                Modifier.background(Color.White.copy(alpha = 0.1f), CircleShape).padding(horizontal = 12.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (label == "IMDb") {
-                    Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black), color = Color.Black,
-                        modifier = Modifier.background(Color(0xFFF5C518), RoundedCornerShape(3.dp)).padding(horizontal = 4.dp))
-                } else {
-                    Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Wren.secondary)
-                }
-                Text(value, style = MaterialTheme.typography.labelLarge, color = Wren.text)
-            }
+        if (rt != null) pill { Box(Modifier.size(11.dp).background(if (rt >= 60) Wren.ember else Wren.good, CircleShape)); score("$rt%") }
+        if (imdb != null) pill {
+            Words("IMDb", 10.5.sp, Modifier.background(Color(0xFFF5C518), RoundedCornerShape(3.dp)).padding(horizontal = 4.dp), weight = FontWeight.Black, color = Color.Black)
+            score("%.1f".format(imdb))
+            r.imdbVotes?.takeIf { it > 0 }?.let { Words(compact(it), 12.5.sp, color = Wren.secondary) }
         }
+        if (mc != null) pill { Words("MC", 10.5.sp, weight = FontWeight.Black); score("$mc") }
+        if (tmdb != null) pill { Words("TMDB", 10.5.sp, weight = FontWeight.Black, color = Color(0xFF00D1D9)); score("${(tmdb * 10).toInt()}%") }
     }
 }
 
-/** What will play: VERSION · AUDIO · SUBTITLES, from the viewer's settings unless they pick a version. */
-@Composable
-private fun TrackRow(files: List<MediaFileView>, versionId: String?, prefs: UserPrefs?, pickVersion: () -> Unit, modifier: Modifier = Modifier) {
-    val picked = files.firstOrNull { it.id == versionId }
-    val best = picked ?: files.maxByOrNull { it.width }
-    val quality = best?.badges?.firstOrNull() ?: ""
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        val version = picked?.let(::versionName) ?: if (files.size > 1) (if (quality.isEmpty()) "Auto" else "Auto · $quality") else quality.ifEmpty { "Original" }
-        if (files.size > 1) {
-            Surface(
-                onClick = pickVersion,
-                modifier = Modifier.rememberFocus("track:version"),
-                shape = ClickableSurfaceDefaults.shape(CircleShape),
-                colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, contentColor = Wren.text,
-                    focusedContainerColor = Color.White, focusedContentColor = Color.Black),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
-            ) {
-                TrackLabel("Version", "$version  ▾", Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-            }
-        } else {
-            TrackLabel("Version", version, Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-        }
-        TrackLabel("Audio", languageName(prefs?.audioLanguage) ?: "Default")
-        Spacer(Modifier.width(12.dp))
-        TrackLabel("Subtitles", languageName(prefs?.subtitleLanguage) ?: "Off")
-    }
-}
-
-@Composable
-private fun TrackLabel(title: String, value: String, modifier: Modifier = Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp),
-            color = androidx.tv.material3.LocalContentColor.current.copy(alpha = 0.55f))
-        Text(value, style = MaterialTheme.typography.titleSmall)
-    }
-}
+private fun compact(n: Int): String = if (n >= 1_000_000) "%.1fM".format(n / 1e6) else if (n >= 1000) "${n / 1000}K" else "$n"
 
 private fun versionName(f: MediaFileView): String =
-    f.label ?: ((f.badges.firstOrNull()?.let { "$it · " } ?: "") + formatBytes(f.size))
-
-private fun fileSummary(f: MediaFileView): String = listOfNotNull(
-    f.info?.video?.firstOrNull()?.let { v -> "${v.codec.uppercase()} ${v.width ?: 0}×${v.height ?: 0}${v.hdr?.let { " $it" } ?: ""}" },
-    (f.info?.audio?.firstOrNull { it.default } ?: f.info?.audio?.firstOrNull())?.codecLabel,
-    f.size.takeIf { it > 0 }?.let(::formatBytes),
-).joinToString(" · ")
+    f.label ?: listOfNotNull(f.badges.firstOrNull(), f.size.takeIf { it > 0 }?.let(::formatBytes)).joinToString(" · ")
 
 @Composable
 private fun Actions(
-    item: Item,
-    detail: ItemDetail?,
-    extras: Extras?,
-    versionId: String?,
-    play: (Item, Boolean) -> Unit,
-    toggleWatched: (Item) -> Unit,
-    open: (DetailPanel) -> Unit,
+    item: Item, detail: ItemDetail?, extras: Extras?, versionId: String?, pick: (String?) -> Unit, look: Look,
+    play: (Item, Boolean) -> Unit, collect: (Item) -> Unit, download: (Item) -> Unit,
 ) {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    // Room underneath for the focused button's label.
-    Row(Modifier.padding(bottom = 40.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (item.isPlayable) {
-            val resume = item.inProgress
-            val left = item.progress?.let(::timeLeft)
-            PillButton(if (resume) left?.let { "Resume · $it" } ?: "Resume" else "Play", { play(item, false) },
-                Modifier.rememberFocus("act:play", default = true), icon = Icons.Rounded.PlayArrow, primary = true)
-            if (resume) PillButton("Start Over", { play(item, true) }, Modifier.rememberFocus("act:restart"), icon = Icons.Rounded.Replay)
-        } else if (item.kind == "show" || item.kind == "season") {
-            val next = detail?.nextEpisode ?: if (item.kind == "season") detail?.children?.firstOrNull { !it.isWatched } else null
-            if (next != null) {
-                PillButton("${if (next.inProgress) "Resume" else "Play"} S${next.seasonNumber}:E${next.episodeNumber}", { play(next, false) },
-                    Modifier.rememberFocus("act:play", default = true), icon = Icons.Rounded.PlayArrow, primary = true)
-                if (next.inProgress) PillButton("Start Over", { play(next, true) }, Modifier.rememberFocus("act:restart"), icon = Icons.Rounded.Replay)
+    val acts = rememberActs()
+    val soon = detail?.coming == true
+    // Whoever may stream can have this looked for again.
+    val canLook = state.canStream && detail?.streaming == true && item.isPlayable
+    fun again() {
+        if (look.on) return
+        look.known = detail?.files.orEmpty().map { it.id }.toSet()
+        acts.findVersions(item)
+    }
+    Row(Modifier.padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        val next = detail?.nextEpisode ?: if (item.kind == "season") detail?.children?.firstOrNull { !it.isWatched } else null
+        if (soon) PlayButton("", coming = comingDay(detail?.availableOn) ?: "", modifier = Modifier.rememberFocus("act:play", default = true)) {}
+        else if (item.isPlayable) {
+            PlayButton(if (item.inProgress) "Resume" else "Play", item.progress.takeIf { item.inProgress }, Modifier.rememberFocus("act:play", default = true)) { play(item, false) }
+            if (item.inProgress) RoundButton(Icons.Rounded.Replay, "Start over", { play(item, true) }, Modifier.rememberFocus("act:restart"))
+        } else if (next != null) {
+            PlayButton("${if (next.inProgress) "Resume" else "Play"} ${next.episodeLabel}", next.progress.takeIf { next.inProgress }, Modifier.rememberFocus("act:play", default = true)) { play(next, false) }
+            if (next.inProgress) RoundButton(Icons.Rounded.Replay, "Start over", { play(next, true) }, Modifier.rememberFocus("act:restart"))
+        }
+        extras?.trailer?.let { t -> RoundButton(Icons.Rounded.Theaters, "Trailer", { nav.push(Route.Trailer(t.youtubeKey, item.title)) }, Modifier.rememberFocus("act:trailer")) }
+        if (detail?.onWatchlist != null) WatchlistButton(item, detail.onWatchlist == true)
+        if (!soon) {
+            RoundButton(if (item.isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.Check, if (item.isWatched) "Watched" else "Mark as watched",
+                { acts.watched(item, !item.isWatched) }, Modifier.rememberFocus("act:watched"), on = item.isWatched)
+            if (item.isPlayable && detail?.canDownload == true && (!detail.files.isNullOrEmpty() || detail.streaming == true)) DownloadButton(item) { download(item) }
+        }
+        if (state.isAdmin && (item.kind == "movie" || item.kind == "show")) RoundButton(Icons.Rounded.Add, "Add to collection", { collect(item) }, Modifier.rememberFocus("act:collect"))
+        if (soon) {
+            if (canLook) Capsule(if (look.on) "Checking…" else "Check again", ::again, Modifier.rememberFocus("act:again"), icon = Icons.Rounded.Refresh)
+        } else if (item.isPlayable && ((detail?.files?.size ?: 0) > 1 || canLook)) VersionButton(detail?.files.orEmpty(), versionId, pick, look, if (canLook) ::again else null)
+    }
+}
+
+/** Flips at once; the server catches up behind it. */
+@Composable
+private fun WatchlistButton(item: Item, listed: Boolean) {
+    val state = LocalAppState.current
+    val notices = LocalNotices.current
+    var on by remember(item.id, listed) { mutableStateOf(listed) }
+    RoundButton(if (on) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder, if (on) "On your watchlist" else "Add to watchlist", {
+        val next = !on
+        on = next
+        state.scope.launch {
+            try {
+                state.api?.setWatchlist(item.id, next)
+                state.refreshTick++
+            } catch (e: Exception) {
+                on = !next
+                notices.show(e.message)
             }
         }
-        extras?.trailer?.let { t ->
-            RoundButton(Icons.Rounded.Theaters, "Play Trailer", { nav.push(Route.Trailer(t.youtubeKey, item.title)) }, Modifier.rememberFocus("act:trailer"))
+    }, Modifier.rememberFocus("act:watchlist"), on = on)
+}
+
+@Composable
+private fun DownloadButton(item: Item, open: () -> Unit) {
+    val x = LocalAppState.current.downloads.item(item.id)
+    val here = Modifier.rememberFocus("act:dl")
+    when {
+        x?.status == OfflineItem.Status.DONE -> RoundButton(Icons.Rounded.DownloadDone, "Downloaded", open, here, on = true)
+        x != null && (x.active || x.status == OfflineItem.Status.WAITING) ->
+            Capsule(if (x.status == OfflineItem.Status.DOWNLOADING) "${(x.fraction * 100).toInt()}%" else x.message ?: "Preparing…", open, here, icon = Icons.Rounded.Download)
+        else -> RoundButton(Icons.Rounded.Download, "Download", open, here)
+    }
+}
+
+/** Which file plays, and asking for more of them. */
+@Composable
+private fun VersionButton(files: List<MediaFileView>, picked: String?, pick: (String?) -> Unit, look: Look, again: (() -> Unit)?) {
+    val m = rememberMenu()
+    Press({ m.open = true }, Modifier.menuAnchor(m).rememberFocus("act:version"), ring = false) { focused ->
+        val ink = if (focused) Wren.ink else Wren.cream
+        Row(Modifier.height(44.dp).background(if (focused) Color.White else Wren.cream.copy(alpha = 0.11f), CircleShape).then(if (focused) Modifier else Modifier.border(1.dp, Wren.cream.copy(alpha = 0.1f), CircleShape)).padding(start = 20.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Words("Version", 15.5.sp, weight = FontWeight.Medium, color = if (focused) Wren.ink.copy(alpha = 0.65f) else Wren.secondary)
+            Words(files.firstOrNull { it.id == picked }?.let(::versionName) ?: "Auto", 15.5.sp, Modifier.widthIn(max = 180.dp), weight = FontWeight.SemiBold, color = ink, lines = 1)
+            if (look.on) WrenSpinner(size = 16.dp) else Symbol(Icons.Rounded.KeyboardArrowDown, 20.dp, ink.copy(alpha = 0.7f))
         }
-        if (detail?.onWatchlist != null) {
-            // Flips at once; the server catches up behind it.
-            var listed by remember(item.id, detail.onWatchlist) { mutableStateOf(detail.onWatchlist == true) }
-            val notices = LocalNotices.current
-            RoundButton(
-                if (listed) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
-                if (listed) "On Watchlist · Remove" else "Add to Watchlist", {
-                    val on = !listed
-                    listed = on
-                    state.scope.launch {
-                        try {
-                            state.api?.setWatchlist(item.id, on)
-                            state.refreshTick++
-                        } catch (e: Exception) {
-                            listed = !on
-                            notices.show(e.message)
-                        }
-                    }
-                }, Modifier.rememberFocus("act:watchlist"),
-                tint = if (listed) Wren.ember else null,
-            )
+    }
+    Menu(m, above = true, minWidth = 320.dp) {
+        MenuRow("Auto", { m.open = false; pick(null) }, detail = "Picks what plays best on this TV", selected = picked == null)
+        files.forEach { f ->
+            MenuRow(versionName(f), { m.open = false; pick(f.id) }, detail = if (f.label == null) null else f.badges.joinToString(" · "), selected = picked == f.id, isNew = look.known?.contains(f.id) == false)
         }
-        RoundButton(
-            if (item.isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.Visibility,
-            if (item.isWatched) "Mark as unwatched" else "Mark as watched", { toggleWatched(item) }, Modifier.rememberFocus("act:watched"),
-            tint = if (item.isWatched) Wren.ember else null,
-        )
-        if (item.isPlayable && detail?.canDownload == true && (!detail.files.isNullOrEmpty() || detail.streaming == true)) {
-            val x = state.downloads.item(item.id)
-            when {
-                x?.status == OfflineItem.Status.DONE -> RoundButton(Icons.Rounded.DownloadDone, "Downloaded", { open(DetailPanel.Download(item)) }, Modifier.rememberFocus("act:dl"), tint = Wren.ember)
-                x != null && (x.active || x.status == OfflineItem.Status.WAITING) ->
-                    PillButton(if (x.status == OfflineItem.Status.DOWNLOADING) "${(x.fraction * 100).toInt()}%" else x.message ?: "Preparing…",
-                        { open(DetailPanel.Download(item)) }, Modifier.rememberFocus("act:dl"), icon = Icons.Rounded.Download)
-                else -> RoundButton(Icons.Rounded.Download, "Download", { open(DetailPanel.Download(item)) }, Modifier.rememberFocus("act:dl"))
-            }
+        if (again != null) {
+            MenuDivider()
+            // Stays open, filling in as versions come.
+            MenuRow(if (look.on) "Looking…" else "Look for new versions", again, detail = "If none of these is right, or won’t play", icon = Icons.Rounded.Refresh, spinning = look.on)
         }
     }
 }
@@ -601,86 +582,65 @@ private fun DownloadPanel(item: Item, show: Item?, fileId: String?, close: () ->
 // Seasons & episodes
 
 @Composable
-private fun Seasons(show: Item, detail: ItemDetail, play: (Item, Boolean) -> Unit, open: (DetailPanel) -> Unit) {
+private fun Seasons(show: Item, detail: ItemDetail, play: (Item, Boolean) -> Unit, menu: ItemMenuState) {
     val state = LocalAppState.current
+    val notices = LocalNotices.current
     val seasons = detail.children.orEmpty()
+    // The season of the next episode to watch, else the first regular one.
     val default = remember(seasons, detail.nextEpisode) {
         seasons.firstOrNull { it.id == detail.nextEpisode?.parentId } ?: seasons.firstOrNull { it.seasonNumber > 0 } ?: seasons.first()
     }
     var seasonId by rememberSaveable(show.id) { mutableStateOf<String?>(null) }
     val season = seasons.firstOrNull { it.id == seasonId } ?: default
-    val episodes = rememberLoaded<List<Item>>("season:${season.id}", state.refreshTick) { state.api?.item(season.id)?.children }
+    val at = seasons.indexOf(season)
+    val loaded = rememberLoaded<ItemDetail>("season:${season.id}", state.refreshTick) { state.api?.item(season.id) }
+    val episodes = loaded.value?.children
+    val m = rememberMenu()
     Column {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = PageGutter, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            items(seasons, key = { it.id }) { s ->
-                Chip(s.displayTitle, s.id == season.id, { seasonId = s.id }, Modifier.rememberFocus("season:${s.id}"))
+        Row(Modifier.padding(start = PageGutter - 9.dp, end = PageGutter), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (seasons.size > 1) {
+                SeasonName(season.displayTitle, { m.open = true }, Modifier.menuAnchor(m).rememberFocus("season:name"))
+                Menu(m) { seasons.forEach { s -> MenuRow(s.displayTitle, { m.open = false; seasonId = s.id }, selected = s.id == season.id, trailing = s.childCount?.toString()) } }
+            } else Words(season.displayTitle, 21.sp, Modifier.padding(start = 9.dp), heading = true)
+            if (episodes != null) Words("${episodes.size} episode${if (episodes.size == 1) "" else "s"}", 14.sp, color = Wren.secondary)
+            Spacer(Modifier.weight(1f))
+            if (seasons.size > 1) {
+                SmallRound(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Previous season", at > 0, Modifier.rememberFocus("season:prev")) { seasonId = seasons[at - 1].id }
+                SmallRound(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Next season", at < seasons.lastIndex, Modifier.rememberFocus("season:next")) { seasonId = seasons[at + 1].id }
             }
-            val eps = episodes.value.orEmpty()
-            if (detail.canDownload == true && eps.isNotEmpty()) {
-                item("download") {
-                    val missing = eps.filter { state.downloads.item(it.id) == null }
-                    Spacer(Modifier.width(12.dp))
-                    Chip(if (missing.isEmpty()) "Season Downloaded" else "Download Season", false, {
-                        missing.forEach { state.downloads.add(it, show, server = state.server?.name ?: "") }
-                    }, Modifier.rememberFocus("season:download"), icon = if (missing.isEmpty()) Icons.Rounded.DownloadDone else Icons.Rounded.Download)
+            if (detail.canDownload == true && !episodes.isNullOrEmpty()) {
+                val missing = episodes.filter { state.downloads.item(it.id) == null }
+                SmallRound(if (missing.isEmpty()) Icons.Rounded.DownloadDone else Icons.Rounded.Download, if (missing.isEmpty()) "Season downloaded" else "Download season", true, Modifier.rememberFocus("season:download")) {
+                    if (missing.isEmpty()) return@SmallRound
+                    missing.forEach { state.downloads.add(it, show, server = state.server?.name ?: "") }
+                    notices.show("Downloading ${missing.size} episode${if (missing.size == 1) "" else "s"}")
                 }
             }
         }
-        val eps = episodes.value
-        if (eps == null) Loading(Modifier.height(200.dp))
-        else EpisodeRow(eps, play) { open(DetailPanel.Episode(it)) }
+        if (episodes == null) Loading(Modifier.height(200.dp))
+        else androidx.compose.runtime.key(season.id) { EpisodeStrip(episodes, loaded.value?.upcoming.orEmpty(), detail.nextEpisode?.id, play, menu) }
     }
 }
 
 @Composable
-private fun EpisodeRow(episodes: List<Item>, play: (Item, Boolean) -> Unit, menu: (Item) -> Unit) {
-    val state = LocalAppState.current
-    // Start at the next episode to watch.
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = episodes.indexOfFirst { !it.isWatched }.coerceAtLeast(0))
-    LazyRow(
-        state = list,
-        contentPadding = PaddingValues(horizontal = PageGutter, vertical = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+private fun SmallRound(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    // Still takes the remote at either end, so stepping to the last season doesn't throw it elsewhere.
+    Press({ if (enabled) onClick() }, modifier, label = label, ring = false, grow = 1.06f) { focused ->
+        Box(Modifier.size(36.dp).background(if (focused) Wren.cream else Wren.cream.copy(alpha = 0.11f), CircleShape), contentAlignment = Alignment.Center) {
+            Symbol(icon, 22.dp, (if (focused) Wren.ink else Wren.cream).copy(alpha = if (enabled) 1f else 0.35f))
+        }
+    }
+}
+
+/** A season's episodes in a row, opened at the one that's next. */
+@Composable
+private fun EpisodeStrip(episodes: List<Item>, upcoming: List<UpcomingEpisode>, next: String?, play: (Item, Boolean) -> Unit, menu: ItemMenuState) {
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = episodes.indexOfFirst { it.id == next }.takeIf { it > 0 } ?: 0)
+    LazyRow(state = list, contentPadding = PaddingValues(start = PageGutter, end = PageGutter, top = 12.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         items(episodes, key = { it.id }) { ep ->
-            EpisodeCard(ep, state.downloads.item(ep.id), { play(ep, false) }, { menu(ep) }, Modifier.rememberFocus("ep:${ep.id}"))
+            EpisodeCard(ep, { play(ep, false) }, Modifier.rememberFocus("ep:${ep.id}"), tag = if (ep.id == next) "Next up" else null, onLongClick = { menu.open(ep) })
         }
-    }
-}
-
-@Composable
-private fun EpisodeCard(ep: Item, offline: OfflineItem?, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier = Modifier) {
-    val api = LocalAppState.current.api
-    var focused by remember { mutableStateOf(false) }
-    val width = 320.dp
-    Column(modifier.width(width)) {
-        ArtCard(onClick, Modifier.width(width).aspectRatio(16f / 9f).onFocusChanged { focused = it.hasFocus }, onLongClick) {
-            RemoteImage(api?.imageUrl(ep.stillPath, "w780"), Modifier.fillMaxSize())
-            ep.progress?.takeIf { it.position > 0 && !it.watched }?.let { ProgressStrip(it.fraction, Modifier.align(Alignment.BottomCenter)) }
-            Row(Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (offline != null) {
-                    Icon(if (offline.status == OfflineItem.Status.DONE) Icons.Rounded.DownloadDone else Icons.Rounded.Download, "Downloaded",
-                        Modifier.size(26.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape).padding(4.dp), tint = Color.White)
-                }
-                if (ep.isWatched) {
-                    Icon(Icons.Rounded.CheckCircle, "Watched", Modifier.size(26.dp).background(Wren.ember, CircleShape), tint = Color.White)
-                }
-            }
-        }
-        Column(Modifier.padding(top = 10.dp).alpha(if (focused) 1f else 0.8f)) {
-            Text("${ep.episodeNumber}. ${ep.title}", style = MaterialTheme.typography.titleSmall, color = Wren.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(ep.airDate?.takeIf { it.isNotEmpty() }, ep.runtimeMin?.takeIf { it > 0 }?.let { formatDuration(it * 60.0) }, ep.progress?.let(::timeLeft))
-                .joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Wren.secondary, maxLines = 1)
-            if (focused) {
-                ep.overview?.takeIf { it.isNotEmpty() }?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = Wren.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                }
-            }
-        }
+        itemsIndexed(upcoming, key = { _, e -> "up:${e.seasonNumber}:${e.episodeNumber}" }) { _, e -> UpcomingCard(e, Modifier.rememberFocus("up:${e.seasonNumber}:${e.episodeNumber}")) }
     }
 }
 
@@ -691,22 +651,16 @@ private fun CastShelf(cast: List<CastMember>) {
     val api = LocalAppState.current.api
     val nav = LocalNavigator.current
     Shelf("Cast") {
-        items(cast.take(20), key = { it.name + it.character }) { c ->
+        itemsIndexed(cast) { i, c ->
             var focused by remember { mutableStateOf(false) }
-            Column(Modifier.width(120.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                // Opens their page; without a TMDB id it's still focusable so the row scrolls with the remote.
-                ArtCard({ c.id?.let { nav.push(Route.Person(it, c.name)) } }, Modifier.size(110.dp).onFocusChanged { focused = it.hasFocus }.rememberFocus("cast:${c.name}"), shape = RoundedCornerShape(55.dp)) {
+            Column(Modifier.width(112.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                // Opens their page; without a TMDB id it still takes the remote, so the row scrolls.
+                ArtCard({ c.id?.let { nav.push(Route.Person(it, c.name)) } }, Modifier.size(96.dp).onFocusChanged { focused = it.hasFocus }.rememberFocus("cast:$i:${c.name}"), shape = CircleShape) {
                     RemoteImage(api?.imageUrl(c.profilePath, "w185"), Modifier.fillMaxSize().clip(CircleShape))
-                    if (c.profilePath == null) {
-                        Text(c.name.split(" ").mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString(""),
-                            style = MaterialTheme.typography.headlineSmall, color = Wren.secondary, modifier = Modifier.align(Alignment.Center))
-                    }
+                    if (c.profilePath == null) Words(c.name.split(" ").mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString(""), 24.sp, Modifier.align(Alignment.Center), heading = true, color = Wren.secondary)
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(c.name, style = MaterialTheme.typography.labelLarge, color = if (focused) Wren.text else Wren.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                c.character?.takeIf { it.isNotEmpty() }?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = Wren.tertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                Words(c.name, 14.5.sp, Modifier.padding(top = 8.dp), weight = FontWeight.Medium, color = if (focused) Wren.emberText else Wren.cream, lines = 1, align = TextAlign.Center)
+                c.character?.takeIf { it.isNotEmpty() }?.let { Words(it, 13.sp, color = Wren.secondary, lines = 1, align = TextAlign.Center) }
             }
         }
     }
@@ -715,47 +669,43 @@ private fun CastShelf(cast: List<CastMember>) {
 /** The studios that made it, as logos on light tiles; each opens the studio's page. */
 @Composable
 private fun StudioShelf(studios: List<Studio>) {
-    val api = LocalAppState.current.api
     val nav = LocalNavigator.current
     Shelf("Production") {
         items(studios, key = { it.id }) { s ->
-            ArtCard({ nav.push(Route.Studio(s.id, s.name)) }, Modifier.size(200.dp, 100.dp).rememberFocus("studio:${s.id}"), shape = RoundedCornerShape(12.dp)) {
-                Box(Modifier.fillMaxSize().background(Color(0xFFF2F2F4)).padding(horizontal = 20.dp, vertical = 16.dp), contentAlignment = Alignment.Center) {
-                    if (s.logoPath != null) {
-                        AsyncImage(api?.imageUrl(s.logoPath, "w300"), s.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                    } else {
-                        Text(s.name, style = MaterialTheme.typography.titleMedium, color = Color(0xFF1C1C1E), textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
+            ArtCard({ nav.push(Route.Studio(s.id, s.name)) }, Modifier.size(180.dp, 90.dp).rememberFocus("studio:${s.id}")) { StudioLogo(s, Modifier.fillMaxSize()) }
         }
+    }
+}
+
+/** A studio's logo on a light tile, or its name where there's no logo. */
+@Composable
+fun StudioLogo(s: Studio, modifier: Modifier = Modifier) {
+    val api = LocalAppState.current.api
+    Box(modifier.background(Color(0xFFF2F2F2)).padding(horizontal = 24.dp, vertical = 18.dp), contentAlignment = Alignment.Center) {
+        if (s.logoPath != null) AsyncImage(api?.imageUrl(s.logoPath, "w300"), s.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        else Words(s.name, 16.sp, weight = FontWeight.SemiBold, color = Color(0xFF1C1C1E), align = TextAlign.Center, lines = 2)
     }
 }
 
 @Composable
 private fun FileSection(files: List<MediaFileView>) {
     val state = LocalAppState.current
-    Column(Modifier.padding(horizontal = PageGutter).fillMaxWidth()) {
-        SectionTitle("Media")
-        files.first().info?.chapters?.size?.takeIf { it > 0 }?.let {
-            Text("$it chapters", style = MaterialTheme.typography.bodySmall, color = Wren.secondary)
+    // Nothing to press, but the remote has to be able to get here to read it.
+    Column(Modifier.padding(horizontal = PageGutter).fillMaxWidth().focusable()) {
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            SectionTitle("Media")
+            files.first().info?.chapters?.size?.takeIf { it > 0 }?.let { Words("$it chapters", 14.sp, color = Wren.secondary) }
         }
-        Spacer(Modifier.height(10.dp))
         files.forEach { f ->
-            Column(Modifier.padding(vertical = 6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Movie, null, Modifier.size(18.dp), tint = Wren.tertiary)
-                    Text(f.fileName.ifEmpty { f.label ?: "Stream" }, style = MaterialTheme.typography.bodyMedium, color = Wren.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                }
+            Column(Modifier.padding(top = 10.dp)) {
+                Words(f.fileName.ifEmpty { f.label ?: "Stream" }, 14.5.sp, weight = FontWeight.Medium, lines = 1)
                 val parts = listOfNotNull(
-                    fileSummary(f).ifEmpty { null },
+                    f.info?.video?.firstOrNull()?.let { v -> "${v.codec.uppercase()} ${v.width ?: 0}×${v.height ?: 0}${v.hdr?.let { " $it" } ?: ""}" },
+                    (f.info?.audio?.firstOrNull { it.default } ?: f.info?.audio?.firstOrNull())?.codecLabel,
+                    f.size.takeIf { it > 0 }?.let(::formatBytes),
                     if (f.streamId != null && state.isAdmin) f.release?.let { "Stream · $it" } ?: "Stream" else null,
                 )
-                if (parts.isNotEmpty()) Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Wren.secondary, maxLines = 1,
-                    modifier = Modifier.padding(start = 26.dp))
-                f.badges.takeIf { it.isNotEmpty() }?.let { b ->
-                    Row(Modifier.padding(start = 26.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) { b.forEach { Badge(it) } }
-                }
+                if (parts.isNotEmpty()) Words(parts.joinToString("   "), 13.sp, Modifier.padding(top = 2.dp), color = Wren.secondary, lines = 1)
             }
         }
     }

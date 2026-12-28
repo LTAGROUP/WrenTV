@@ -37,12 +37,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.wrentv.tv.data.Person
 import com.wrentv.tv.ui.CinematicBrowse
+import com.wrentv.tv.ui.CinematicPoster
+import com.wrentv.tv.ui.Words
 import com.wrentv.tv.ui.EmptyState
 import com.wrentv.tv.ui.Loading
 import com.wrentv.tv.ui.LocalAppState
@@ -68,11 +71,12 @@ fun PersonScreen(id: Int, name: String) {
     val ambient = LocalAmbient.current
     val page = rememberLoaded<Person>("person:$id") { state.api?.person(id) }
     val list = rememberLazyListState()
+    val menu = rememberItemMenu()
     val p = page.value
     val facts = p?.facts.orEmpty()
     val hero = HeroEntry(
         id = "person:$id", title = p?.name ?: name, backdrop = null, logo = null,
-        meta = facts, badges = emptyList(), overview = null, item = null,
+        meta = facts, overview = null, item = null,
     )
     // A biography too long for its card opens up into a page of its own to
     // read, over a plain background; a short one just grows in place.
@@ -122,7 +126,7 @@ fun PersonScreen(id: Int, name: String) {
                     row("row:${r.title}") {
                         Shelf(r.title, subtitle = "${r.credits.size}") {
                             items(r.credits.distinctBy { it.id }, key = { it.id }) { t ->
-                                TitleCard(t, Modifier.rememberFocus("person:$id:${r.title}:${t.id}"))
+                                TitleCard(t, Modifier.rememberFocus("person:$id:${r.title}:${t.id}"), width = CinematicPoster, onLongClick = { menu.open(t) })
                             }
                         }
                     }
@@ -139,11 +143,10 @@ fun PersonScreen(id: Int, name: String) {
 @Composable
 private fun Photo(p: Person) {
     val api = LocalAppState.current.api
-    Box(Modifier.size(130.dp, 195.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.06f))) {
+    Box(Modifier.size(130.dp, 195.dp).clip(RoundedCornerShape(12.dp)).background(Wren.cream.copy(alpha = 0.06f))) {
         RemoteImage(api?.imageUrl(p.profilePath, "w500"), Modifier.fillMaxSize())
         if (p.profilePath == null) {
-            Text(p.name.split(" ").mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString(""),
-                style = MaterialTheme.typography.headlineMedium, color = Wren.secondary, modifier = Modifier.align(Alignment.Center))
+            Words(p.name.split(" ").mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString(""), 28.sp, Modifier.align(Alignment.Center), heading = true, color = Wren.secondary)
         }
     }
 }
@@ -165,17 +168,16 @@ private fun About(p: Person, requester: FocusRequester, read: () -> Unit) {
                 modifier = Modifier.widthIn(max = 720.dp).focusRequester(requester).rememberFocus("person:${p.id}:bio", default = true),
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
                 colors = ClickableSurfaceDefaults.colors(
-                    containerColor = Color.White.copy(alpha = 0.06f), contentColor = Wren.text,
-                    focusedContainerColor = Color.White.copy(alpha = 0.16f), focusedContentColor = Wren.text,
+                    containerColor = Wren.cream.copy(alpha = 0.05f), contentColor = Wren.text,
+                    focusedContainerColor = Wren.cream.copy(alpha = 0.16f), focusedContentColor = Wren.text,
                 ),
                 scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
             ) {
                 Column(Modifier.padding(18.dp)) {
-                    Text("Biography", style = MaterialTheme.typography.titleSmall)
+                    Words("Biography", 16.sp, heading = true)
                     Text(bio, style = MaterialTheme.typography.bodyMedium, maxLines = if (open) 30 else 5, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 6.dp), onTextLayout = { if (!open && it.hasVisualOverflow) long = true })
-                    Text(if (open) "Select to show less" else "Select to read more", style = MaterialTheme.typography.labelSmall,
-                        color = Wren.secondary, modifier = Modifier.padding(top = 8.dp))
+                    Words(if (open) "Show less" else "Read more", 14.sp, Modifier.padding(top = 8.dp), weight = FontWeight.Medium, color = Wren.emberText)
                 }
             }
         }
@@ -188,9 +190,9 @@ private fun ReadingHeader(p: Person, first: String, requester: FocusRequester, c
     Row(Modifier.padding(horizontal = PageGutter, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
         Photo(p)
         Column(Modifier.widthIn(max = ReadingWidth)) {
-            Text(p.name, style = MaterialTheme.typography.headlineLarge, color = Wren.text)
-            if (p.facts.isNotEmpty()) Box(Modifier.padding(top = 6.dp)) { MetaLine(p.facts) }
-            Text("Biography", style = MaterialTheme.typography.titleSmall, color = Wren.secondary, modifier = Modifier.padding(top = 18.dp, start = 14.dp))
+            Words(p.name, 34.sp, heading = true)
+            if (p.facts.isNotEmpty()) Words(p.facts.joinToString(" · "), 15.sp, Modifier.padding(top = 4.dp), color = Wren.secondary)
+            Words("Biography", 16.sp, Modifier.padding(top = 18.dp, start = 14.dp), heading = true, color = Wren.secondary)
             BioText(p.id, 0, first, last = false, close, Modifier.focusRequester(requester))
         }
     }
@@ -223,7 +225,7 @@ private fun BioText(id: Int, index: Int, text: String, last: Boolean, close: () 
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Text(text, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 28.sp))
             if (last) {
-                Text("Select to show less", style = MaterialTheme.typography.labelSmall, color = Wren.secondary, modifier = Modifier.padding(top = 10.dp))
+                Words("Show less", 14.sp, Modifier.padding(top = 10.dp), weight = FontWeight.Medium, color = Wren.emberText)
             }
         }
     }

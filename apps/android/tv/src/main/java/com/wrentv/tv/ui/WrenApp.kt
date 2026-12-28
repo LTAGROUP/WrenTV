@@ -6,25 +6,15 @@ import android.content.ContextWrapper
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -38,37 +28,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.focusGroup
 import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.delay
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Icon
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Surface
-import androidx.tv.material3.Text
-import com.wrentv.tv.R
 import com.wrentv.tv.data.AppState
+import com.wrentv.tv.data.WatchNext
+import kotlinx.coroutines.launch
 import com.wrentv.tv.player.LivePlayerScreen
 import com.wrentv.tv.player.PlayerScreen
 import com.wrentv.tv.ui.screens.CollectionDetailScreen
 import com.wrentv.tv.ui.screens.WatchlistScreen
 import com.wrentv.tv.ui.screens.CalendarScreen
+import com.wrentv.tv.ui.screens.CatalogScreen
+import com.wrentv.tv.ui.screens.LibraryTitlesScreen
 import com.wrentv.tv.ui.screens.CollectionsScreen
 import com.wrentv.tv.ui.screens.ConnectScreen
 import com.wrentv.tv.ui.screens.DetailScreen
@@ -117,20 +95,31 @@ fun ReportScroll(grid: LazyGridState) {
 }
 
 /** Room at the top of a page for the floating bar. */
-val TopBarSpace = 96.dp
+val TopBarSpace = 84.dp
 
 @Composable
 fun WrenApp(state: AppState) {
-    val nav = remember { Navigator() }
+    // Someone else's pages start afresh.
+    val nav = remember(state.user?.id) { Navigator() }
     val notices = remember { Notices() }
+    val context = LocalContext.current.applicationContext
+    LaunchedEffect(state) {
+        state.onForgetViewer = {
+            PageCache.values.clear()
+            state.scope.launch { runCatching { WatchNext.clear(context) } }
+        }
+    }
     WrenTheme {
         CompositionLocalProvider(LocalAppState provides state, LocalNavigator provides nav, LocalNotices provides notices) {
             Box(Modifier.fillMaxSize().background(Wren.background)) {
                 when {
                     state.restoring -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Spinner() }
+                    // Asking who's watching: there's nothing behind it.
+                    state.profiles.waiting != null -> {}
                     state.user == null -> SignedOut(nav)
                     else -> Main(state, nav)
                 }
+                ProfileLayer(state, notices::show)
                 notices.Host()
             }
         }
@@ -240,6 +229,7 @@ private fun Main(state: AppState, nav: Navigator) {
         Box(Modifier.fillMaxSize().onFocusChanged { anyFocus = it.hasFocus }) {
             // Browsing pages take on the focused title's artwork.
             if (route == Route.Home || route == Route.Collections || route == Route.Calendar || route == Route.Movies || route == Route.Shows || route is Route.Library ||
+                route is Route.Catalog || route is Route.LibraryTitles || route is Route.GenreItems || route == Route.Search ||
                 route is Route.Hub || route is Route.Collection || route is Route.Watchlist || route is Route.Person || route is Route.Studio) {
                 AmbientBackdrop(route.key)
             }
@@ -253,7 +243,7 @@ private fun Main(state: AppState, nav: Navigator) {
                 Box(
                     Modifier.onFocusChanged { bar.focused = it.hasFocus }
                         .graphicsLayer { alpha = shown; translationY = -(1 - shown) * size.height / 2 },
-                ) { TopBar(state, nav, page) }
+                ) { TopMenu(state, nav, page) }
             }
             Screensaver(allowed = route !is Route.Player && route !is Route.LivePlayer && route !is Route.Trailer)
         }
@@ -264,6 +254,8 @@ private fun Main(state: AppState, nav: Navigator) {
 private fun Page(route: Route) {
     when (route) {
         Route.Home -> HomeScreen()
+        is Route.Catalog -> CatalogScreen(route.type)
+        is Route.LibraryTitles -> LibraryTitlesScreen(route.id)
         Route.Movies -> KindScreen("movie")
         Route.Shows -> KindScreen("show")
         Route.Collections -> CollectionsScreen()
@@ -286,96 +278,5 @@ private fun Page(route: Route) {
         is Route.Trailer -> TrailerScreen(route.youtubeKey, route.title)
         is Route.Player -> PlayerScreen(route.target)
         is Route.LivePlayer -> LivePlayerScreen(route.channelId, route.group, route.ids)
-    }
-}
-
-/** The floating bar of pages along the top, like the TV app's. */
-@Composable
-private fun TopBar(state: AppState, nav: Navigator, page: FocusRequester) {
-    val tabs = buildList {
-        add(Route.Home to "Home")
-        if (state.canStream) {
-            // Everything plays, so there are no libraries to pick from: just movies and shows.
-            add(Route.Movies to "Movies")
-            add(Route.Shows to "TV Shows")
-        } else state.libraries.forEach { add(Route.Library(it.id) to it.name) }
-        if (state.liveTv) add(Route.LiveTv to "Live TV")
-        add(Route.Collections to "Collections")
-        add(Route.Calendar to "Calendar")
-        add(Route.Watchlist to "Watchlist")
-        // Downloads and Settings are behind the avatar.
-    }
-    // Coming up from a page lands on the current tab, not whichever is nearest.
-    val current = remember { FocusRequester() }
-    fun mark(r: Route) = if (nav.tab == r) Modifier.focusRequester(current) else Modifier
-    Box(
-        Modifier.fillMaxWidth().height(TopBarSpace)
-            .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.65f), 1f to Color.Transparent))
-            .focusProperties { onEnter = { runCatching { current.requestFocus() } } }
-            // The page sits behind the bar, so a plain search for something
-            // below finds nothing: Down hands focus to the page outright.
-            .onPreviewKeyEvent {
-                it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown && runCatching { page.requestFocus() }.getOrDefault(false)
-            }
-            .focusGroup(),
-    ) {
-        // Logo, pages, avatar side by side: the pages centre in the space between, so they never run into the logo.
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = PageGutter),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Image(painterResource(com.wrentv.core.R.drawable.lockup), contentDescription = "Wren TV", modifier = Modifier.height(30.dp))
-            Box(Modifier.weight(1f).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-                Row(
-                    // Many libraries don't all fit: the bar scrolls to the focused one.
-                    Modifier.background(Color.White.copy(alpha = 0.08f), CircleShape).clip(CircleShape).horizontalScroll(rememberScrollState()).padding(5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TabItem(selected = nav.tab == Route.Search, onClick = { nav.select(Route.Search) }, key = "tab:search", modifier = mark(Route.Search)) {
-                        Icon(Icons.Rounded.Search, "Search", Modifier.size(22.dp))
-                    }
-                    tabs.forEach { (r, label) ->
-                        TabItem(selected = nav.tab == r, onClick = { nav.select(r) }, key = "tab:${r.key}", modifier = mark(r)) {
-                            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                        }
-                    }
-                }
-            }
-            val name = state.user?.displayName?.ifEmpty { state.user?.username } ?: ""
-            TabItem(
-                selected = nav.tab == Route.Settings, onClick = { nav.select(Route.Settings) }, key = "tab:settings",
-                modifier = mark(Route.Settings), circle = true,
-            ) {
-                Text(name.take(1).uppercase().ifEmpty { "?" }, style = MaterialTheme.typography.titleMedium)
-            }
-        }
-    }
-}
-
-@Composable
-private fun TabItem(
-    selected: Boolean,
-    onClick: () -> Unit,
-    key: String,
-    modifier: Modifier = Modifier,
-    circle: Boolean = false,
-    content: @Composable () -> Unit,
-) {
-    val nav = LocalNavigator.current
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(42.dp).then(if (circle) Modifier.width(42.dp) else Modifier)
-            .onFocusChanged { if (it.isFocused) nav.focus["topbar"] = key },
-        shape = ClickableSurfaceDefaults.shape(CircleShape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) Color.White.copy(alpha = 0.18f) else if (circle) Wren.ember else Color.Transparent,
-            contentColor = if (selected || circle) Wren.text else Wren.secondary,
-            focusedContainerColor = Color.White,
-            focusedContentColor = Color.Black,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
-    ) {
-        Box(Modifier.fillMaxHeight().then(if (circle) Modifier.fillMaxWidth() else Modifier.padding(horizontal = 11.dp)), contentAlignment = Alignment.Center) { content() }
     }
 }

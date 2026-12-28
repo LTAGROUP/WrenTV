@@ -4,6 +4,7 @@ import com.wrentv.tv.ui.screens.heroEntry
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -30,7 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,10 +101,7 @@ class Notices {
             if (serial == s) text = null
         }
         Box(Modifier.fillMaxSize().padding(bottom = 48.dp), contentAlignment = Alignment.BottomCenter) {
-            Text(
-                t, style = MaterialTheme.typography.titleMedium, color = Wren.text,
-                modifier = Modifier.background(Wren.surfaceHigh, RoundedCornerShape(14.dp)).padding(horizontal = 26.dp, vertical = 14.dp),
-            )
+            Words(t, 15.5.sp, Modifier.background(Wren.raisedHigh, CircleShape).border(1.dp, Color.White.copy(alpha = 0.1f), CircleShape).padding(horizontal = 22.dp, vertical = 11.dp), weight = FontWeight.Medium, align = TextAlign.Center)
         }
     }
 }
@@ -251,27 +249,27 @@ fun ArtCard(
     shape: RoundedCornerShape = cardShape,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val at = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = modifier,
+        modifier = modifier.onGloballyPositioned { at[0] = it }.onFocusChanged { if (it.hasFocus) FocusedCard.at = at[0] },
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = Wren.surface, focusedContainerColor = Wren.surface),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.07f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
         border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(3.dp, Wren.cream), inset = 0.dp, shape = shape)),
         content = content,
     )
 }
 
-/** Card text that brightens with focus. */
+/** A card's lines under its artwork, which brighten with focus. [coming] says when it can be watched, for what can't be yet. */
 @Composable
-fun CardCaption(title: String, subtitle: String?, focused: Boolean, width: Dp) {
-    val a by animateFloatAsState(if (focused) 1f else 0.75f, label = "caption")
-    Column(Modifier.width(width).padding(top = 10.dp).alpha(a)) {
-        Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Wren.text)
-        if (!subtitle.isNullOrEmpty()) {
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Wren.secondary)
-        }
+fun CardCaption(title: String, subtitle: String?, focused: Boolean, width: Dp, coming: String? = null) {
+    val a by animateFloatAsState(if (focused) 1f else 0.82f, label = "caption")
+    Column(Modifier.width(width).padding(top = 9.dp).alpha(a)) {
+        Words(title, 14.5.sp, weight = FontWeight.Medium, lines = 1)
+        if (coming != null) Words(coming, 13.sp, color = Wren.emberText, lines = 1)
+        else if (!subtitle.isNullOrEmpty()) Words(subtitle, 13.sp, color = Wren.secondary, lines = 1)
     }
 }
 
@@ -284,7 +282,7 @@ fun PosterCard(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier, w
             RemoteImage(api?.imageUrl(item.posterPath), Modifier.fillMaxSize())
             if (item.posterPath == null) PlaceholderTitle(item.displayTitle)
             if (item.inProgress) item.progress?.let { ProgressStrip(it.fraction, Modifier.align(Alignment.BottomCenter)) }
-            if (item.isWatched) WatchedMark(Modifier.align(Alignment.TopEnd))
+            if (item.isWatched) WatchedTick(Modifier.align(Alignment.TopEnd).padding(7.dp))
             else item.unwatchedCount?.takeIf { it > 0 }?.let { CountBadge(it, Modifier.align(Alignment.TopEnd)) }
         }
         val sub = when {
@@ -297,7 +295,7 @@ fun PosterCard(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier, w
 }
 
 @Composable
-fun LandscapeCard(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp = 300.dp, onLongClick: (() -> Unit)? = null) {
+fun LandscapeCard(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp = 280.dp, onLongClick: (() -> Unit)? = null) {
     val api = LocalAppState.current.api
     var focused by remember { mutableStateOf(false) }
     Column(modifier.width(width)) {
@@ -306,29 +304,34 @@ fun LandscapeCard(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier
             item.progress?.takeIf { it.position > 0 && !it.watched }?.let { ProgressStrip(it.fraction, Modifier.align(Alignment.BottomCenter)) }
         }
         val left = item.progress?.let(::timeLeft)
-        if (item.kind == "episode") {
-            CardCaption(item.showTitle ?: item.title, listOfNotNull("${item.episodeLabel} · ${item.title}", left).joinToString(" · "), focused, width)
-        } else {
-            CardCaption(item.title, listOfNotNull(item.year?.toString(), left).joinToString(" · "), focused, width)
-        }
+        val what = if (item.kind == "episode") "${item.episodeLabel} · ${item.title}" else item.year?.toString()
+        CardCaption(item.showTitle ?: item.title, listOfNotNull(what, left).joinToString(" · "), focused, width)
     }
 }
 
 /** The last card of a shelf that shows only some of a page: opens it all. */
 @Composable
-fun SeeAllCard(onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp = 150.dp) {
-    var focused by remember { mutableStateOf(false) }
+fun MoreCard(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp = 150.dp) {
     Column(modifier.width(width)) {
-        ArtCard(onClick, Modifier.width(width).aspectRatio(2f / 3f).onFocusChanged { focused = it.hasFocus }) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.align(Alignment.Center).size(36.dp), tint = Wren.secondary)
+        ArtCard(onClick, Modifier.width(width).aspectRatio(2f / 3f)) {
+            Column(Modifier.fillMaxSize().background(Wren.cream.copy(alpha = 0.07f)).padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
+                Symbol(Icons.AutoMirrored.Rounded.ArrowForward, 28.dp)
+                Words(label, 14.5.sp, weight = FontWeight.Medium, lines = 3, align = TextAlign.Center)
+            }
         }
-        CardCaption("See all", null, focused, width)
     }
 }
 
+@Composable
+fun SeeAllCard(onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp = 150.dp) = MoreCard("View all", onClick, modifier, width)
+
+/** When a film that isn't out at home yet will be. */
+fun comingLine(day: String?): String = com.wrentv.tv.data.comingDay(day)?.let { "At home $it" } ?: "Coming soon"
+
 /** A TMDB title: opens the library item when the server has it; with streaming on, anything opens to play. */
 @Composable
-fun TitleCard(title: TitleView, modifier: Modifier = Modifier, rank: Int? = null, width: Dp = 150.dp) {
+fun TitleCard(title: TitleView, modifier: Modifier = Modifier, rank: Int? = null, width: Dp = 150.dp, onLongClick: (() -> Unit)? = null) {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
     val notices = LocalNotices.current
@@ -349,31 +352,25 @@ fun TitleCard(title: TitleView, modifier: Modifier = Modifier, rank: Int? = null
                 when {
                     item != null -> nav.push(Route.Detail(item.id, item))
                     state.canStream -> nav.push(Route.StreamTitle(title.tmdbId, title.mediaType, title.title, title))
-                    else -> notices.show("${title.title} isn't on this server.")
+                    else -> notices.show("${title.title} isn’t on this server")
                 }
             },
             modifier = Modifier.width(width).aspectRatio(2f / 3f).onFocusChanged { focused = it.hasFocus }.ambient(title.backdropPath ?: title.item?.backdropPath) { title.heroEntry() },
+            onLongClick = onLongClick.takeIf { !missing },
         ) {
-            RemoteImage(state.api?.imageUrl(title.posterPath), Modifier.fillMaxSize().alpha(if (missing) 0.6f else 1f))
+            RemoteImage(state.api?.imageUrl(title.posterPath), Modifier.fillMaxSize().alpha(if (missing) 0.8f else 1f))
             if (title.posterPath == null) PlaceholderTitle(title.title)
-            if (rank != null) {
-                Text(
-                    "$rank", style = MaterialTheme.typography.labelLarge, color = Color.White,
-                    modifier = Modifier.padding(8.dp).background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-            }
+            if (rank != null) Words("$rank", 12.5.sp, Modifier.padding(6.dp).background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(5.dp)).padding(horizontal = 7.dp, vertical = 2.dp), weight = FontWeight.Bold, color = Color.White)
             if (missing) {
-                Text(
-                    "NOT IN LIBRARY", style = MaterialTheme.typography.labelSmall, color = Color.White, textAlign = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.7f)).padding(vertical = 5.dp),
-                )
+                Words("Not in library", 12.sp, Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.7f)).padding(vertical = 4.dp), weight = FontWeight.SemiBold, color = Color.White, align = TextAlign.Center)
             } else {
                 val p = title.item?.progress
                 if (p != null && title.item?.inProgress == true) ProgressStrip(p.fraction, Modifier.align(Alignment.BottomCenter))
             }
-            if (title.item == null && title.watched) WatchedMark(Modifier.align(Alignment.TopEnd))
+            if (title.item?.isWatched == true || title.item == null && title.watched) WatchedTick(Modifier.align(Alignment.TopEnd).padding(7.dp))
         }
-        CardCaption(title.title, title.roleLine ?: title.year?.toString(), focused, width)
+        CardCaption(title.title, listOfNotNull(title.role?.takeIf { it.isNotEmpty() }, title.year?.toString()).joinToString(" · "), focused, width,
+            coming = if (title.coming) comingLine(title.availableOn) else null)
     }
 }
 
@@ -386,14 +383,6 @@ private fun BoxScope.PlaceholderTitle(title: String) {
 }
 
 @Composable
-private fun WatchedMark(modifier: Modifier) {
-    Icon(
-        Icons.Rounded.CheckCircle, contentDescription = "Watched", tint = Color.White,
-        modifier = modifier.padding(8.dp).size(26.dp).background(Wren.ember, CircleShape),
-    )
-}
-
-@Composable
 private fun CountBadge(n: Int, modifier: Modifier) {
     Text(
         "$n", style = MaterialTheme.typography.labelMedium, color = Color.White,
@@ -401,12 +390,11 @@ private fun CountBadge(n: Int, modifier: Modifier) {
     )
 }
 
-/** Playback progress as a thin bar floating over the bottom of artwork. */
+/** Playback progress along the bottom of artwork. */
 @Composable
 fun ProgressStrip(fraction: Double, modifier: Modifier = Modifier) {
-    // A dark track and ember fill, so it still shows on bright artwork (white on white disappeared).
-    Box(modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp).height(5.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.toFloat().coerceIn(0.03f, 1f)).background(Wren.ember))
+    Box(modifier.fillMaxWidth().height(4.dp).background(Color.Black.copy(alpha = 0.45f))) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.toFloat().coerceIn(0.02f, 1f)).background(Wren.ember))
     }
 }
 
@@ -433,8 +421,8 @@ fun Shelf(title: String, modifier: Modifier = Modifier, subtitle: String? = null
             // When the page scrolls a shelf into view, its first screenful of
             // cards is composed ahead of time instead of all in one frame.
             state = state ?: rememberLazyListState(prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 8) }),
-            contentPadding = PaddingValues(horizontal = PageGutter, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            contentPadding = PaddingValues(start = PageGutter, end = PageGutter, top = 12.dp, bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             content = content,
         )
     }
@@ -444,8 +432,8 @@ fun Shelf(title: String, modifier: Modifier = Modifier, subtitle: String? = null
 @Composable
 fun ShelfTitle(title: String, subtitle: String? = null) {
     Row(Modifier.padding(horizontal = PageGutter), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(title, style = MaterialTheme.typography.headlineSmall, color = Wren.text)
-        if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Wren.secondary)
+        Words(title, 19.sp, heading = true, lines = 1)
+        if (subtitle != null) Words(subtitle, 14.sp, Modifier.padding(bottom = 1.dp), color = Wren.secondary, lines = 1)
     }
 }
 
@@ -528,8 +516,6 @@ fun formatBytes(b: Long): String {
     return if (v >= 100) "%.0f %s".format(v, units[i]) else "%.1f %s".format(v, units[i])
 }
 
-/** Bold headline text for section titles inside pages. */
+/** A heading for a section inside a page. */
 @Composable
-fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold), color = Wren.text, modifier = modifier)
-}
+fun SectionTitle(text: String, modifier: Modifier = Modifier) = Words(text, 19.sp, modifier, heading = true)

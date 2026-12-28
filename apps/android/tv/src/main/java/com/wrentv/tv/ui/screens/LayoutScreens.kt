@@ -1,11 +1,7 @@
 package com.wrentv.tv.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,7 +13,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
@@ -30,20 +25,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Icon
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
-import coil3.compose.AsyncImage
 import com.wrentv.tv.data.HubCard
 import com.wrentv.tv.data.HubPage
 import com.wrentv.tv.data.LayoutPage
@@ -56,6 +40,16 @@ import com.wrentv.tv.ui.CinematicPoster
 import com.wrentv.tv.ui.CinematicScope
 import com.wrentv.tv.ui.EmptyState
 import com.wrentv.tv.ui.LandscapeCard
+import com.wrentv.tv.ui.MoreCard
+import com.wrentv.tv.ui.ServiceFace
+import com.wrentv.tv.ui.Symbol
+import com.wrentv.tv.ui.Words
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalContext
 import com.wrentv.tv.ui.Loading
 import com.wrentv.tv.ui.LocalAppState
 import com.wrentv.tv.ui.LocalNavigator
@@ -76,12 +70,15 @@ import kotlinx.coroutines.flow.first
 /** How many of a page's rows load at a time. */
 private const val PageRows = 6
 
+/** Everything behind a page's rows, which the first tile of its Browse row opens. */
+class Browse(val label: String, val route: Route)
+
 /**
  * A page made of the server's layout rows: Home, Movies, TV Shows or a
  * library. Servers from before layouts answer 404, and get [fallback].
  */
 @Composable
-fun LayoutPageScreen(scope: String, label: String? = null, fallback: @Composable () -> Unit) {
+fun LayoutPageScreen(scope: String, label: String? = null, browse: Browse? = null, fallback: @Composable () -> Unit) {
     val state = LocalAppState.current
     var unsupported by remember(scope) { mutableStateOf(false) }
     if (unsupported) {
@@ -114,14 +111,24 @@ fun LayoutPageScreen(scope: String, label: String? = null, fallback: @Composable
         page.value = merged
         PageCache.values[key] = merged
     }
-    // Until a title takes focus (the page opens with the top bar focused), the hero shows the first.
-    val first = p?.rows?.firstNotNullOfOrNull { r ->
-        r.items?.firstOrNull()?.heroEntry() ?: r.titles?.firstOrNull()?.heroEntry() ?: r.hubs?.firstOrNull()?.heroEntry()
-    }
-    CinematicBrowse(list, fallback = first, label = label) {
+    val home = scope == "home"
+    if (home) PlayNextRow(p?.rows?.firstOrNull { it.id == "continue" }?.items ?: if (p != null) emptyList() else null)
+    val slides = remember(p?.rows?.firstOrNull()?.id, p?.rows?.map { it.id to (it.titles?.firstOrNull()?.id ?: it.items?.firstOrNull()?.id) }) { if (home && p != null) heroSlides(p) else emptyList() }
+    // Until a title takes focus, the hero shows the first.
+    val first = p?.rows?.filter { it.id != "continue" }?.firstNotNullOfOrNull { r ->
+        r.titles?.firstOrNull { it.backdropPath != null }?.heroEntry() ?: r.items?.firstOrNull { it.backdropPath != null }?.heroEntry()
+    } ?: p?.rows?.firstOrNull()?.items?.firstOrNull()?.heroEntry()
+    CinematicBrowse(list, fallback = if (home) slides.firstOrNull() ?: first else first, label = if (home) null else label,
+        top = if (slides.isNotEmpty()) ({ HomeHero(slides) }) else null) {
         when {
             p != null -> {
-                layoutRows(scope, p.rows, menu)
+                // A page's genres sit beside the tile that opens everything.
+                val genres = if (browse == null) null else p.rows.firstOrNull { it.id.startsWith("category:genres:") }
+                val shown = p.rows.filter { it.id != genres?.id }
+                val start = if (shown.firstOrNull()?.id == "continue") 1 else 0
+                layoutRows(scope, shown.take(start), menu)
+                if (browse != null) row("browse") { BrowseRow(scope, browse, genres?.hubs.orEmpty(), posters(p)) }
+                layoutRows(scope, shown.drop(start), menu)
                 if (p.nextOffset != null) extra("more") {
                     Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) { Spinner() }
                 }
@@ -139,7 +146,60 @@ fun LayoutPageScreen(scope: String, label: String? = null, fallback: @Composable
 
 /** Movies or TV Shows when the server streams: its layout rows. */
 @Composable
-fun KindScreen(type: String) = LayoutPageScreen(if (type == "show") "shows" else "movies") { CatalogScreen(type) }
+fun KindScreen(type: String) = LayoutPageScreen(if (type == "show") "shows" else "movies", if (type == "show") "TV Shows" else "Movies",
+    Browse(if (type == "show") "All TV Shows" else "All Movies", Route.Catalog(type))) { CatalogScreen(type) }
+
+/** Home opens on what's being watched, then what's trending. */
+private fun heroSlides(p: LayoutPage): List<HeroEntry> {
+    val out = mutableListOf<HeroEntry>()
+    p.rows.firstOrNull { it.id == "continue" }?.items?.firstOrNull { it.backdropPath != null }?.let { out += it.heroEntry() }
+    val titled = p.rows.firstOrNull { it.id == "trending" } ?: p.rows.firstOrNull { (it.titles?.size ?: 0) > 2 }
+    val picks = titled?.titles.orEmpty().filter { it.backdropPath != null }.map { it.heroEntry() }.ifEmpty {
+        p.rows.filter { it.id != "continue" }.flatMap { it.items.orEmpty() }.filter { it.backdropPath != null }.map { it.heroEntry() }
+    }
+    for (e in picks) if (out.size < 6 && out.none { it.title == e.title }) out += e
+    return out
+}
+
+/** A few posters from the page, for the tile that opens everything. */
+private fun posters(p: LayoutPage): List<String> = p.rows.filter { it.id != "continue" }
+    .flatMap { r -> r.titles.orEmpty().mapNotNull { it.posterPath } + r.items.orEmpty().mapNotNull { it.posterPath } }.distinct().take(5)
+
+/** Everything, then each genre. */
+@Composable
+private fun BrowseRow(page: String, browse: Browse, genres: List<HubCard>, posters: List<String>) {
+    val nav = LocalNavigator.current
+    val api = LocalAppState.current.api
+    Shelf("Browse") {
+        item("all") {
+            ArtCard({ nav.push(browse.route) }, Modifier.rememberFocus("$page:browse:all").width(260.dp).height(HubHeight), shape = RoundedCornerShape(12.dp)) {
+                Box(Modifier.fillMaxSize().background(Wren.surfaceHigh))
+                Row(Modifier.align(Alignment.Center).requiredSize(330.dp, 200.dp).rotate(-8f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    posters.forEachIndexed { i, path -> RemoteImage(api?.imageUrl(path), Modifier.padding(top = if (i % 2 == 1) 22.dp else 0.dp).size(58.dp, 178.dp).clip(RoundedCornerShape(6.dp))) }
+                }
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Wren.background.copy(alpha = 0.25f), Wren.background.copy(alpha = 0.9f)))))
+                Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 14.dp, end = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Words(browse.label, 17.sp, Modifier.weight(1f), heading = true, lines = 1)
+                    Symbol(Icons.AutoMirrored.Rounded.KeyboardArrowRight, 22.dp)
+                }
+            }
+        }
+        items(genres, key = { it.id }) { hub -> HubTile(hub, modifier = Modifier.rememberFocus("$page:genre:${hub.id}")) { nav.push(Route.Hub(hub.id, hub.name)) } }
+    }
+}
+
+/** Mirrors Continue Watching onto the TV's own Play Next row. */
+@Composable
+fun PlayNextRow(items: List<com.wrentv.tv.data.Item>?) {
+    val state = LocalAppState.current
+    val context = LocalContext.current
+    LaunchedEffect(items) {
+        val api = state.api ?: return@LaunchedEffect
+        if (items != null) com.wrentv.tv.data.WatchNext.sync(context, api, items)
+    }
+}
+
+private val HubHeight = 112.dp
 
 /** A hub: a genre, a streaming service or an admin's own, as shelves. */
 @Composable
@@ -171,7 +231,7 @@ private fun hubLabel(kind: String) = when (kind) {
 
 fun HubCard.heroEntry() = HeroEntry(
     id = "hub:$id", title = name, backdrop = backdropPath, logo = null,
-    meta = listOf(hubLabel(kind)), badges = emptyList(), overview = tagline, item = null,
+    meta = listOf(hubLabel(kind)), overview = tagline, item = null,
 )
 
 /** The server's rows, each drawn the way its kind asks. */
@@ -184,7 +244,7 @@ fun CinematicScope.layoutRows(page: String, rows: List<LayoutRow>, menu: ItemMen
                 when (row.kind) {
                     "landscape" -> items(row.items.orEmpty(), key = { it.id }) { item ->
                         LandscapeCard(item, { nav.play(item.playTarget()) }, Modifier.rememberFocus("$key:${item.id}"), width = CinematicLandscape,
-                            onLongClick = { menu.open(item) })
+                            onLongClick = { menu.open(item, continuing = row.id == "continue") })
                     }
                     "hubs" -> items(row.hubs.orEmpty(), key = { it.id }) { hub ->
                         HubTile(hub, logos = row.style == "logos", modifier = Modifier.rememberFocus("$key:${hub.id}")) {
@@ -192,14 +252,14 @@ fun CinematicScope.layoutRows(page: String, rows: List<LayoutRow>, menu: ItemMen
                         }
                     }
                     "titles" -> itemsIndexed(row.titles.orEmpty(), key = { _, t -> t.id }) { i, t ->
-                        TitleCard(t, Modifier.rememberFocus("$key:${t.id}"), rank = if (row.ranked && i < 10) i + 1 else null, width = CinematicPoster)
+                        TitleCard(t, Modifier.rememberFocus("$key:${t.id}"), rank = if (row.ranked && i < 10) i + 1 else null, width = CinematicPoster, onLongClick = { menu.open(t) })
                     }
                     else -> {
                         items(row.items.orEmpty(), key = { it.id }) { item ->
                             PosterCard(item, { nav.push(Route.Detail(item.id, item)) }, Modifier.rememberFocus("$key:${item.id}"), width = CinematicPoster,
                                 onLongClick = { menu.open(item, onWatchlist = row.id == "watchlist") })
                         }
-                        items(row.missing.orEmpty(), key = { "m:${it.id}" }) { t -> TitleCard(t, Modifier.rememberFocus("$key:m:${t.id}"), width = CinematicPoster) }
+                        items(row.missing.orEmpty(), key = { "m:${it.id}" }) { t -> TitleCard(t, Modifier.rememberFocus("$key:m:${t.id}"), width = CinematicPoster, onLongClick = { menu.open(t) }) }
                     }
                 }
                 // A collection's or hub's row leads to the rest of it: all of
@@ -207,75 +267,24 @@ fun CinematicScope.layoutRows(page: String, rows: List<LayoutRow>, menu: ItemMen
                 val c = row.collection
                 val hub = row.hubId
                 if (c != null) item("more") {
-                    MoreCard(if (row.more) "View all" else "Open collection", Modifier.rememberFocus("$key:more")) { nav.push(Route.Collection(c)) }
+                    MoreCard(if (row.more) "View all" else "Open collection", { nav.push(Route.Collection(c)) }, Modifier.rememberFocus("$key:more"), CinematicPoster)
                 }
-                else if (hub != null) item("more") { MoreCard("Open ${row.title}", Modifier.rememberFocus("$key:more")) { nav.push(Route.Hub(hub, row.title)) } }
+                else if (hub != null) item("more") { MoreCard("Open ${row.title}", { nav.push(Route.Hub(hub, row.title)) }, Modifier.rememberFocus("$key:more"), CinematicPoster) }
             }
         }
     }
 }
 
-/** A hub's tile: its artwork with the name over it, or a service's icon and name. */
+/** A hub's tile: its artwork with the name over it, or a service in its own colour. */
 @Composable
-fun HubTile(hub: HubCard, logos: Boolean, modifier: Modifier = Modifier, width: Dp = CinematicLandscape, onClick: () -> Unit) {
+fun HubTile(hub: HubCard, logos: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val api = LocalAppState.current.api
-    val color = hub.color?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() }
-    ArtCard(onClick, modifier.width(width).aspectRatio(16f / 9f).ambient(hub.backdropPath) { hub.heroEntry() }) {
-        if (logos && hub.logoPath != null) {
-            ServiceFace(hub.name, color, api?.imageUrl(hub.logoPath, "w300"), 15.sp)
-        } else {
-            RemoteImage(api?.imageUrl(hub.backdropPath, "w780"), Modifier.fillMaxSize())
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.3f to Color.Transparent, 1f to (color ?: Color.Black).copy(alpha = 0.85f))))
-            Text(
-                hub.name, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = Color.White,
-                textAlign = TextAlign.Start, maxLines = 2,
-                modifier = Modifier.align(Alignment.BottomStart).padding(14.dp),
-            )
-        }
-    }
-}
-
-/** The card at the end of a row that opens the whole of it. */
-@Composable
-private fun MoreCard(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Column(modifier.width(CinematicPoster)) {
-        ArtCard(onClick, Modifier.width(CinematicPoster).aspectRatio(2f / 3f)) {
-            Column(Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.width(32.dp).height(32.dp), tint = Wren.text)
-                Spacer(Modifier.height(10.dp))
-                Text(label, style = MaterialTheme.typography.titleSmall, color = Wren.text, textAlign = TextAlign.Center, maxLines = 2)
-            }
-        }
-    }
-}
-
-/**
- * A streaming service's tile face: its icon, ringed so it stands off any
- * colour, over its name on a dark wash of its colour. The same for every
- * service, on every app.
- */
-@Composable
-private fun ServiceFace(name: String, tint: Color?, logo: String?, fontSize: TextUnit) {
-    val ink = Color(0xFF0C0B10)
-    androidx.compose.foundation.layout.BoxWithConstraints(
-        Modifier.fillMaxSize()
-            .background(tint ?: Color(0xFF3A3640))
-            .background(Brush.linearGradient(listOf(ink.copy(alpha = 0.45f), ink.copy(alpha = 0.84f))))
-            .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.08f), 0.6f to Color.Transparent)),
-        contentAlignment = Alignment.Center,
-    ) {
-        val side = maxHeight * 0.46f
-        val gap = maxHeight * 0.07f
-        val shape = RoundedCornerShape(side * 0.22f)
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            RemoteImage(
-                logo,
-                Modifier.size(side).shadow(side * 0.12f, shape).clip(shape).border(1.dp, Color.White.copy(alpha = 0.22f), shape),
-                ContentScale.Crop,
-            )
-            Spacer(Modifier.height(gap))
-            Text(name, color = Color.White.copy(alpha = 0.94f), fontSize = fontSize, fontWeight = FontWeight.SemiBold, maxLines = 1,
-                modifier = Modifier.padding(horizontal = 10.dp))
+    ArtCard(onClick, modifier.width(200.dp).height(HubHeight).ambient(hub.backdropPath) { hub.heroEntry() }, shape = RoundedCornerShape(12.dp)) {
+        if (logos && hub.logoPath != null) ServiceFace(hub.name, hub.color, api?.imageUrl(hub.logoPath, "w500"), HubHeight, Modifier.fillMaxSize())
+        else {
+            RemoteImage(api?.imageUrl(hub.backdropPath, "w500"), Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Wren.background.copy(alpha = 0.1f), Wren.background.copy(alpha = 0.82f)))))
+            Words(hub.name, 17.sp, Modifier.align(Alignment.BottomStart).padding(horizontal = 14.dp, vertical = 10.dp), heading = true, lines = 2)
         }
     }
 }

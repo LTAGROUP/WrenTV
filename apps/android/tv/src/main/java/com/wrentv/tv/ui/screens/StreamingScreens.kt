@@ -2,15 +2,12 @@ package com.wrentv.tv.ui.screens
 
 import androidx.compose.foundation.background
 import com.wrentv.tv.ui.RemoteImage
+import com.wrentv.tv.ui.HeroScrim
+import com.wrentv.tv.ui.Words
+import androidx.compose.ui.unit.sp
 import com.wrentv.tv.ui.PageGutter
 import com.wrentv.tv.data.TitleView
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -83,24 +80,13 @@ fun StreamTitleScreen(route: Route.StreamTitle) {
 private fun OpeningPreview(t: TitleView) {
     val state = LocalAppState.current
     Box(Modifier.fillMaxSize()) {
-        RemoteImage(state.api?.imageUrl(t.backdropPath, "w1280"), Modifier.fillMaxSize())
-        Box(
-            Modifier.fillMaxSize()
-                .background(Brush.verticalGradient(0f to Color.Transparent, 0.45f to Color.Black.copy(alpha = 0.55f), 0.8f to Wren.background))
-                .background(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.85f), 0.6f to Color.Transparent)),
-        )
-        Column(Modifier.padding(start = PageGutter, end = PageGutter, top = 150.dp).width(820.dp)) {
-            Text(t.title, style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold), color = Wren.text,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(14.dp))
-            MetaLine(listOfNotNull(t.year?.toString(), if (t.mediaType == "show") "Series" else "Film", t.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }))
-            t.overview?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.bodyLarge, color = Color.White.copy(alpha = 0.85f), maxLines = 4,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 14.dp).widthIn(max = 720.dp))
-            }
-            Row(Modifier.padding(top = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                Spinner(22.dp)
-                Text("Getting it ready…", style = MaterialTheme.typography.bodyMedium, color = Wren.secondary, modifier = Modifier.padding(start = 12.dp))
+        RemoteImage(state.api?.imageUrl(t.backdropPath, "w1280"), Modifier.fillMaxSize(), alignment = Alignment.TopCenter)
+        HeroScrim(Modifier.fillMaxSize())
+        Column(Modifier.align(Alignment.BottomStart).padding(start = PageGutter, bottom = 118.dp)) {
+            HeroText(t.heroEntry(), null)
+            Row(Modifier.padding(top = 18.dp).height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+                Spinner(20.dp)
+                Words("Getting it ready…", 15.sp, Modifier.padding(start = 12.dp), color = Wren.secondary)
             }
         }
     }

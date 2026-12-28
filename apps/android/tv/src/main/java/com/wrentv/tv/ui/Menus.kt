@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
@@ -55,6 +56,12 @@ import kotlinx.coroutines.android.awaitFrame
 import kotlin.math.roundToInt
 
 // The app's own menus, opened beside the button they belong to.
+
+/** Where the card with the remote on it is, for the menu a long press opens beside it. */
+object FocusedCard {
+    internal var at: LayoutCoordinates? = null
+    val bounds: Rect get() = at?.takeIf { it.isAttached }?.boundsInWindow() ?: Rect.Zero
+}
 
 class MenuState {
     var open by mutableStateOf(false)
@@ -82,9 +89,9 @@ fun Modifier.ignoreHeldOk(): Modifier {
     }
 }
 
-/** The menu itself: under its button, or [above] it as the player's are. */
+/** The menu itself: under its button, [above] it as the player's are, or [beside] the card it's about. */
 @Composable
-fun Menu(m: MenuState, above: Boolean = false, width: Dp? = null, minWidth: Dp = 220.dp, onClose: () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
+fun Menu(m: MenuState, above: Boolean = false, beside: Boolean = false, width: Dp? = null, minWidth: Dp = 220.dp, onClose: () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     if (!m.open) return
     fun close() { m.open = false; onClose() }
     Dialog(::close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -106,10 +113,11 @@ fun Menu(m: MenuState, above: Boolean = false, width: Dp? = null, minWidth: Dp =
             val edge = 24.dp.roundToPx()
             val gap = 10.dp.roundToPx()
             val a = m.anchor
-            val room = if (above) (a.top - gap - edge).roundToInt() else box.maxHeight - edge - (a.bottom + gap).roundToInt()
+            val room = if (beside) box.maxHeight - edge * 2 else if (above) (a.top - gap - edge).roundToInt() else box.maxHeight - edge - (a.bottom + gap).roundToInt()
             val p = parts[0].measure(box.copy(minWidth = 0, minHeight = 0, maxHeight = room.coerceAtLeast(200)))
-            val x = (if (above) a.center.x - p.width / 2 else if (a.left > box.maxWidth / 2) a.right - p.width else a.left).roundToInt()
-            val y = (if (above) a.top - gap - p.height else a.bottom + gap).roundToInt()
+            val right = a.right + gap + p.width <= box.maxWidth - edge
+            val x = (if (beside) (if (right) a.right + gap else a.left - gap - p.width) else if (above) a.center.x - p.width / 2 else if (a.left > box.maxWidth / 2) a.right - p.width else a.left).roundToInt()
+            val y = (if (beside) a.top.coerceAtMost((box.maxHeight - edge - p.height).toFloat()) else if (above) a.top - gap - p.height else a.bottom + gap).roundToInt()
             layout(box.maxWidth, box.maxHeight) { p.place(x.coerceIn(edge, maxOf(edge, box.maxWidth - edge - p.width)), y.coerceAtLeast(edge)) }
         }
     }

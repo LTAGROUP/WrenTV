@@ -41,9 +41,9 @@ fun StudioScreen(id: Int, name: String) {
     val list = rememberLazyListState()
     val c = page.value
     val hero = HeroEntry(
-        id = "studio:$id", title = c?.name ?: name, backdrop = c?.backdropPath, logo = null,
+        id = "studio:$id", title = c?.name ?: name, backdrop = c?.backdropPath, studio = c?.takeIf { it.logoPath != null }?.let { com.wrentv.tv.data.Studio(it.id, it.name, it.logoPath) }, logo = null,
         meta = listOfNotNull(c?.headquarters?.takeIf { it.isNotBlank() }, c?.originCountry?.takeIf { it.isNotBlank() }),
-        badges = emptyList(), overview = c?.description?.takeIf { it.isNotBlank() }, item = null,
+        overview = c?.description?.takeIf { it.isNotBlank() }, item = null,
     )
     CinematicBrowse(list, fallback = hero, label = "Studio") {
         when {
@@ -94,7 +94,8 @@ private fun StudioShelf(studio: Int, row: StudioRow) {
         snapshotFlow { (shelf.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to pages.items.size }
             .collect { (last, size) -> if (api != null && last >= size - 12) pages.more(api, studio, row) }
     }
+    val menu = rememberItemMenu()
     Shelf(row.title, state = shelf) {
-        items(pages.items, key = { it.id }) { t -> TitleCard(t, Modifier.rememberFocus("$key:${t.id}")) }
+        items(pages.items, key = { it.id }) { t -> TitleCard(t, Modifier.rememberFocus("$key:${t.id}"), width = com.wrentv.tv.ui.CinematicPoster, onLongClick = { menu.open(t) }) }
     }
 }

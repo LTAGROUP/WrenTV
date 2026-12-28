@@ -62,7 +62,8 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.wrentv.tv.ui.screens.HeroEntry
-import com.wrentv.tv.ui.screens.MetaLine
+import com.wrentv.tv.ui.screens.HeroText
+import androidx.compose.foundation.layout.BoxScope
 
 /*
  * Home, libraries, hubs and collections share one cinematic layout: the
@@ -73,10 +74,13 @@ import com.wrentv.tv.ui.screens.MetaLine
  */
 
 /** The hero's height, as a share of the screen. */
-private const val HeroHeight = 0.48f
+private const val HeroHeight = 0.47f
+
+/** Home's own hero, with its buttons, is taller while it has the remote. */
+private const val HomeHeight = 0.72f
 
 /** From a shelf's top to its cards: the title line and the row's own padding. */
-private val ShelfHeader = 48.dp
+private val ShelfHeader = 40.dp
 
 /** Under a poster: its caption's title and year lines, and a little room below. */
 private val CaptionRoom = 56.dp
@@ -90,9 +94,9 @@ val posterScale: Float
     }
 
 /** Card sizes on cinematic pages: smaller than a grid's, so the hero has room. */
-val CinematicPoster: Dp @Composable @ReadOnlyComposable get() = 130.dp * posterScale
+val CinematicPoster: Dp @Composable @ReadOnlyComposable get() = 134.dp * posterScale
 val CinematicLandscape: Dp @Composable @ReadOnlyComposable get() = 240.dp * posterScale
-private val PosterGap = 20.dp
+private val PosterGap = 16.dp
 
 /**
  * Scrolls a focused card so its row's top sits on the focus line. With
@@ -105,8 +109,11 @@ private class FocusLine(val focusedRow: MutableIntState, val list: LazyListState
     /** While the page's reading rows have focus, there's no hero and the line sits near the top. */
     var reading = false
 
+    /** The row that shows with the page at its top: Home's hero, or the first row. */
+    var top = 0
+
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        if (focusedRow.intValue <= 0) {
+        if (focusedRow.intValue <= top) {
             return if (list.firstVisibleItemIndex == 0) -list.firstVisibleItemScrollOffset.toFloat() else -containerSize * 4
         }
         return offset - if (reading) readingPx else heroPx + headerPx
@@ -172,23 +179,29 @@ fun CinematicBrowse(
     label: String? = null,
     pills: (@Composable () -> Unit)? = null,
     reading: Int = 0,
+    /** Home's own hero, in place of the title with the remote on it until a row has it. */
+    top: (@Composable BoxScope.() -> Unit)? = null,
     content: CinematicScope.() -> Unit,
 ) {
     val ambient = LocalAmbient.current
     val routeKey = LocalRouteKey.current
     val nav = LocalNavigator.current
     val bar = LocalTopBar.current
-    val focusedRow = rememberSaveable(saver = androidx.compose.runtime.saveable.Saver<MutableIntState, Int>({ it.intValue }, { mutableIntStateOf(it) })) { mutableIntStateOf(0) }
+    val focusedRow = rememberSaveable(saver = androidx.compose.runtime.saveable.Saver<MutableIntState, Int>({ it.intValue }, { mutableIntStateOf(it) })) { mutableIntStateOf(if (top != null) -1 else 0) }
     val rowSpec = LocalBringIntoViewSpec.current
     val headerPx = with(LocalDensity.current) { ShelfHeader.toPx() }
     val readingPx = with(LocalDensity.current) { ReadingTop.toPx() }
     val spec = remember(list) { FocusLine(focusedRow, list, headerPx, readingPx) }
     val readingNow = reading > 0 && focusedRow.intValue < reading
     spec.reading = readingNow
+    val start = if (top != null) -1 else 0
+    spec.top = start
+    // How far Home's own hero has given way to the title with the remote on it.
+    val away by animateFloatAsState(if (top == null || focusedRow.intValue >= 0) 1f else 0f, tween(280), label = "away")
     val plain by animateFloatAsState(if (readingNow) 1f else 0f, tween(420), label = "reading")
     ReportScroll(list)
     // Up into the top bar takes the page back to its top.
-    LaunchedEffect(bar) { snapshotFlow { bar.focused }.collect { if (it) focusedRow.intValue = 0 } }
+    LaunchedEffect(bar) { snapshotFlow { bar.focused }.collect { if (it) focusedRow.intValue = start } }
     LaunchedEffect(fallback?.id) {
         if (fallback != null && ambient.route != routeKey) ambient.show(routeKey, fallback.backdrop, fallback)
     }
@@ -212,7 +225,7 @@ fun CinematicBrowse(
         // The pills sit under the hero, above the first row.
         // Covers the artwork while reading.
         if (plain > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = plain }.background(Brush.verticalGradient(listOf(Wren.surface, Wren.background))))
-        Box(Modifier.graphicsLayer { alpha = 1f - plain }) {
+        if (top == null || away > 0f) Box(Modifier.graphicsLayer { alpha = (1f - plain) * away }) {
             CinematicHero(entry, label, hero - if (pills != null) 56.dp else 0.dp)
         }
         CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
@@ -222,7 +235,13 @@ fun CinematicBrowse(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 item("cinematic:top") {
-                    Box(Modifier.fillMaxWidth().height(if (readingNow) ReadingTop else hero).onFocusChanged { if (it.hasFocus) focusedRow.intValue = 0 }) {
+                    Box(Modifier.fillMaxWidth().height(if (readingNow) ReadingTop else if (top != null) screen * HomeHeight else hero).onFocusChanged {
+                        if (!it.hasFocus) return@onFocusChanged
+                        focusedRow.intValue = start
+                        // The page's own buttons are about the page, not the last title looked at.
+                        if (top == null && fallback != null) ambient.show(routeKey, fallback.backdrop, fallback)
+                    }) {
+                        if (top != null) Box(Modifier.matchParentSize().graphicsLayer { alpha = 1f - away }) { top() }
                         if (pills != null) {
                             val alpha by animateFloatAsState(if (focusedRow.intValue > 0) 0f else 1f, tween(280), label = "pills")
                             Row(
@@ -262,27 +281,7 @@ private fun CinematicHero(entry: HeroEntry?, label: String?, height: Dp) {
                     }
                 }) { e ->
             if (e == null) return@AnimatedContent
-            Column {
-                if (label != null) {
-                    Text(label.uppercase(), style = MaterialTheme.typography.labelMedium, color = Wren.ember)
-                    Spacer(Modifier.height(6.dp))
-                }
-                val logo = e.logo ?: e.tmdb?.let { state.logos[it] }
-                if (logo != null) {
-                    AsyncImage(api?.imageUrl(logo, "w500"), e.title, Modifier.width(264.dp).height(68.dp),
-                        contentScale = ContentScale.Fit, alignment = Alignment.BottomStart)
-                } else {
-                    Text(e.title, style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold), color = Wren.text,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.height(8.dp))
-                MetaLine(e.meta, e.badges)
-                e.overview?.takeIf { it.isNotEmpty() }?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(it, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp), color = Color.White.copy(alpha = 0.85f),
-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
-            }
+            HeroText(e, label, small = true)
         }
     }
 }

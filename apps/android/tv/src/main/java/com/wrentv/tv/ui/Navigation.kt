@@ -26,6 +26,10 @@ sealed interface Route {
     data object Settings : Route { override val key = "settings" }
     data class Library(val id: String) : Route { override val key = "library:$id" }
 
+    /** Everything behind a page's rows: all movies or shows there are, or all of a library. */
+    data class Catalog(val type: String) : Route { override val key = "catalog:$type" }
+    data class LibraryTitles(val id: String) : Route { override val key = "titles:$id" }
+
     // Opened from Settings.
     data object Layouts : Route { override val key = "layouts" }
     data class LayoutEditor(val scope: String, val title: String) : Route { override val key = "layout-editor:$scope" }

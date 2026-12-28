@@ -8,6 +8,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
@@ -82,7 +84,7 @@ private fun DiscoverHomeScreen(onUnsupported: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 48.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when {
             h != null -> {
-                if (h.hero.isNotEmpty()) item("hero") { HeroAtTop(list) { Hero(h.hero.map { it.heroEntry() }, label = "Trending this week") } }
+                if (h.hero.isNotEmpty()) item("hero") { HeroAtTop(list) { OldHero(h.hero.map { it.heroEntry() }) } }
                 else item("space") { Spacer(Modifier.height(TopBarSpace)) }
                 continueWatching(h.continueWatching, menu)
                 watchlist(h.watchlist, menu)
@@ -124,7 +126,7 @@ private fun LibraryHomeScreen() {
         when {
             h != null -> {
                 val picks = featured(h)
-                if (picks.isNotEmpty()) item("hero") { HeroAtTop(list) { Hero(picks.map { it.heroEntry() }) } }
+                if (picks.isNotEmpty()) item("hero") { HeroAtTop(list) { OldHero(picks.map { it.heroEntry() }) } }
                 else item("space") { Spacer(Modifier.height(TopBarSpace)) }
                 continueWatching(h.continueWatching, menu)
                 watchlist(h.watchlist, menu)
@@ -178,7 +180,7 @@ private fun LazyListScope.continueWatching(items: List<Item>, menu: ItemMenuStat
         val nav = LocalNavigator.current
         Shelf("Continue Watching") {
             items(items, key = { it.id }) { item ->
-                LandscapeCard(item, { nav.play(item.playTarget()) }, Modifier.rememberFocus("cw:${item.id}"), onLongClick = { menu.open(item) })
+                LandscapeCard(item, { nav.play(item.playTarget()) }, Modifier.rememberFocus("cw:${item.id}"), onLongClick = { menu.open(item, continuing = true) })
             }
         }
     }
@@ -220,20 +222,14 @@ private fun LazyListScope.titleShelf(key: String, title: String, items: List<Tit
     }
 }
 
-/** Mirrors Continue Watching onto the TV's own Play Next row. */
-@Composable
-private fun PlayNextRow(items: List<Item>?) {
-    val state = LocalAppState.current
-    val context = LocalContext.current
-    LaunchedEffect(items) {
-        val api = state.api ?: return@LaunchedEffect
-        if (items != null) WatchNext.sync(context, api, items)
-    }
-}
-
 /** With the hero's buttons focused the whole banner stays in view, rather than scrolling to peek at the next row and cropping the title. */
 @Composable
 private fun HeroAtTop(list: LazyListState, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     Box(Modifier.onFocusChanged { if (it.hasFocus && list.firstVisibleItemScrollOffset > 0) scope.launch { list.animateScrollToItem(0) } }) { content() }
+}
+
+@Composable
+private fun OldHero(slides: List<HeroEntry>) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(400.dp)) { HomeHero(slides) }
 }

@@ -1,8 +1,22 @@
 package com.wrentv.tv.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import com.wrentv.tv.ui.Capsule
+import com.wrentv.tv.ui.CardTag
+import com.wrentv.tv.ui.HeaderArt
+import com.wrentv.tv.ui.PickChip
+import com.wrentv.tv.ui.Press
+import com.wrentv.tv.ui.RoundButton
+import com.wrentv.tv.ui.Symbol
+import com.wrentv.tv.ui.Words
+import com.wrentv.tv.ui.WrenEasing
 import com.wrentv.tv.ui.CinematicPoster
 import com.wrentv.tv.ui.CinematicLandscape
-import com.wrentv.tv.ui.posterScale
 import com.wrentv.tv.ui.CinematicBrowse
 import com.wrentv.tv.data.DiscoverHome
 import androidx.compose.material.icons.rounded.History
@@ -17,7 +31,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,12 +51,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.FilterList
-import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,16 +73,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
@@ -86,8 +91,6 @@ import com.wrentv.tv.data.TitleView
 import com.wrentv.tv.data.WrenCollection
 import com.wrentv.tv.ui.ArtCard
 import com.wrentv.tv.ui.CardCaption
-import com.wrentv.tv.ui.Choice
-import com.wrentv.tv.ui.ChoicePanel
 import com.wrentv.tv.ui.Chip
 import com.wrentv.tv.ui.EmptyState
 import com.wrentv.tv.ui.LandscapeCard
@@ -95,7 +98,6 @@ import com.wrentv.tv.ui.Loading
 import com.wrentv.tv.ui.LocalAppState
 import com.wrentv.tv.ui.LocalNavigator
 import com.wrentv.tv.ui.Shelf
-import com.wrentv.tv.ui.ambient
 import com.wrentv.tv.ui.PageGutter
 import com.wrentv.tv.ui.PosterCard
 import com.wrentv.tv.ui.RemoteImage
@@ -107,7 +109,6 @@ import com.wrentv.tv.ui.TitleCard
 import com.wrentv.tv.ui.TopBarSpace
 import com.wrentv.tv.ui.TvTextField
 import com.wrentv.tv.ui.Wren
-import com.wrentv.tv.ui.heroScrim
 import com.wrentv.tv.ui.rememberFocus
 import com.wrentv.tv.ui.rememberLoaded
 import kotlinx.coroutines.android.awaitFrame
@@ -121,12 +122,11 @@ private val Columns: Int
         "large" -> 5
         else -> 6
     }
-private val CardWidth: Dp @Composable @ReadOnlyComposable get() = 132.dp * posterScale
+private val GridGap = 16.dp
+/** What fills the page's width with [Columns] of them. */
+private val CardWidth: Dp @Composable @ReadOnlyComposable get() = (960.dp - PageGutter * 2 - GridGap * (Columns - 1)) / Columns
 
-val SortOptions = listOf(
-    Choice("title", "Title"), Choice("added", "Recently Added"), Choice("year", "Year (newest)"),
-    Choice("year_asc", "Year (oldest)"), Choice("rating", "Rating"),
-)
+val SortOptions = listOf("title" to "Title", "added" to "Recently added", "year" to "Year (newest)", "year_asc" to "Year (oldest)", "rating" to "Rating")
 
 /** Settings kept for the session, like the Mac app's remembered sort. */
 private object BrowsePrefs {
@@ -147,8 +147,8 @@ private fun PosterGrid(
         state = grid,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = PageGutter, end = PageGutter, bottom = 48.dp),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
-        verticalArrangement = Arrangement.spacedBy(28.dp),
+        horizontalArrangement = Arrangement.spacedBy(GridGap),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
         content = content,
     )
 }
@@ -157,14 +157,15 @@ private fun LazyGridScope.fullWidth(key: String, content: @Composable () -> Unit
     item(key = key, span = { GridItemSpan(maxLineSpan) }) { content() }
 }
 
-/** The page's title and its filter chips, under the top bar. */
+/** The page's title and how much is on it, then its filter chips, under the top bar. */
 private fun LazyGridScope.header(title: String, subtitle: String? = null, chips: @Composable () -> Unit = {}) {
     fullWidth("header") {
         Column(Modifier.padding(top = TopBarSpace)) {
-            Text(title, style = MaterialTheme.typography.displaySmall, color = Wren.text)
-            if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodyLarge, color = Wren.secondary)
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { chips() }
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Words(title, 34.sp, heading = true, lines = 1)
+                if (!subtitle.isNullOrEmpty()) Words(subtitle, 15.sp, Modifier.padding(bottom = 5.dp), color = Wren.secondary, lines = 1)
+            }
+            Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) { chips() }
         }
     }
 }
@@ -175,7 +176,7 @@ private fun LazyGridScope.header(title: String, subtitle: String? = null, chips:
 @Composable
 fun CatalogScreen(type: String) {
     val state = LocalAppState.current
-    val label = if (type == "show") "TV Shows" else "Movies"
+    val label = if (type == "show") "All TV Shows" else "All Movies"
     var genre by rememberSaveable { mutableStateOf<Int?>(null) }
     val sort = BrowsePrefs.catalogSort
     val titles = remember(type, sort, genre) { mutableStateListOf<TitleView>() }
@@ -185,9 +186,9 @@ fun CatalogScreen(type: String) {
     var loading by remember { mutableStateOf(false) }
     var enabled by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
-    var picker by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val grid = rememberLazyGridState()
+    val menu = rememberItemMenu()
 
     fun loadMore() {
         if (loading || page >= total) return
@@ -220,30 +221,22 @@ fun CatalogScreen(type: String) {
         }
     }
 
+    HeaderArt(titles.firstOrNull { it.backdropPath != null }?.backdropPath)
     PosterGrid(grid) {
-        header(label, genres.firstOrNull { it.id == genre }?.name) {
-            Chip(genres.firstOrNull { it.id == genre }?.name ?: "All Genres", genre != null, { picker = "genre" },
-                Modifier.rememberFocus("chip:genre"), icon = Icons.Rounded.Label)
-            Chip(when (sort) { "top_rated" -> "Top Rated"; "new" -> "Newest"; else -> "Popular" }, false, { picker = "sort" },
-                Modifier.rememberFocus("chip:sort"), icon = Icons.AutoMirrored.Rounded.Sort)
+        header(label) {
+            PickChip(listOf<Pair<Int?, String>>(null to "All genres") + genres.map { it.id to it.name }, genre, { genre = it }, Modifier.rememberFocus("chip:genre"), on = genre != null)
+            PickChip(listOf("popular" to "Popular", "top_rated" to "Top rated", "new" to "Newest"), sort, { BrowsePrefs.catalogSort = it }, Modifier.rememberFocus("chip:sort"), icon = Icons.AutoMirrored.Rounded.Sort)
         }
         items(titles, key = { it.id }) { t ->
-            TitleCard(t, Modifier.rememberFocus("t:${t.id}", default = t == titles.first()), width = CardWidth)
+            TitleCard(t, Modifier.rememberFocus("t:${t.id}", default = t == titles.first()), width = CardWidth, onLongClick = { menu.open(t) })
         }
         when {
             loading -> fullWidth("loading") { Loading(Modifier.padding(vertical = if (titles.isEmpty()) 60.dp else 0.dp)) }
             !enabled -> fullWidth("empty") {
-                EmptyState("$label need TMDB", if (state.isAdmin) "Add a TMDB API key in the server's web console." else "The server owner hasn't set up TMDB yet.", icon = Icons.Rounded.AutoAwesome)
+                EmptyState("${label.removePrefix("All ")} need TMDB", if (state.isAdmin) "Add a TMDB API key in the server’s web console." else "The server owner hasn’t set up TMDB yet.", icon = Icons.Rounded.AutoAwesome)
             }
-            error != null && titles.isEmpty() -> fullWidth("error") { EmptyState("Couldn't load", error, icon = Icons.Rounded.WifiOff) }
+            error != null && titles.isEmpty() -> fullWidth("error") { EmptyState("Couldn’t load", error, icon = Icons.Rounded.WifiOff) }
             titles.isEmpty() -> fullWidth("none") { EmptyState("Nothing matches") }
-        }
-    }
-
-    when (picker) {
-        "genre" -> ChoicePanel("Genre", listOf(Choice<Int?>(null, "All Genres")) + genres.map { Choice<Int?>(it.id, it.name) }, genre, { picker = null }) { genre = it }
-        "sort" -> ChoicePanel("Sort", listOf(Choice("popular", "Popular"), Choice("top_rated", "Top Rated"), Choice("new", "Newest")), sort, { picker = null }) {
-            BrowsePrefs.catalogSort = it
         }
     }
 }
@@ -253,64 +246,81 @@ fun CatalogScreen(type: String) {
 @Composable
 fun LibraryScreen(id: String) {
     val state = LocalAppState.current
+    val name = state.libraries.firstOrNull { it.id == id }?.name ?: "Library"
+    LayoutPageScreen("library:$id", label = name, browse = Browse("All of $name", Route.LibraryTitles(id))) {
+        // Older servers: the library's collection rows, or its titles when it has none.
+        val rows = rememberLoaded<List<CollectionShelf>>("rows:$id", state.refreshTick) { state.api?.libraryRows(id) }
+        if (!rows.value.isNullOrEmpty() || rows.loading) LibraryRows(name, rows.value.orEmpty(), rememberItemMenu()) else LibraryTitlesScreen(id)
+    }
+}
+
+/** Everything in a library: its titles, its collections or its genres. */
+@Composable
+fun LibraryTitlesScreen(id: String) {
+    val state = LocalAppState.current
+    val nav = LocalNavigator.current
     val library = state.libraries.firstOrNull { it.id == id }
-    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
-    val rows = rememberLoaded<List<CollectionShelf>>("rows:$id", state.refreshTick) { state.api?.libraryRows(id) }
-    val hasRows = !rows.value.isNullOrEmpty()
-    // A library shows its rows; servers with neither layouts nor rows get the title grid.
-    val tab = chosen ?: "rows"
+    var tab by rememberSaveable { mutableStateOf("titles") }
     var genre by rememberSaveable { mutableStateOf<String?>(null) }
     var unwatched by rememberSaveable { mutableStateOf(false) }
-    var picker by remember { mutableStateOf<String?>(null) }
     val sort = BrowsePrefs.librarySort
     val genres = rememberLoaded<List<GenreCount>>("genres:$id") { state.api?.genres(id) }
-    val items = rememberLoaded<List<Item>>("library:$id:$sort:$genre:$unwatched", state.refreshTick) {
-        state.api?.items(id, sort, genre, unwatched)?.items
-    }
+    val collections = rememberLoaded<List<WrenCollection>>("collections:$id", state.refreshTick) { state.api?.collections(id) }
+    val items = rememberLoaded<List<Item>>("library:$id:$sort:$genre:$unwatched", state.refreshTick) { state.api?.items(id, sort, genre, unwatched)?.items }
     val menu = rememberItemMenu()
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
-    val navigator = LocalNavigator.current
-    val name = library?.name ?: "Library"
-    val noun = if (library?.type == "shows") "Shows" else "Movies"
-
-    when (tab) {
-        "rows" -> LayoutPageScreen("library:$id", label = name) {
-            // Older servers: the library's collection rows, or its titles when it has none.
-            if (hasRows || rows.loading) LibraryRows(name, rows.value.orEmpty(), menu)
-            else LaunchedEffect(Unit) { chosen = "titles" }
-        }
-        else -> Row(Modifier.fillMaxSize()) {
-            val list = items.value
-            PosterGrid(grid, Modifier.weight(1f)) {
-                header(name, list?.let { "${it.size} ${noun.lowercase()}" }) {
-                    Chip(genre ?: "All Genres", genre != null, { picker = "genre" }, Modifier.rememberFocus("chip:genre"), icon = Icons.Rounded.Label)
-                    Chip("Unwatched", unwatched, { unwatched = !unwatched }, Modifier.rememberFocus("chip:unwatched"), icon = Icons.Rounded.VisibilityOff)
-                    Chip(SortOptions.firstOrNull { it.value == sort }?.label ?: "Title", false, { picker = "sort" },
-                        Modifier.rememberFocus("chip:sort"), icon = Icons.AutoMirrored.Rounded.Sort)
+    val list = items.value
+    val noun = if (library?.type == "shows") "TV Shows" else "Movies"
+    HeaderArt(list?.firstOrNull { it.backdropPath != null }?.backdropPath)
+    Row(Modifier.fillMaxSize()) {
+        PosterGrid(grid, Modifier.weight(1f)) {
+            header(library?.name ?: "Library", when (tab) {
+                "collections" -> collections.value?.let { "${it.size} collection${if (it.size == 1) "" else "s"}" }
+                "genres" -> genres.value?.let { "${it.size} genre${if (it.size == 1) "" else "s"}" }
+                else -> list?.let { "${it.size} title${if (it.size == 1) "" else "s"}" }
+            }) {
+                Chip(noun, tab == "titles", { tab = "titles" }, Modifier.rememberFocus("tab:titles"))
+                if (!collections.value.isNullOrEmpty()) Chip("Collections", tab == "collections", { tab = "collections" }, Modifier.rememberFocus("tab:collections"))
+                if (!genres.value.isNullOrEmpty()) Chip("Genres", tab == "genres", { tab = "genres" }, Modifier.rememberFocus("tab:genres"))
+                if (tab == "titles") {
+                    Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(24.dp).background(Wren.line))
+                    PickChip(listOf<Pair<String?, String>>(null to "All genres") + genres.value.orEmpty().map { it.genre to it.genre }, genre, { genre = it }, Modifier.rememberFocus("chip:genre"), on = genre != null)
+                    Chip("Hide watched", unwatched, { unwatched = !unwatched }, Modifier.rememberFocus("chip:unwatched"))
+                    PickChip(SortOptions, sort, { BrowsePrefs.librarySort = it }, Modifier.rememberFocus("chip:sort"), icon = Icons.AutoMirrored.Rounded.Sort)
                 }
-                when {
-                    list == null && items.error != null -> fullWidth("error") { EmptyState("Couldn't load", items.error, icon = Icons.Rounded.WifiOff) }
+            }
+            when (tab) {
+                "collections" -> items(collections.value.orEmpty(), key = { "c:${it.id}" }, span = { GridItemSpan(2) }) { c ->
+                    CollectionTile(c, Modifier.rememberFocus("c:${c.id}"), CardWidth * 2 + GridGap) { nav.push(Route.Collection(c)) }
+                }
+                "genres" -> items(genres.value.orEmpty(), key = { "g:${it.genre}" }, span = { GridItemSpan(2) }) { g ->
+                    GenreTile(g, Modifier.rememberFocus("g:${g.genre}")) { nav.push(Route.GenreItems(g.genre, id)) }
+                }
+                else -> when {
+                    list == null && items.error != null -> fullWidth("error") { EmptyState("Couldn’t load", items.error, icon = Icons.Rounded.WifiOff) }
                     list == null -> fullWidth("loading") { Loading() }
                     list.isEmpty() && (genre != null || unwatched) -> fullWidth("none") {
                         EmptyState("Nothing matches", "Try a different genre or show watched titles too.", icon = Icons.Rounded.FilterList)
                     }
                     list.isEmpty() -> fullWidth("none") { EmptyState("Empty library", "New files appear here automatically.") }
                     else -> items(list, key = { it.id }) { item ->
-                        PosterCard(item, { navigator.push(Route.Detail(item.id, item)) }, Modifier.rememberFocus("i:${item.id}"), width = CardWidth, onLongClick = { menu.open(item) })
+                        PosterCard(item, { nav.push(Route.Detail(item.id, item)) }, Modifier.rememberFocus("i:${item.id}", default = item == list.first()), width = CardWidth, onLongClick = { menu.open(item) })
                     }
                 }
             }
-            if (sort == "title" && (list?.size ?: 0) > 30) {
-                LetterRail(list!!) { index -> scope.launch { grid.animateScrollToItem(index + 1) } }
-            }
         }
+        if (tab == "titles" && sort == "title" && (list?.size ?: 0) > 30) LetterRail(list!!) { index -> scope.launch { grid.animateScrollToItem(index + 1) } }
     }
+}
 
-    when (picker) {
-        "genre" -> ChoicePanel("Genre", listOf(Choice<String?>(null, "All Genres")) + genres.value.orEmpty().map { Choice<String?>(it.genre, it.genre, "${it.count}") },
-            genre, { picker = null }) { genre = it }
-        "sort" -> ChoicePanel("Sort", SortOptions, sort, { picker = null }) { BrowsePrefs.librarySort = it }
+@Composable
+private fun GenreTile(g: GenreCount, modifier: Modifier, onClick: () -> Unit) {
+    Press(onClick, modifier, RoundedCornerShape(12.dp), label = g.genre, ring = false) { focused ->
+        Row(Modifier.fillMaxWidth().height(64.dp).background(if (focused) Wren.cream else Wren.cream.copy(alpha = 0.07f), RoundedCornerShape(12.dp)).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Words(g.genre, 17.sp, Modifier.weight(1f), heading = true, color = if (focused) Wren.ink else Wren.cream, lines = 1)
+            Words("${g.count}", 14.sp, color = if (focused) Wren.ink.copy(alpha = 0.7f) else Wren.secondary)
+        }
     }
 }
 
@@ -323,7 +333,7 @@ private fun LibraryRows(name: String, rows: List<CollectionShelf>, menu: ItemMen
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 48.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item("header") {
             Column(Modifier.padding(start = PageGutter, end = PageGutter, top = TopBarSpace)) {
-                Text(name, style = MaterialTheme.typography.displaySmall, color = Wren.text)
+                Words(name, 34.sp, heading = true, lines = 1)
             }
         }
         rows.forEach { row ->
@@ -333,7 +343,7 @@ private fun LibraryRows(name: String, rows: List<CollectionShelf>, menu: ItemMen
                         PosterCard(item, { nav.push(Route.Detail(item.id, item)) },
                             Modifier.rememberFocus("r:${row.collection.id}:${item.id}"), onLongClick = { menu.open(item) })
                     }
-                    items(row.missing.orEmpty(), key = { it.id }) { t -> TitleCard(t, Modifier.rememberFocus("r:${row.collection.id}:${t.id}")) }
+                    items(row.missing.orEmpty(), key = { it.id }) { t -> TitleCard(t, Modifier.rememberFocus("r:${row.collection.id}:${t.id}"), onLongClick = { menu.open(t) }) }
                 }
             }
         }
@@ -369,7 +379,7 @@ private fun LetterRail(items: List<Item>, jump: (Int) -> Unit) {
                 shape = ClickableSurfaceDefaults.shape(CircleShape),
                 colors = ClickableSurfaceDefaults.colors(
                     containerColor = Color.Transparent, contentColor = Wren.secondary,
-                    focusedContainerColor = Color.White, focusedContentColor = Color.Black,
+                    focusedContainerColor = Wren.cream, focusedContentColor = Wren.ink,
                 ),
             ) {
                 Text(l, style = MaterialTheme.typography.labelMedium, modifier = Modifier.align(Alignment.Center))
@@ -380,112 +390,118 @@ private fun LetterRail(items: List<Item>, jump: (Int) -> Unit) {
 
 // Collections
 
+/** Every collection: the lists and charts in a row, then the film series in a grid. */
 @Composable
 fun CollectionsScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
     val collections = rememberLoaded<List<WrenCollection>>("collections:null", state.refreshTick) { state.api?.collections(null) }
-    val list = rememberLazyListState()
     val all = collections.value
-    // Shelves the way home has them: one per kind of collection, in the server's order.
-    val shelves = all.orEmpty().groupBy { it.group ?: "Collections" }
-    CinematicBrowse(list, fallback = all?.firstOrNull()?.heroEntry(), label = "Collections") {
+    val lists = all.orEmpty().filter { it.group != "Franchises" }
+    val series = all.orEmpty().filter { it.group == "Franchises" }
+    HeaderArt(all?.firstOrNull { it.backdropPath != null }?.backdropPath)
+    PosterGrid {
+        header("Collections", all?.takeIf { it.isNotEmpty() }?.let { "${it.size} collection${if (it.size == 1) "" else "s"}" })
+        fun tiles(title: String, list: List<WrenCollection>) {
+            if (list.isEmpty()) return
+            if (lists.isNotEmpty() && series.isNotEmpty()) fullWidth("h:$title") { SectionTitle(title) }
+            items(list, key = { it.id }, span = { GridItemSpan(2) }) { c ->
+                CollectionTile(c, Modifier.rememberFocus("c:${c.id}", default = c == all?.first()), CardWidth * 2 + GridGap) { nav.push(Route.Collection(c)) }
+            }
+        }
         when {
-            all == null && collections.error != null -> extra("error") { EmptyState("Couldn't load", collections.error, icon = Icons.Rounded.WifiOff) }
-            all == null -> extra("loading") { Loading() }
-            all.isEmpty() -> extra("none") {
+            all == null && collections.error != null -> fullWidth("error") { EmptyState("Couldn’t load", collections.error, icon = Icons.Rounded.WifiOff) }
+            all == null -> fullWidth("loading") { Loading() }
+            all.isEmpty() -> fullWidth("none") {
                 EmptyState("No collections yet",
-                    if (state.isAdmin) "Create collections in the server's web console: hand-picked, smart rules, or synced from TMDB." else "Collections the server owner makes show up here.",
+                    if (state.isAdmin) "Create collections in the server’s web console: hand-picked, smart rules, or synced from TMDB." else "Collections the server owner makes show up here.",
                     icon = Icons.Rounded.ViewCarousel)
             }
-            else -> shelves.forEach { (group, cs) ->
-                row("group:$group") {
-                    Shelf(group, subtitle = "${cs.size} collection${if (cs.size == 1) "" else "s"}") {
-                        items(cs, key = { it.id }) { c ->
-                            CollectionTile(c, Modifier.rememberFocus("c:${c.id}", default = c == all.first())) { nav.push(Route.Collection(c)) }
-                        }
-                    }
-                }
-            }
+            else -> { tiles("Lists and charts", lists); tiles("Franchises", series) }
         }
     }
 }
 
 fun WrenCollection.heroEntry() = HeroEntry(
-    id = "collection:$id", title = name, backdrop = backdropPath, logo = null,
-    meta = listOfNotNull(itemCount?.let { "$it title${if (it == 1) "" else "s"}" }, group ?: kindLabel,
-        if (active == false) "Out of season" else null, if (showOnHome) "On Home" else null),
-    badges = emptyList(), overview = description.ifEmpty { null }, item = null,
+    id = "collection:$id", title = name, backdrop = backdropPath,
+    meta = listOfNotNull(itemCount?.let { "$it title${if (it == 1) "" else "s"}" }, if (active == false) "Out of season" else null),
+    overview = description.ifEmpty { null },
 )
 
-/** A collection's tile: its artwork with the name over it, like a hub's. */
+/** A collection's artwork with its name below. With the remote on it, its first posters rise into the picture. */
 @Composable
-private fun CollectionTile(c: WrenCollection, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun CollectionTile(c: WrenCollection, modifier: Modifier = Modifier, width: Dp = CinematicLandscape, onClick: () -> Unit) {
     val api = LocalAppState.current.api
-    ArtCard(onClick, modifier.width(CinematicLandscape).aspectRatio(16f / 9f).ambient(c.backdropPath) { c.heroEntry() }) {
-        RemoteImage(api?.imageUrl(c.backdropPath ?: c.posterPath, "w780"), Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f))))
-        Text(
-            c.name, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = Color.White, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.BottomStart).padding(14.dp),
-        )
-        if (c.active == false) {
-            Text("OUT OF SEASON", style = MaterialTheme.typography.labelSmall, color = Color.White,
-                modifier = Modifier.align(Alignment.TopEnd).padding(10.dp).background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 3.dp))
+    var focused by remember { mutableStateOf(false) }
+    val posters = c.posters.orEmpty().take(3)
+    val dim by animateFloatAsState(if (focused && posters.isNotEmpty()) 0.62f else 0f, tween(300), label = "dim")
+    Column(modifier.width(width)) {
+        ArtCard(onClick, Modifier.width(width).aspectRatio(16f / 9f).onFocusChanged { focused = it.hasFocus }, shape = RoundedCornerShape(12.dp)) {
+            RemoteImage(api?.imageUrl(c.backdropPath ?: c.posterPath, "w780"), Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().drawBehind { drawRect(Wren.background, alpha = dim) })
+            Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                val high = width * 9 / 16 * 0.78f
+                posters.forEachIndexed { i, path ->
+                    val up by animateFloatAsState(if (focused) 1f else 0f, tween(340, delayMillis = if (focused) 30 * i else 0, easing = WrenEasing), label = "rise")
+                    if (up > 0f) RemoteImage(api?.imageUrl(path, "w185"), Modifier.size(high * 2 / 3, high).graphicsLayer { alpha = up; translationY = (1 - up) * size.height * 0.9f }.clip(RoundedCornerShape(6.dp)))
+                    else Spacer(Modifier.size(high * 2 / 3, high))
+                }
+            }
+            if (c.active == false) CardTag("Out of season", Modifier.align(Alignment.TopStart).padding(8.dp), quiet = true)
         }
+        CardCaption(c.name.removeSuffix(" Collection"), c.itemCount?.let { "$it title${if (it == 1) "" else "s"}" }, focused, width)
     }
 }
 
 @Composable
 fun CollectionDetailScreen(seed: WrenCollection) {
     val state = LocalAppState.current
-    val nav = LocalNavigator.current
+    val acts = rememberActs()
+    val menu = rememberItemMenu()
+    val scope = rememberCoroutineScope()
     var sort by rememberSaveable { mutableStateOf("") }
-    var picker by remember { mutableStateOf(false) }
-    // One shelf in the collection's order, a page at a time; the pager
-    // outlives the screen, so coming back finds what was loaded.
+    // In the collection's order, a page at a time; the pager outlives the
+    // screen, so coming back finds what was loaded.
     val pager = remember(seed.id, sort) { CollectionPager.of(seed.id, sort) }
     val api = state.api
     LaunchedEffect(pager, state.refreshTick) { api?.let { pager.start(it, state.scope, state.refreshTick) } }
     val c = pager.collection ?: seed
     val hero = HeroEntry(
-        id = "collection:${c.id}", title = c.name, backdrop = c.backdropPath, logo = null,
-        meta = listOfNotNull(pager.countLabel.ifEmpty { null }, c.kindLabel, c.visibleFrom.takeIf { it.isNotEmpty() }?.let { "Visible $it – ${c.visibleUntil}" }),
-        badges = emptyList(),
+        id = "collection:${c.id}", title = c.name, backdrop = c.backdropPath,
+        meta = listOfNotNull(pager.countLabel.ifEmpty { null }, c.visibleFrom.takeIf { it.isNotEmpty() }?.let { "Visible $it – ${c.visibleUntil}" }),
         overview = c.syncError?.takeIf { it.isNotEmpty() && state.isAdmin } ?: c.description.ifEmpty { null },
-        item = null,
     )
     val list = rememberLazyListState()
-    val shelf = rememberLazyListState()
-    // Browsing within about 15 posters of the end loads the next page.
-    LaunchedEffect(pager, api) {
-        snapshotFlow { shelf.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last ->
-            if (last >= 0 && api != null) pager.near(last, api, state.scope)
-        }
-    }
     val entries = pager.entries
-    CinematicBrowse(list, fallback = hero, label = "Collection", pills = {
-        Chip(collectionSorts.firstOrNull { it.value == sort }?.label ?: "Collection order", false, { picker = true },
-            Modifier.rememberFocus("chip:sort"), icon = Icons.AutoMirrored.Rounded.Sort)
+    val columns = ((960.dp - PageGutter * 2 + GridGap) / (CinematicPoster + GridGap)).toInt().coerceAtLeast(1)
+    // A couple of lines before the end, the next page comes in.
+    LaunchedEffect(pager, api, columns) {
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last -> if (last >= 0 && api != null) pager.near((last + 1) * columns, api, state.scope) }
+    }
+    CinematicBrowse(list, fallback = hero, label = if (c.group == "Franchises") "Franchise" else "Collection", pills = {
+        val playable = entries.filter { !it.coming && (it.item != null || state.canStream) }
+        if (playable.isNotEmpty()) {
+            var opening by remember { mutableStateOf(false) }
+            fun start(t: TitleView) { if (!opening) scope.launch { opening = true; acts.play(t); opening = false } }
+            PlayButton("Play first", modifier = Modifier.rememberFocus("act:play", default = true), opening = opening) { start(playable.first()) }
+            if (playable.size > 1) RoundButton(Icons.Rounded.Shuffle, "Shuffle", { start(playable.random()) }, Modifier.rememberFocus("act:shuffle"))
+        }
+        PickChip(collectionSorts, sort, { sort = it }, Modifier.rememberFocus("chip:sort"), icon = Icons.AutoMirrored.Rounded.Sort)
     }) {
         when {
-            entries.isEmpty() && pager.error != null -> extra("error") { EmptyState("Couldn't load", pager.error, icon = Icons.Rounded.WifiOff) }
+            entries.isEmpty() && pager.error != null -> extra("error") { EmptyState("Couldn’t load", pager.error, icon = Icons.Rounded.WifiOff) }
             entries.isEmpty() && !pager.done -> extra("loading") { Loading() }
             entries.isEmpty() -> extra("none") { EmptyState("Nothing in this collection yet") }
-            else -> row("shelf:$sort") {
-                Shelf(c.name, subtitle = pager.total.takeIf { it > 0 }?.toString(), state = shelf) {
-                    items(entries, key = { it.key }) { t ->
-                        TitleCard(t, Modifier.rememberFocus("c:${t.key}", default = t === entries.first()), width = CinematicPoster)
-                    }
-                    if (pager.error != null && api != null) item("retry") {
-                        RetryCard({ pager.retry(api, state.scope) }, Modifier.rememberFocus("c:retry"))
-                    }
+            else -> {
+                grid("titles:$sort", "Titles", pager.total.takeIf { it > 0 }?.toString(), entries, { it.key }) { t ->
+                    TitleCard(t, Modifier.rememberFocus("c:${t.key}"), width = CinematicPoster, onLongClick = { menu.open(t) })
+                }
+                if (pager.error != null && api != null) row("retry") {
+                    Capsule("Couldn’t load more. Try again", { pager.retry(api, state.scope) }, Modifier.padding(start = PageGutter).rememberFocus("c:retry"), icon = Icons.Rounded.Refresh)
                 }
             }
         }
     }
-    if (picker) ChoicePanel("Order", collectionSorts, sort, { picker = false }) { sort = it }
 }
 
 /**
@@ -497,31 +513,27 @@ fun CollectionDetailScreen(seed: WrenCollection) {
 fun WatchlistScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    var kind by rememberSaveable { mutableStateOf("") }
     var hideWatched by rememberSaveable { mutableStateOf(state.store.bool("watchlistHideWatched", true)) }
     LaunchedEffect(state.user?.id) {
         runCatching { state.api?.prefs() }.getOrNull()?.let { hideWatched = it.hideWatched; state.store.setBool("watchlistHideWatched", it.hideWatched) }
     }
     val all = rememberLoaded<List<Item>>("watchlist", state.refreshTick) { state.api?.watchlist() }
     val menu = rememberItemMenu()
-    val items = all.value?.filter { (!hideWatched || !it.isWatched) && (kind.isEmpty() || (it.kind == "movie") == (kind == "movie")) }
+    val items = all.value?.filter { !hideWatched || !it.isWatched }
     val movies = items.orEmpty().filter { it.kind == "movie" }
     val shows = items.orEmpty().filter { it.kind != "movie" }
     val hero = (movies.firstOrNull() ?: shows.firstOrNull())?.heroEntry()
-        ?: HeroEntry(id = "watchlist", title = "Watchlist", backdrop = null, logo = null, meta = emptyList(), badges = emptyList(),
-            overview = "Movies and shows you saved for later.", item = null)
+        ?: HeroEntry(id = "watchlist", title = "Watchlist", backdrop = null, overview = "Movies and shows you saved for later.")
     val list = rememberLazyListState()
-    CinematicBrowse(list, fallback = hero, label = "Watchlist", pills = {
-        listOf("" to "All", "movie" to "Movies", "show" to "TV Shows").forEach { (k, name) ->
-            Chip(name, kind == k, { kind = k }, Modifier.rememberFocus("chip:kind:$k"))
-        }
+    val anyWatched = all.value.orEmpty().any { it.isWatched }
+    CinematicBrowse(list, fallback = hero, label = "Watchlist", pills = if (!anyWatched) null else ({
         Chip("Hide watched", hideWatched, {
             hideWatched = !hideWatched
             state.store.setBool("watchlistHideWatched", hideWatched)
             val v = hideWatched
             state.scope.launch { runCatching { state.api?.setHideWatched(v) } }
-        }, Modifier.rememberFocus("chip:watched"), icon = Icons.Rounded.VisibilityOff)
-    }) {
+        }, Modifier.rememberFocus("chip:watched"))
+    })) {
         val first = (movies.firstOrNull() ?: shows.firstOrNull())?.id
         val shelf = { key: String, title: String, list: List<Item> ->
             if (list.isNotEmpty()) row(key) {
@@ -534,11 +546,10 @@ fun WatchlistScreen() {
             }
         }
         when {
-            items == null && all.error != null -> extra("error") { EmptyState("Couldn't load", all.error, icon = Icons.Rounded.WifiOff) }
+            items == null && all.error != null -> extra("error") { EmptyState("Couldn’t load", all.error, icon = Icons.Rounded.WifiOff) }
             items == null -> extra("loading") { Loading() }
             all.value.isNullOrEmpty() -> extra("none") { EmptyState("Your watchlist is empty", "Add movies and shows from their pages to find them here.") }
-            items.isEmpty() && hideWatched -> extra("none") { EmptyState("You've watched everything", "Turn off Hide watched to see it all.") }
-            items.isEmpty() -> extra("none") { EmptyState("Nothing here yet", "Show All to see the rest of your watchlist.") }
+            items.isEmpty() -> extra("none") { EmptyState("You’ve watched everything", "Turn off Hide watched to see it all.") }
             else -> {
                 shelf("movies", "Movies", movies)
                 shelf("shows", "TV Shows", shows)
@@ -547,24 +558,8 @@ fun WatchlistScreen() {
     }
 }
 
-/** The end of a shelf whose next page didn't load: pick it to try again. */
-@Composable
-private fun RetryCard(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.width(CinematicPoster)) {
-        ArtCard(onClick, Modifier.width(CinematicPoster).aspectRatio(2f / 3f)) {
-            Column(Modifier.align(Alignment.Center).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Rounded.Refresh, null, tint = Wren.secondary)
-                Spacer(Modifier.height(8.dp))
-                Text("Couldn't load more", style = MaterialTheme.typography.bodySmall, color = Wren.secondary)
-            }
-        }
-        CardCaption("Retry", null, false, CinematicPoster)
-    }
-}
-
 private val collectionSorts = listOf(
-    Choice("", "Collection order"), Choice("title", "Title"), Choice("year", "Year (newest)"),
-    Choice("year_asc", "Year (oldest)"), Choice("rating", "Rating"), Choice("added", "Recently added"),
+    "" to "Collection order", "title" to "Title", "year" to "Year (newest)", "year_asc" to "Year (oldest)", "rating" to "Rating", "added" to "Recently added",
 )
 
 @Composable
@@ -573,20 +568,20 @@ fun GenreItemsScreen(genre: String, libraryId: String?) {
     val nav = LocalNavigator.current
     var kind by rememberSaveable { mutableStateOf("") }
     var unwatched by rememberSaveable { mutableStateOf(false) }
-    var picker by remember { mutableStateOf(false) }
     val sort = BrowsePrefs.librarySort
     val items = rememberLoaded<List<Item>>("genre:$genre:$libraryId:$kind:$sort:$unwatched", state.refreshTick) {
         state.api?.genreItems(genre, libraryId, kind.ifEmpty { null }, sort, unwatched)?.items
     }
     val menu = rememberItemMenu()
+    HeaderArt(items.value?.firstOrNull { it.backdropPath != null }?.backdropPath)
     PosterGrid {
         header(genre, items.value?.let { "${it.size} title${if (it.size == 1) "" else "s"}" }) {
             Chip("All", kind == "", { kind = "" }, Modifier.rememberFocus("k:all", default = true))
             Chip("Movies", kind == "movie", { kind = "movie" }, Modifier.rememberFocus("k:movie"))
-            Chip("Shows", kind == "show", { kind = "show" }, Modifier.rememberFocus("k:show"))
-            Spacer(Modifier.width(18.dp))
-            Chip("Unwatched", unwatched, { unwatched = !unwatched }, Modifier.rememberFocus("chip:unwatched"), icon = Icons.Rounded.VisibilityOff)
-            Chip(SortOptions.firstOrNull { it.value == sort }?.label ?: "Title", false, { picker = true }, Modifier.rememberFocus("chip:sort"), icon = Icons.AutoMirrored.Rounded.Sort)
+            Chip("TV Shows", kind == "show", { kind = "show" }, Modifier.rememberFocus("k:show"))
+            Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(24.dp).background(Wren.line))
+            Chip("Hide watched", unwatched, { unwatched = !unwatched }, Modifier.rememberFocus("chip:unwatched"))
+            PickChip(SortOptions, sort, { BrowsePrefs.librarySort = it }, Modifier.rememberFocus("chip:sort"), icon = Icons.AutoMirrored.Rounded.Sort)
         }
         val list = items.value
         when {
@@ -597,7 +592,6 @@ fun GenreItemsScreen(genre: String, libraryId: String?) {
             }
         }
     }
-    if (picker) ChoicePanel("Sort", SortOptions, sort, { picker = false }) { BrowsePrefs.librarySort = it }
 }
 
 // Search
@@ -649,7 +643,7 @@ fun SearchScreen() {
         fullWidth("header") {
             Column(Modifier.padding(top = TopBarSpace)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Icon(Icons.Rounded.Search, null, Modifier.size(34.dp), tint = Wren.secondary)
+                    Symbol(Icons.Rounded.Search, 30.dp, Wren.secondary)
                     TvTextField(query, { query = it }, "", Modifier.focusRequester(field).rememberFocus("field"),
                         placeholder = "Movies, shows, episodes…", width = 640.dp)
                     if (busy) Spinner(30.dp)
@@ -670,7 +664,7 @@ fun SearchScreen() {
             }
             if (popular.isNotEmpty()) {
                 fullWidth("popular") { SectionTitle("Popular right now") }
-                items(popular, key = { "p:${it.id}" }) { t -> TitleCard(t, Modifier.rememberFocus("p:${t.id}"), width = CardWidth) }
+                items(popular, key = { "p:${it.id}" }) { t -> TitleCard(t, Modifier.rememberFocus("p:${t.id}"), width = CardWidth, onLongClick = { menu.open(t) }) }
             }
         }
         val episodes = results.filter { it.kind == "episode" }
@@ -679,9 +673,9 @@ fun SearchScreen() {
             fullWidth("colls") {
                 Column {
                     SectionTitle("Collections")
-                    LazyRow(Modifier.padding(top = 4.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    LazyRow(Modifier.padding(top = 10.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(GridGap)) {
                         items(collections, key = { "c:${it.id}" }) { c ->
-                            CollectionTile(c, Modifier.rememberFocus("sc:${c.id}")) { open { nav.push(Route.Collection(c)) } }
+                            CollectionTile(c, Modifier.rememberFocus("sc:${c.id}"), CardWidth * 2 + GridGap) { open { nav.push(Route.Collection(c)) } }
                         }
                     }
                 }
@@ -689,7 +683,7 @@ fun SearchScreen() {
             if (titles.isNotEmpty()) fullWidth("titles") { SectionTitle("Titles") }
         }
         if (titles.isNotEmpty()) {
-            if (more.isNotEmpty() && !state.canStream) fullWidth("on") { SectionTitle("On This Server") }
+            if (more.isNotEmpty() && !state.canStream) fullWidth("on") { SectionTitle("On this server") }
             items(titles, key = { it.id }) { item ->
                 PosterCard(item, { open { nav.push(Route.Detail(item.id, item)) } }, Modifier.rememberFocus("r:${item.id}"), width = CardWidth,
                     onLongClick = { menu.open(item) })
@@ -698,19 +692,19 @@ fun SearchScreen() {
         if (episodes.isNotEmpty()) {
             fullWidth("eps") { SectionTitle("Episodes", Modifier.padding(top = 8.dp)) }
             items(episodes, key = { it.id }, span = { GridItemSpan(2) }) { item ->
-                LandscapeCard(item, { open { nav.push(Route.Detail(item.id, item)) } }, Modifier.rememberFocus("r:${item.id}"), width = CardWidth * 2 + 20.dp,
+                LandscapeCard(item, { open { nav.push(Route.Detail(item.id, item)) } }, Modifier.rememberFocus("r:${item.id}"), width = CardWidth * 2 + GridGap,
                     onLongClick = { menu.open(item) })
             }
         }
         if (more.isNotEmpty()) {
             // When streaming everything plays, so it's one list.
-            if (!state.canStream) fullWidth("off") { SectionTitle("Not on This Server", Modifier.padding(top = 8.dp)) }
+            if (!state.canStream) fullWidth("off") { SectionTitle("Not on this server", Modifier.padding(top = 8.dp)) }
             items(more, key = { "m:${it.id}" }) { t ->
-                TitleCard(t, Modifier.rememberFocus("m:${t.id}").onFocusChanged { if (it.isFocused) { state.rememberSearch(query); recent = state.recentSearches } }, width = CardWidth)
+                TitleCard(t, Modifier.rememberFocus("m:${t.id}").onFocusChanged { if (it.isFocused) { state.rememberSearch(query); recent = state.recentSearches } }, width = CardWidth, onLongClick = { menu.open(t) })
             }
         }
         if (searched.isNotEmpty() && searched == query.trim() && results.isEmpty() && more.isEmpty()) {
-            fullWidth("none") { EmptyState("No results for “$searched”", "Check the spelling or try a different title.", icon = Icons.Rounded.Search) }
+            fullWidth("none") { EmptyState("Nothing found for “$searched”", "Check the spelling or try a different title.", icon = Icons.Rounded.Search) }
         }
     }
 }
