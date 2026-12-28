@@ -189,7 +189,12 @@ struct ProfilePages: View {
     }
 
     private var manage: some View {
-        ProfileScreen(back: atDoor ? nil : { back() }, action: ("Done", { back() })) { m in
+        #if os(macOS)
+        let start: (() -> Void)? = { back() }, done: (String, () -> Void)? = nil
+        #else
+        let start: (() -> Void)? = atDoor ? nil : { back() }, done: (String, () -> Void)? = ("Done", { back() })
+        #endif
+        return ProfileScreen(back: start, action: done) { m in
             BigTitle("Manage profiles", m, "Pick one to change it.")
             FaceGrid(profiles: list, m: m, badge: { _ in "pencil" }, detail: { $0.main ? "Main profile" : $0.kids ? "Kids" : nil },
                      add: { draft = ProfileDraft(); go(.edit) }, open: { draft = ProfileDraft($0); go(.edit) })
