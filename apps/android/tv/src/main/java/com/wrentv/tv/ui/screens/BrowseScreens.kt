@@ -478,7 +478,7 @@ fun CollectionDetailScreen(seed: WrenCollection) {
     LaunchedEffect(pager, api, columns) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last -> if (last >= 0 && api != null) pager.near((last + 1) * columns, api, state.scope) }
     }
-    CinematicBrowse(list, fallback = hero, label = if (c.group == "Franchises") "Franchise" else "Collection", pills = {
+    CinematicBrowse(list, fallback = hero, label = if (c.group == "Franchises") "Franchise" else "Collection", owner = hero.title, pills = {
         val playable = entries.filter { !it.coming && (it.item != null || state.canStream) }
         if (playable.isNotEmpty()) {
             var opening by remember { mutableStateOf(false) }

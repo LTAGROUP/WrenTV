@@ -210,7 +210,7 @@ fun HubScreen(id: String, name: String) {
     val list = rememberLazyListState()
     val p = page.value
     val seed = p?.hub ?: HubCard(id = id, name = name)
-    CinematicBrowse(list, fallback = seed.heroEntry(), label = hubLabel(seed.kind)) {
+    CinematicBrowse(list, fallback = seed.heroEntry(), label = hubLabel(seed.kind), owner = seed.name) {
         when {
             p != null -> {
                 layoutRows("hub:$id", p.rows, menu)

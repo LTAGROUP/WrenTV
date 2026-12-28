@@ -111,7 +111,7 @@ fun PersonScreen(id: Int, name: String) {
     val readingRows = if (reading && chunks.isNotEmpty()) chunks.size + if (knownFor) 1 else 0 else 0
     // Back closes the text before it leaves the page.
     BackHandler(enabled = readingRows > 0) { read(false) }
-    CinematicBrowse(list, fallback = hero, label = p?.knownFor?.takeIf { it.isNotEmpty() } ?: "Person", reading = readingRows) {
+    CinematicBrowse(list, fallback = hero, label = p?.knownFor?.takeIf { it.isNotEmpty() } ?: "Person", owner = hero.title, reading = readingRows) {
         when {
             p != null -> {
                 if (readingRows > 0) {

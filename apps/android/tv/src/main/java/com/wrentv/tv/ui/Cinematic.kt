@@ -179,6 +179,8 @@ fun CinematicBrowse(
     list: LazyListState,
     fallback: HeroEntry? = null,
     label: String? = null,
+    /** Whose page this is, over the title in focus. */
+    owner: String? = null,
     pills: (@Composable () -> Unit)? = null,
     reading: Int = 0,
     /** Home's own hero, in place of the title with the remote on it until a row has it. */
@@ -211,6 +213,7 @@ fun CinematicBrowse(
         if (fallback != null && ambient.route != routeKey) ambient.show(routeKey, fallback.backdrop, fallback)
     }
     val entry = ambient.entry.takeIf { ambient.route == routeKey } ?: fallback
+    val over = if (owner != null && entry?.id != fallback?.id) owner else label
 
     val poster = CinematicPoster
     BoxWithConstraints(
@@ -231,7 +234,7 @@ fun CinematicBrowse(
         // Covers the artwork while reading.
         if (plain > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = plain }.background(Brush.verticalGradient(listOf(Wren.surface, Wren.background))))
         if (top == null || away > 0f) Box(Modifier.graphicsLayer { alpha = (1f - plain) * away }) {
-            CinematicHero(entry, label, hero - if (pills != null) 56.dp else 0.dp)
+            CinematicHero(entry, over, hero - if (pills != null) 56.dp else 0.dp)
         }
         CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
             LazyColumn(

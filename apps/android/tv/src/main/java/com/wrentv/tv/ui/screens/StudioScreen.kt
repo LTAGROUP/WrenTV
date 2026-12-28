@@ -45,7 +45,7 @@ fun StudioScreen(id: Int, name: String) {
         meta = listOfNotNull(c?.headquarters?.takeIf { it.isNotBlank() }, c?.originCountry?.takeIf { it.isNotBlank() }),
         overview = c?.description?.takeIf { it.isNotBlank() }, item = null,
     )
-    CinematicBrowse(list, fallback = hero, label = "Studio") {
+    CinematicBrowse(list, fallback = hero, label = "Studio", owner = hero.title) {
         when {
             c != null -> {
                 c.rows.forEach { r -> row("row:${r.id}") { StudioShelf(id, r) } }
