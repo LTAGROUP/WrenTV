@@ -395,9 +395,10 @@ fun LayoutEditorScreen(scope: String, title: String) {
                                 val me = seen.firstOrNull { it.key == e.key } ?: return@detectDragGesturesAfterLongPress
                                 val other = seen.firstOrNull { it.key == now.getOrNull(if (by > 0) from + 1 else from - 1)?.key } ?: return@detectDragGesturesAfterLongPress
                                 if (kotlin.math.abs(by) < other.size / 2f + 4) return@detectDragGesturesAfterLongPress
+                                // The list would otherwise follow the row at its top to its new place.
+                                if (me.index == list.firstVisibleItemIndex || other.index == list.firstVisibleItemIndex) list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
                                 config = config?.copy(entries = now.toMutableList().apply { add(if (by > 0) from + 1 else from - 1, removeAt(from)) })
                                 by += (if (by > 0) -1 else 1) * other.size.toFloat()
-                                if (me.index == list.firstVisibleItemIndex || other.index == list.firstVisibleItemIndex) co.launch { list.scrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) }
                             }
                         }, contentAlignment = Alignment.Center) { Symbol(Icons.Rounded.DragHandle, 24.dp, Wren.tertiary) }
                         Column(Modifier.weight(1f).alpha(if (e.hidden) 0.5f else 1f)) {

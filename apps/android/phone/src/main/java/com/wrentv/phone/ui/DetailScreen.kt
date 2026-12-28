@@ -1,5 +1,6 @@
 package com.wrentv.phone.ui
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.wrentv.tv.ui.formatBytes
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -365,16 +366,16 @@ private fun RatingsRow(r: Ratings, modifier: Modifier = Modifier) {
 
 /** An even share of the row on a phone, with its name under it. */
 @Composable
-private fun RowScope.ActionCell(caption: String, button: @Composable () -> Unit) {
+private fun RowScope.ActionCell(caption: String, tap: (() -> Unit)? = null, button: @Composable () -> Unit) {
     val compact = metrics().compact
     Column(if (compact) Modifier.weight(1f) else Modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         button()
-        if (compact) Words(caption, 11.5.sp, color = Wren.secondary, lines = 1)
+        if (compact) Words(caption, 11.5.sp, if (tap != null) Modifier.clearAndSetSemantics {}.clickable(null, null, onClick = tap) else Modifier, color = Wren.secondary, lines = 1)
     }
 }
 
 @Composable
-private fun RowScope.ActionButton(icon: ImageVector, name: String, caption: String, on: Boolean = false, onClick: () -> Unit) = ActionCell(caption) { RoundButton(icon, name, onClick, size = 46.dp, on = on) }
+private fun RowScope.ActionButton(icon: ImageVector, name: String, caption: String, on: Boolean = false, onClick: () -> Unit) = ActionCell(caption, onClick) { RoundButton(icon, name, onClick, size = 46.dp, on = on) }
 
 /** Flips at once; the server catches up behind it. */
 @Composable
