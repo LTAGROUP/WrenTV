@@ -1,338 +1,540 @@
-import AVKit
+import AVFoundation
 import SwiftUI
 
-/// The full-screen player: Apple TV's own player for the controls, with the
-/// server's audio tracks, versions and subtitle-site search in its menus,
-/// chapters, the season's episodes and playback stats in its info panel
-/// (swipe down), and Skip Recap / Skip Intro / Next Episode as its contextual buttons.
+/// The full-screen player.
 struct PlayerScreen: View {
     @Environment(AppState.self) private var state
     let target: PlayTarget
-    @State private var model: PlayerModel?
+    let input: RemoteInput
+    @State private var desk: PlayerDesk?
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-            if let model { PlayerBody(model: model, close: close) }
+            Color.black
+            if let desk { PlayerBody(desk: desk, model: desk.model).menuHost() }
         }
+        .ignoresSafeArea()
+        .foregroundStyle(Color.wrenCream)
         .onAppear {
-            guard model == nil, let api = state.api else { return }
+            guard desk == nil, let api = state.api else { return }
             let m = PlayerModel(target: target, api: api, online: true)
-            model = m
+            let state = self.state
+            let d = PlayerDesk(model: m) { state.playing = nil }
+            desk = d
+            input.back = { d.back() }
+            input.press = { d.press($0, $1) }
+            input.swipe = { d.swipe($0) }
             m.start()
         }
         .onDisappear {
-            model?.stop()
-            state.refreshTick += 1 // progress changed
+            desk?.stop()
+            desk?.model.stop()
+            input.clear()
+            // Let the server hear where it stopped before the pages ask.
+            Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                state.refreshTick += 1
+            }
         }
-    }
-
-    private func close() {
-        model?.stop()
-        state.playing = nil
     }
 }
 
 private struct PlayerBody: View {
+    @Environment(AppState.self) private var state
+    @Environment(Menus.self) private var menus
+    let desk: PlayerDesk
     let model: PlayerModel
-    let close: () -> Void
+    private let look = SubtitleLook.shared
 
     var body: some View {
+        let playing = desk.playing, up = desk.up && playing
         ZStack {
-            if let player = model.avPlayer, model.phase == .playing {
-                SystemPlayer(model: model, player: player, skip: model.skip, hasNext: model.nextEpisode != nil,
-                             menuKey: menuKey, chapterCount: model.chapters.count, cue: model.sideCue,
-                             infoKey: model.episode?.id ?? "")
-                    .ignoresSafeArea()
+            if playing, let p = model.avPlayer { PlayerPicture(player: p) }
+            PlayerSurface(on: !up && !failed && !desk.credits && model.phase != .ended, pull: desk.pullPicture) { desk.ok() }
+            if up { PlayerScrims(more: desk.shelf).transition(.opacity) }
+            words
+            middle
+            if playing, !desk.shelf { offers(up) }
+            if up {
+                controls.id(desk.opened).transition(.opacity)
             }
-            switch model.phase {
-            case .loading:
-                StatusView(title: model.title, subtitle: model.subtitle, message: nil)
-            case .pending(let message):
-                StatusView(title: model.title, subtitle: model.subtitle, message: message)
-            case .error(let message):
-                ErrorView(message: message, retry: { model.retry() }, close: close)
-            case .ended:
+            if playing, desk.stats {
+                StatsPanel(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, 168).padding(.trailing, TV.gutter).transition(.opacity)
+            }
+            if model.phase == .ended {
                 if let next = model.upNext {
-                    UpNextView(model: model, next: next, close: close)
+                    PlayerScrims()
+                    // The episode is over: the next one starts by itself after a countdown.
+                    NextCard(next: next, counts: true, takes: true, play: { model.playNext() }, stay: desk.close)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(TV.gutter)
                 } else {
-                    Color.black.ignoresSafeArea().onAppear(perform: close)
+                    WrenSpinner()
                 }
-            case .playing:
-                EmptyView()
             }
         }
-        .onChange(of: model.closeRequested) { _, done in if done { close() } }
-        .onExitCommand(perform: close)
+        .frame(width: 1920, height: 1080)
+        .animation(.easeOut(duration: 0.25), value: up)
+        .animation(.wren(0.32), value: desk.shelf)
+        .animation(.wren(0.25), value: desk.stats)
+        .animation(.wren(0.3), value: model.skip)
+        .onChange(of: menus.open != nil) { _, open in desk.menuOpen = open }
+        .onChange(of: model.paused) { desk.pausedChanged() }
+        .onChange(of: model.phase) { desk.phaseChanged() }
+        .onChange(of: model.itemId) { menus.open = nil }
+        .onChange(of: model.closeRequested) { _, done in if done { desk.close() } }
+        // A movie, or a show's last episode: nothing follows.
+        .task(id: model.phase) {
+            guard model.phase == .ended, model.upNext == nil else { return }
+            try? await Task.sleep(for: .seconds(model.episode == nil ? 0.3 : 4))
+            if !Task.isCancelled, model.phase == .ended, model.upNext == nil { desk.close() }
+        }
     }
 
-    /// Changes when the transport bar's menus need rebuilding.
-    private var menuKey: String {
-        let audio = model.audioStreams.map { "\($0.typeIndex)" }.joined(separator: ",")
-        let versions = model.versions.map(\.id).joined(separator: ",")
-        let side = model.sideTracks.map { "\($0.index)" }.joined(separator: ",")
-        return "\(audio)|\(model.audioIndex ?? -1)|\(versions)|\(model.fileId ?? "")|\(model.onlineSubtitles)|\(side)|\(model.sideSubtitle?.track.index ?? -1)"
+    private var failed: Bool { if case .error = model.phase { true } else { false } }
+
+    // MARK: Over the picture
+
+    /// The subtitles, and what's happening with them, clear of what's under them.
+    @ViewBuilder
+    private var words: some View {
+        if desk.playing {
+            let room: CGFloat = !desk.up ? (desk.credits ? 472 : 80) : desk.shelf ? 704 : 290
+            let cue: AttributedString? = model.cue ?? (model.stylingSubtitles ? "This is how subtitles will look" : nil)
+            let sub = model.subtitleNote
+            Group {
+                if let cue { CueText(cue, style: look.style, height: 1080).padding(.bottom, room + look.style.raised * 1080) }
+                if let text = sub?.text ?? model.notice {
+                    PlayerNote(text: text, done: sub?.done == true, busy: sub?.busy ?? model.looking)
+                        .padding(.bottom, room + (cue == nil ? 0 : 124)).transition(.opacity)
+                }
+            }
+            // Beside the menu rather than under it while its look is being chosen.
+            .padding(.trailing, model.stylingSubtitles ? 660 : 0)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .animation(.wren(0.25), value: room)
+            .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private var middle: some View {
+        switch model.phase {
+        case .loading: waiting("Preparing…")
+        case .pending(let why): waiting(why)
+        case .error(let why): Failed(model: model, why: why)
+        case .playing: if model.buffering || model.seekTarget != nil && !model.paused { WrenSpinner() }
+        case .ended: EmptyView()
+        }
+    }
+
+    private func waiting(_ text: String) -> some View {
+        ZStack {
+            PlayerWaiting(text: text)
+            PlayerTitle(title: model.title, subtitle: model.subtitle)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.horizontal, TV.gutter).padding(.top, 60)
+        }
+    }
+
+    /// Skip, and the next episode. OK takes the first while the controls are away.
+    @ViewBuilder
+    private func offers(_ up: Bool) -> some View {
+        Group {
+            if desk.credits, let next = model.nextEpisode {
+                NextCard(next: next, counts: false, takes: !up, play: { model.skipCredits() }, stay: { model.dismissCredits() })
+            } else if !up, let k = model.skip {
+                HStack(spacing: 0) {
+                    Text(skipName(k)).font(.ui(32, .semibold))
+                    Text("  ·  OK").font(.ui(28)).opacity(0.55)
+                }
+                .foregroundStyle(Color.wrenInk).padding(.horizontal, 48).frame(height: 84).background(Color.wrenCream, in: Capsule())
+            }
+        }
+        .padding(.trailing, TV.gutter).padding(.bottom, up ? 290 : 80)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        .transition(.opacity)
+    }
+
+    private func skipName(_ k: PlayerModel.Skip) -> String { k == .recap ? "Skip recap" : k == .intro ? "Skip intro" : "Skip credits" }
+
+    // MARK: The controls
+
+    private var controls: some View {
+        ZStack {
+            PlayerTitle(title: model.title, subtitle: model.subtitle)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.horizontal, TV.gutter).padding(.top, 60)
+            VStack(spacing: 0) {
+                if let k = model.skip, !desk.credits {
+                    PillButton(skipName(k), primary: true, height: 80) { desk.ok() }
+                        .frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, TV.gutter).padding(.bottom, 12).focusSection()
+                }
+                Timeline(desk: desk, model: model).padding(.horizontal, TV.gutter)
+                HStack(spacing: 28) {
+                    HStack(spacing: 14) {
+                        Text(formatClock(desk.at))
+                        if model.duration > 0 { Text("−" + formatClock(max(0, model.duration - desk.at))).opacity(0.6) }
+                    }
+                    .font(.ui(30, .semibold).monospacedDigit())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    // Play stays in the middle of the picture, whatever is on either side of it.
+                    button("gobackward.10", "Back 10 seconds") { _ in model.seek(by: -10) }
+                    PlayerButton(symbol: model.paused ? "play.fill" : "pause.fill", name: model.paused ? "Play" : "Pause", big: true, first: !desk.toLine,
+                                 focus: { desk.on("play", $0) }) { _ in desk.touch(); model.togglePause() }
+                    button("goforward.10", "Forward 10 seconds") { _ in model.seek(by: 10) }
+                    HStack(spacing: 4) { right }.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .padding(.horizontal, TV.gutter).padding(.top, 8)
+                .focusSection()
+                if desk.shelf { EpisodeShelf(model: model) { desk.openShelf(false) }.transition(.opacity.combined(with: .offset(y: 60))) }
+            }
+            .padding(.bottom, 52)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+        }
+    }
+
+    @ViewBuilder
+    private var right: some View {
+        if model.episode != nil {
+            PlayerButton(symbol: "rectangle.on.rectangle", name: "Episodes", on: desk.shelf, pull: desk.pullEpisodes, focus: { desk.on("Episodes", $0) }) { _ in desk.openShelf(!desk.shelf) }
+        }
+        if model.chapters.count > 1 { button("list.bullet", "Chapters") { menus.show($0, .above, width: 640) { ChaptersMenu(model: model) } } }
+        if !model.audioStreams.isEmpty { button("waveform", "Audio") { menus.show($0, .above, width: 600) { AudioMenu(model: model) } } }
+        if !model.legibleOptions.isEmpty || model.onlineSubtitles || !model.sideTracks.isEmpty {
+            button("captions.bubble", "Subtitles") { menus.show($0, .above, width: 660) { SubtitlesMenu(model: model) } }
+        }
+        button("square.stack.3d.up", "Version") { at in
+            model.refreshVersions()
+            menus.show(at, .above, width: 660) { VersionsMenu(model: model) }
+        }
+        PlayerButton(symbol: "info.circle", name: "Stats", on: desk.stats, focus: { desk.on("Stats", $0) }) { _ in desk.touch(); desk.stats.toggle() }
+    }
+
+    private func button(_ symbol: String, _ name: String, _ action: @escaping (CGRect) -> Void) -> some View {
+        PlayerButton(symbol: symbol, name: name, focus: { desk.on(name, $0) }) { desk.touch(); action($0) }
     }
 }
 
-/// AVPlayerViewController, given the model's menus and actions.
-private struct SystemPlayer: UIViewControllerRepresentable {
-    @Environment(AppState.self) private var state
+// MARK: The timeline
+
+/// The film's length: where it is, its chapters and what can be skipped.
+/// With the remote on it, left and right look for another spot.
+private struct Timeline: View {
+    let desk: PlayerDesk
     let model: PlayerModel
-    let player: AVPlayer
-    let skip: PlayerModel.Skip?
-    /// There's a next episode for the credits action to play.
-    let hasNext: Bool
-    let menuKey: String
-    let chapterCount: Int
-    /// The subtitle-site download's line showing now.
-    let cue: String?
-    /// Changes when the info panel's tabs need rebuilding.
-    let infoKey: String
 
-    final class Coordinator {
-        var menuKey: String?
-        var describedItem: AVPlayerItem?
-        var actionKey: String?
-        var infoKey: String?
-        let cueLabel: UILabel = {
-            let l = UILabel()
-            l.numberOfLines = 0
-            l.textAlignment = .center
-            l.textColor = .white
-            l.font = .systemFont(ofSize: 46, weight: .semibold)
-            l.shadowColor = UIColor.black.withAlphaComponent(0.9)
-            l.shadowOffset = CGSize(width: 0, height: 2)
-            l.translatesAutoresizingMaskIntoConstraints = false
-            return l
-        }()
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let vc = AVPlayerViewController()
-        vc.player = player
-        if let overlay = vc.contentOverlayView {
-            let l = context.coordinator.cueLabel
-            overlay.addSubview(l)
-            NSLayoutConstraint.activate([
-                l.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-                l.widthAnchor.constraint(lessThanOrEqualTo: overlay.widthAnchor, multiplier: 0.8),
-                l.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -90),
-            ])
-        }
-        apply(vc, context.coordinator)
-        return vc
-    }
-
-    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
-        if vc.player !== player {
-            vc.player = player
-            context.coordinator.menuKey = nil
-        }
-        apply(vc, context.coordinator)
-    }
-
-    private func apply(_ vc: AVPlayerViewController, _ c: Coordinator) {
-        if let item = player.currentItem, c.describedItem !== item {
-            c.describedItem = item
-            describe(item)
-        }
-        if c.menuKey != menuKey {
-            c.menuKey = menuKey
-            vc.transportBarCustomMenuItems = menus()
-        }
-        let actionKey = "\(String(describing: skip))|\(hasNext)"
-        if c.actionKey != actionKey {
-            c.actionKey = actionKey
-            vc.contextualActions = actions()
-        }
-        if c.infoKey != infoKey {
-            c.infoKey = infoKey
-            vc.customInfoViewControllers = infoPanels(vc)
-        }
-        if c.cueLabel.text != cue { c.cueLabel.text = cue }
-    }
-
-    /// Tabs for the info panel, next to the system's own.
-    private func infoPanels(_ vc: AVPlayerViewController) -> [UIViewController] {
-        var out: [UIViewController] = []
-        if model.episode != nil {
-            let host = UIHostingController(rootView: EpisodesInfo(model: model) { [weak vc] in
-                // Back to the video with the info panel closed.
-                vc?.dismiss(animated: true)
-            }.environment(state))
-            host.title = "Episodes"
-            host.preferredContentSize = CGSize(width: 0, height: 360)
-            out.append(host)
-        }
-        let stats = UIHostingController(rootView: StatsInfo(model: model))
-        stats.title = "Stats"
-        stats.preferredContentSize = CGSize(width: 0, height: 360)
-        out.append(stats)
-        return out
-    }
-
-    /// The title in the info panel, and the chapters to jump between.
-    private func describe(_ item: AVPlayerItem) {
-        var meta = [metadata(.commonIdentifierTitle, model.title)]
-        if let s = model.subtitle { meta.append(metadata(.iTunesMetadataTrackSubTitle, s)) }
-        item.externalMetadata = meta
-        let chapters = model.chapters.filter { $0.end > $0.start }
-        if chapters.count > 1 {
-            let markers = chapters.map { ch in
-                AVTimedMetadataGroup(items: [metadata(.commonIdentifierTitle, ch.title)],
-                                     timeRange: CMTimeRange(start: CMTime(seconds: ch.start, preferredTimescale: 600),
-                                                            end: CMTime(seconds: ch.end, preferredTimescale: 600)))
-            }
-            item.navigationMarkerGroups = [AVNavigationMarkersGroup(title: nil, timedNavigationMarkers: markers)]
-        }
-    }
-
-    private func metadata(_ id: AVMetadataIdentifier, _ value: String) -> AVMetadataItem {
-        let m = AVMutableMetadataItem()
-        m.identifier = id
-        m.value = value as NSString
-        m.extendedLanguageTag = "und"
-        return m.copy() as! AVMetadataItem
-    }
-
-    private func menus() -> [UIMenuElement] {
-        var out: [UIMenuElement] = []
-        let model = self.model
-        // Changing audio needs a new stream from the server, so the server's tracks are listed here.
-        if model.audioStreams.count > 1 {
-            let tracks = model.audioStreams.map { s in
-                UIAction(title: s.label, state: s.typeIndex == model.audioIndex ? .on : .off) { _ in
-                    MainActor.assumeIsolated { model.selectAudio(s.typeIndex) }
-                }
-            }
-            out.append(UIMenu(title: "Audio Track", image: UIImage(systemName: "waveform"), options: .singleSelection, children: tracks))
-        }
-        if model.versions.count > 1 {
-            let versions = model.versions.map { v in
-                UIAction(title: v.label, state: v.id == model.fileId ? .on : .off) { _ in
-                    MainActor.assumeIsolated { model.selectVersion(v.id) }
-                }
-            }
-            out.append(UIMenu(title: "Version", image: UIImage(systemName: "square.stack"), options: .singleSelection, children: versions))
-        }
-        if model.onlineSubtitles || !model.sideTracks.isEmpty { out.append(onlineSubtitlesMenu()) }
-        return out
-    }
-
-    /// Subtitles from the subtitle sites: the ones already downloaded for this
-    /// title, then a search, run when the menu opens.
-    private func onlineSubtitlesMenu() -> UIMenu {
-        let model = self.model
-        let on = model.sideSubtitle?.track.index
-        var kept: [UIMenuElement] = []
-        if on != nil {
-            kept.append(UIAction(title: "Off") { _ in MainActor.assumeIsolated { model.clearSideSubtitle() } })
-        }
-        kept += model.sideTracks.map { t in
-            UIAction(title: t.title ?? t.language ?? "Subtitles", state: t.index == on ? .on : .off) { _ in
-                MainActor.assumeIsolated { Task { try? await model.showSideSubtitle(t) } }
-            }
-        }
-        var children: [UIMenuElement] = []
-        if !kept.isEmpty { children.append(UIMenu(title: "", options: .displayInline, children: kept)) }
-        if model.onlineSubtitles {
-            let search = UIDeferredMenuElement.uncached { done in
-                Task { @MainActor in
-                    do {
-                        let found = try await model.searchOnlineSubtitles()
-                        if found.isEmpty {
-                            done([UIAction(title: "Nothing found", attributes: .disabled) { _ in }])
-                            return
+    var body: some View {
+        let length = max(model.duration, 1)
+        Press(grow: 1, name: "Timeline, \(formatClock(desk.at)) of \(formatClock(model.duration))", first: desk.toLine, onFocus: { desk.onLine($0) }, action: { desk.okOnLine() }) { on in
+            GeometryReader { g in
+                let w = max(g.size.width, 1)
+                let x = { (t: Double) in w * CGFloat(min(max(t / length, 0), 1)) }
+                let spot = x(desk.at)
+                ZStack(alignment: .leading) {
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(Color.wrenCream.opacity(0.25))
+                        ForEach([model.markers.recap, model.markers.intro, model.markers.credits].compactMap { $0 }, id: \.start) { r in
+                            Rectangle().fill(Color.wrenEmber.opacity(0.4)).frame(width: max(4, x(r.end) - x(r.start))).offset(x: x(r.start))
                         }
-                        done(found.prefix(40).map { r in
-                            UIAction(title: r.name.isEmpty ? r.provider : r.name, subtitle: r.detail) { _ in
-                                MainActor.assumeIsolated { Task { try? await model.addOnlineSubtitle(r) } }
-                            }
-                        })
-                    } catch {
-                        done([UIAction(title: error.localizedDescription, attributes: .disabled) { _ in }])
+                        Rectangle().fill(Color.wrenEmber).frame(width: spot)
+                        ForEach(model.chapters.filter { $0.start > 0.5 }, id: \.start) { c in
+                            Rectangle().fill(Color.wrenBackground.opacity(0.7)).frame(width: 4).offset(x: x(c.start) - 2)
+                        }
+                    }
+                    .frame(height: on ? 14 : 8)
+                    .clipShape(Capsule())
+                    Circle().fill(Color.wrenCream).frame(width: 32, height: 32).shadow(color: .black.opacity(0.4), radius: 6)
+                        .scaleEffect(on ? 1 : 0.01).opacity(on ? 1 : 0)
+                        .offset(x: min(max(spot, 16), w - 16) - 16)
+                }
+                .frame(maxHeight: .infinity)
+                .overlay(alignment: .bottomLeading) {
+                    if let at = desk.scrub {
+                        ScrubPreview(url: model.thumbURL(at), seconds: at, chapter: model.chapters.last { $0.start <= at + 0.01 }?.title ?? "", waits: desk.waitsForOK)
+                            .offset(x: min(max(spot - ScrubPreview.width / 2, 0), w - ScrubPreview.width), y: -56)
                     }
                 }
             }
-            children.append(UIMenu(title: "Search", options: .displayInline, children: [search]))
-        }
-        return UIMenu(title: "Online Subtitles", image: UIImage(systemName: "captions.bubble"), children: children)
-    }
-
-    private func actions() -> [UIAction] {
-        let model = self.model
-        switch skip {
-        case .recap:
-            return [UIAction(title: "Skip Recap", image: UIImage(systemName: "forward.fill")) { _ in
-                MainActor.assumeIsolated { model.skipRecap() }
-            }]
-        case .intro:
-            return [UIAction(title: "Skip Intro", image: UIImage(systemName: "forward.fill")) { _ in
-                MainActor.assumeIsolated { model.skipIntro() }
-            }]
-        case .credits:
-            let next = UIAction(title: hasNext ? "Next Episode" : "Skip Credits", image: UIImage(systemName: "forward.end.fill")) { _ in
-                MainActor.assumeIsolated { model.skipCredits() }
-            }
-            guard hasNext else { return [next] }
-            let stay = UIAction(title: "Watch Credits") { _ in MainActor.assumeIsolated { model.dismissCredits() } }
-            return [stay, next]
-        case nil:
-            return []
+            .frame(height: 48)
         }
     }
 }
 
-/// The info panel's Episodes tab: the season's episodes in a row, with the
-/// show's other seasons above it.
-private struct EpisodesInfo: View {
-    @Environment(AppState.self) private var state
+/// The frame where the film would go on from. The last one stays up until the
+/// next arrives, so holding a direction doesn't flicker.
+private struct ScrubPreview: View {
+    static let width: CGFloat = 512
+    let url: URL?
+    let seconds: Double
+    let chapter: String
+    let waits: Bool
+    @State private var frame: UIImage?
+
+    var body: some View {
+        VStack(spacing: 14) {
+            if url != nil {
+                ZStack {
+                    Color.black
+                    if let frame { Image(uiImage: frame).resizable().scaledToFit() }
+                }
+                .frame(width: Self.width, height: 288)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.wrenCream, lineWidth: 4))
+            }
+            VStack(spacing: 2) {
+                Text(formatClock(seconds)).font(.ui(32, .semibold).monospacedDigit())
+                if !chapter.isEmpty { Text(chapter).font(.ui(25)).foregroundStyle(Color.wrenMuted).lineLimit(1) }
+                if waits { Text("Press OK to go here").font(.ui(25, .medium)).foregroundStyle(Color.wrenEmberText) }
+            }
+            .padding(.horizontal, 24).padding(.vertical, 10)
+            .background(Color.wrenRaisedHigh.opacity(0.96), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .frame(width: Self.width)
+        .fixedSize()
+        .task(id: url) {
+            guard let url, let (data, _) = try? await URLSession.shared.data(from: url), !Task.isCancelled, let got = UIImage(data: data) else { return }
+            frame = got
+        }
+    }
+}
+
+// MARK: Its menus
+
+private struct ChaptersMenu: View {
+    let model: PlayerModel
+
+    var body: some View {
+        MenuHeading("Chapters")
+        ForEach(Array(model.chapters.enumerated()), id: \.offset) { i, c in
+            MenuRow(c.title.isEmpty ? "Chapter \(i + 1)" : c.title, selected: model.currentChapter == c, trailing: formatClock(c.start)) { model.seek(toChapter: c) }
+        }
+    }
+}
+
+private struct AudioMenu: View {
+    let model: PlayerModel
+
+    var body: some View {
+        MenuHeading("Audio")
+        ForEach(model.audioStreams, id: \.typeIndex) { a in
+            MenuRow(plainName(a.label), selected: model.audioStreams.count == 1 || model.audioIndex == a.typeIndex) { model.selectAudio(a.typeIndex) }
+        }
+    }
+}
+
+private struct VersionsMenu: View {
+    let model: PlayerModel
+
+    var body: some View {
+        MenuHeading("Version")
+        ForEach(model.versions) { v in
+            let parts = v.label.components(separatedBy: " · ")
+            MenuRow(parts.prefix(2).joined(separator: " · "), detail: parts.dropFirst(2).joined(separator: " · "), selected: model.fileId == v.id) { model.selectVersion(v.id) }
+        }
+        if model.versions.isEmpty { MenuRow("The best one for this TV", selected: true) {} }
+        MenuDivider()
+        MenuHeading("Trouble playing?")
+        MenuRow("Try another version", detail: "Keeps your place", symbol: "square.stack") { model.tryAnotherVersion() }
+        MenuRow(model.looking ? "Looking for new versions…" : "Look for new versions", detail: "Searches while this keeps playing",
+                symbol: "arrow.clockwise", spinning: model.looking) { model.lookForVersions() }
+    }
+}
+
+/// A track's name without what it says twice: files often name a track for its
+/// language, which gives "English · English (SDH)".
+private func plainName(_ name: String) -> String {
+    let parts = name.components(separatedBy: " · ")
+    return parts.enumerated().filter { i, p in
+        !parts[(i + 1)...].contains { $0.caseInsensitiveCompare(p) == .orderedSame || $0.lowercased().hasPrefix(p.lowercased() + " ") }
+    }.map(\.element).joined(separator: " · ")
+}
+
+private func languageName(_ code: String) -> String { Locale.current.localizedString(forLanguageCode: code) ?? code }
+
+/// "eng" and "en-US" are both English.
+private func sameLanguage(_ a: String?, _ b: String?) -> Bool {
+    guard let a, let b, !a.isEmpty, !b.isEmpty else { return false }
+    let short = { (s: String) in Locale.Language(identifier: s).languageCode?.identifier(.alpha2) ?? s.lowercased() }
+    return short(a) == short(b)
+}
+
+/// Subtitles in the viewer's language first, then the rest. Back goes to the
+/// list before it closes.
+private struct SubtitlesMenu: View {
+    @Environment(Menus.self) private var menus
+    let model: PlayerModel
+    @State private var page = Page.list
+    /// The list just left, for the remote to go back to its line.
+    @State private var from: Page?
+
+    private enum Page: Hashable { case list, languages, style, look(SubtitleLookPart) }
+
+    private struct Sub: Identifiable {
+        var id: String
+        var title: String
+        var detail: String
+        var lang: String?
+        var on: Bool
+        /// Found online, rather than in the file.
+        var online = false
+        /// Only the lines in another language.
+        var forced = false
+        var pick: () -> Void
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch page {
+            case .list: list
+            case .languages:
+                top("More languages", to: .list)
+                ForEach(others) { row($0) }
+            case .style:
+                top("Subtitle style", to: .list)
+                ForEach(SubtitleLookPart.allCases, id: \.self) { p in
+                    MenuRow(p.name, trailing: "\(p.now)  ›", stays: true, first: from == .look(p)) { go(.look(p), back: .style) }
+                }
+                if SubtitleLook.shared.style != SubtitleStyle() { MenuRow("Reset", stays: true) { SubtitleLook.shared.style = SubtitleStyle() } }
+            case .look(let p):
+                top(p.name, to: .style)
+                ForEach(p.choices, id: \.name) { c in MenuRow(c.name, selected: c.name == p.now, stays: true) { c.set() } }
+            }
+        }
+        .id(page)
+        .onChange(of: page) { _, p in model.stylingSubtitles = p != .list && p != .languages }
+        .onDisappear { model.stylingSubtitles = false }
+    }
+
+    private func go(_ to: Page, back: Page) {
+        from = page
+        page = to
+        menus.back = { returns(to: back) }
+    }
+
+    private func returns(to: Page) {
+        from = page
+        page = to
+        menus.back = to == .style ? { returns(to: .list) } : nil
+    }
+
+    @ViewBuilder
+    private func top(_ title: String, to: Page) -> some View {
+        MenuRow(title, symbol: "chevron.left", stays: true, first: from == .list) { returns(to: to) }
+        MenuDivider()
+    }
+
+    private var viewerLanguage: String {
+        if let l = model.prefs?.subtitleLanguage, !l.isEmpty { return l }
+        return model.autoLanguage ?? Locale.current.language.languageCode?.identifier(.alpha2) ?? "en"
+    }
+
+    private var others: [Sub] {
+        let mine = viewerLanguage
+        return listed.filter { !sameLanguage($0.lang, mine) }
+    }
+
+    /// The file's own come first and switch to one from online by themselves
+    /// when they don't work, so those are only listed for a language the file
+    /// doesn't have in full, or while one is on.
+    private var listed: [Sub] {
+        let all = subs
+        let own = all.filter { !$0.online && !$0.forced }
+        return all.filter { s in !s.online || s.on || !own.contains { sameLanguage($0.lang, s.lang) } }
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        let mine = viewerLanguage
+        let all = listed
+        let first = all.filter { sameLanguage($0.lang, mine) }
+        let rest = others
+        let finding = model.autoLanguage != nil && model.subtitleNote?.busy == true
+        let returned = from != nil
+        // Why these come first.
+        MenuHeading("Subtitles", note: "Default: \(languageName(mine))")
+        ForEach(first) { row($0, lands: !returned) }
+        if first.allSatisfy(\.forced), model.onlineSubtitles {
+            MenuRow(languageName(mine), detail: finding ? "Finding the best match…" : "Finds the best match online", spinning: finding) { model.findSubtitles(mine) }
+        }
+        // One in another language is here too while it's on.
+        ForEach(rest.filter(\.on)) { row($0, lands: !returned) }
+        MenuRow("Off", selected: !all.contains(where: \.on), lands: !returned) { model.selectSubtitle(nil) }
+        MenuDivider()
+        if model.canSwapSubtitles { MenuRow("Wrong subtitles? Try another", symbol: "arrow.triangle.2.circlepath") { model.wrongSubtitles() } }
+        MenuRow("Subtitle style", symbol: "textformat.size", trailing: "›", stays: true, first: from == .style) { go(.style, back: .list) }
+        if !rest.isEmpty { MenuRow("More languages", symbol: "globe", trailing: "\(rest.count)  ›", stays: true, first: from == .languages) { go(.languages, back: .list) } }
+    }
+
+    private func row(_ s: Sub, lands: Bool = true) -> some View { MenuRow(plainName(s.title), detail: s.detail, selected: s.on, lands: lands, action: s.pick) }
+
+    private func isForced(_ t: SubtitleTrack?, _ name: String) -> Bool { t?.forced == true || name.localizedCaseInsensitiveContains("forced") }
+
+    private var subs: [Sub] {
+        var out: [Sub] = []
+        for o in model.legibleOptions {
+            let t = model.track(of: o)
+            let on = model.sideSubtitle == nil && model.selectedLegible == o
+            out.append(Sub(id: "a\(o.displayName)", title: t?.label ?? o.displayName, detail: "In this file",
+                           lang: t?.language ?? o.locale?.language.languageCode?.identifier(.alpha2), on: on, forced: isForced(t, o.displayName)) { model.selectSubtitle(o) })
+        }
+        for t in model.sideTracks {
+            out.append(Sub(id: "s\(t.index)", title: t.language.map(languageName) ?? "Subtitles",
+                           detail: ["Found online", t.title?.replacingOccurrences(of: " (online)", with: "")].compactMap { $0 }.joined(separator: " · "),
+                           lang: t.language, on: model.sideOn == t.index, online: true) { Task { try? await model.showSideSubtitle(t) } })
+        }
+        return out
+    }
+}
+
+// MARK: Episodes
+
+/// The season's episodes under the buttons.
+private struct EpisodeShelf: View {
     let model: PlayerModel
     let close: () -> Void
     @State private var seasons: [Item] = []
     @State private var seasonId: String?
     @State private var episodes: [Item]?
-    @FocusState private var focus: String?
+    @State private var opening = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            if seasons.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 16) {
-                        ForEach(seasons) { s in
-                            Button { seasonId = s.id } label: {
-                                Text(s.displayTitle).font(.callout.weight(s.id == seasonId ? .bold : .regular))
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(s.id == seasonId ? Color.wrenEmber : nil)
-                        }
-                    }
-                    .padding(.horizontal, TV.gutter)
-                }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 14) {
+                if let s = seasons.first(where: { $0.id == seasonId }) { SeasonPicker(seasons: seasons, season: s, place: .above) { seasonId = $0.id } }
+                else { Text("Episodes").font(.heading(size: 42)).padding(.horizontal, 18).padding(.vertical, 6) }
+                if let n = episodes?.count { Text("\(n) episode\(n == 1 ? "" : "s")").font(.ui(27)).foregroundStyle(Color.wrenMuted) }
             }
+            .padding(.horizontal, TV.gutter - 18).frame(maxWidth: .infinity, alignment: .leading).focusSection()
             if let eps = episodes {
+                let start = eps.first { $0.id == model.itemId }?.id ?? eps.first?.id
                 ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 40) {
-                            ForEach(eps) { e in card(e).id(e.id) }
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 32) {
+                            ForEach(eps) { e in
+                                EpisodeCard(episode: e, width: 400, tag: e.id == model.itemId ? "Playing" : nil, compact: true, first: opening && e.id == start) {
+                                    close()
+                                    if e.id != model.itemId { model.playEpisode(e) }
+                                }
+                                .id(e.id)
+                            }
                         }
-                        .padding(.horizontal, TV.gutter)
-                        .padding(.vertical, 20)
+                        .padding(.horizontal, TV.gutter).padding(.vertical, 20)
                     }
+                    .scrollIndicators(.hidden).scrollClipDisabled()
+                    .frame(height: 356)
                     .onAppear {
-                        if let cur = eps.first(where: { $0.id == model.itemId }) {
-                            proxy.scrollTo(cur.id, anchor: .leading)
-                            focus = cur.id
-                        }
+                        if let start { proxy.scrollTo(start, anchor: .leading) }
+                        // Changing season leaves the remote on its name.
+                        Task { try? await Task.sleep(for: .milliseconds(400)); opening = false }
                     }
                 }
+                .id(seasonId)
+                .focusSection()
             } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+                WrenSpinner().frame(maxWidth: .infinity).frame(height: 356)
             }
         }
+        .padding(.top, 24)
         .task {
             guard let ep = model.episode else { return }
             if seasonId == nil { seasonId = ep.parentId }
@@ -340,63 +542,82 @@ private struct EpisodesInfo: View {
         }
         .task(id: seasonId) {
             guard let seasonId else { return }
-            let eps = await model.children(seasonId).sorted { $0.episodeNumber < $1.episodeNumber }
-            episodes = eps
+            let got = await model.children(seasonId).sorted { $0.episodeNumber < $1.episodeNumber }
+            if !Task.isCancelled { episodes = got }
         }
-    }
-
-    private func card(_ e: Item) -> some View {
-        let playing = e.id == model.itemId
-        return VStack(alignment: .leading, spacing: 10) {
-            Button {
-                if !playing { model.playEpisode(e) }
-                close()
-            } label: {
-                RemoteImage(url: state.api?.imageURL(e.stillPath ?? e.backdropPath, size: "w500"))
-                    .frame(width: 340, height: 191)
-                    .overlay(alignment: .bottom) {
-                        if let p = e.progress, p.position > 0, !p.watched, !playing { ProgressStrip(fraction: p.fraction) }
-                    }
-                    .overlay(alignment: .topLeading) {
-                        if playing {
-                            Text("Playing").font(.caption2.bold()).padding(.horizontal, 10).padding(.vertical, 4)
-                                .background(Color.wrenEmber, in: RoundedRectangle(cornerRadius: 6)).padding(12)
-                        }
-                    }
-                    .overlay(alignment: .topTrailing) {
-                        if e.isWatched, !playing {
-                            Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(.white, Color.wrenEmber).padding(12)
-                        }
-                    }
-            }
-            .buttonStyle(.card)
-            .focused($focus, equals: e.id)
-            Text("\(e.episodeNumber). \(e.title)").font(.caption).lineLimit(1)
-            if let m = e.runtimeMin, m > 0 { Text("\(m) min").font(.caption2).foregroundStyle(.secondary) }
-        }
-        .frame(width: 340)
     }
 }
 
-/// The info panel's Stats tab: how the title is playing, refreshed every second.
-private struct StatsInfo: View {
+/// Up next: during the credits it waits; once the episode is over it counts
+/// down and plays.
+private struct NextCard: View {
+    @Environment(AppState.self) private var state
+    let next: Item
+    let counts: Bool
+    /// Has the remote.
+    let takes: Bool
+    let play: () -> Void
+    let stay: () -> Void
+    @State private var left = 10
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 36, style: .continuous)
+        HStack(spacing: 32) {
+            RemoteImage(url: state.api?.imageURL(next.stillPath ?? next.backdropPath, size: "w500"))
+                .frame(width: 392, height: 220).clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Up next · \(next.episodeLabel)").font(.ui(26, .semibold)).foregroundStyle(Color.wrenEmberText)
+                Text(next.title).font(.heading(size: 36)).lineLimit(2)
+                HStack(spacing: 16) {
+                    PillButton(counts ? "Play in \(left)" : "Play", symbol: "play.fill", primary: true, first: takes, height: 76, action: play)
+                    PillButton(counts ? "Not now" : "Watch credits", height: 76, action: stay)
+                }
+                .monospacedDigit().fixedSize().padding(.top, 16)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(32).frame(width: 1180)
+        .background(Color(red: 0x1B / 255, green: 0x18 / 255, blue: 0x20 / 255).opacity(0.96), in: shape)
+        .overlay(shape.strokeBorder(.white.opacity(0.09), lineWidth: 2))
+        .focusSection()
+        .task(id: next.id) {
+            guard counts else { return }
+            left = 10
+            while left > 0 {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+                left -= 1
+            }
+            play()
+        }
+    }
+}
+
+// MARK: Stats, and no picture
+
+/// How the title is playing, refreshed every second.
+private struct StatsPanel: View {
     let model: PlayerModel
     @State private var rows: [(String, String)] = []
 
     var body: some View {
-        ScrollView {
-            Grid(alignment: .leading, horizontalSpacing: 40, verticalSpacing: 8) {
+        let shape = RoundedRectangle(cornerRadius: 32, style: .continuous)
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Stats").font(.heading(size: 32))
+            Grid(alignment: .topLeading, horizontalSpacing: 28, verticalSpacing: 10) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
                     GridRow {
-                        Text(r.0).foregroundStyle(.secondary)
-                        Text(r.1)
+                        Text(r.0).foregroundStyle(Color.wrenMuted)
+                        Text(r.1).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .font(.callout)
                 }
             }
-            .padding(.horizontal, TV.gutter)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .font(.ui(25).monospacedDigit())
         }
+        .padding(36).frame(width: 800, alignment: .leading)
+        .background(Color(red: 0x1B / 255, green: 0x18 / 255, blue: 0x20 / 255).opacity(0.95), in: shape)
+        .overlay(shape.strokeBorder(.white.opacity(0.09), lineWidth: 2))
+        .allowsHitTesting(false)
         .task {
             while !Task.isCancelled {
                 rows = model.stats()
@@ -406,76 +627,27 @@ private struct StatsInfo: View {
     }
 }
 
-/// Starting: the title and what the server is doing.
-private struct StatusView: View {
-    let title: String
-    let subtitle: String?
-    let message: String?
-
-    var body: some View {
-        VStack(spacing: 24) {
-            ProgressView()
-            if !title.isEmpty { Text(title).font(.heading(.title2)) }
-            if let subtitle { Text(subtitle).foregroundStyle(.secondary) }
-            if let message { Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 1000) }
-        }
-    }
-}
-
-private struct ErrorView: View {
-    let message: String
-    let retry: () -> Void
-    let close: () -> Void
-
-    var body: some View {
-        VStack(spacing: 30) {
-            Image(systemName: "exclamationmark.triangle").font(.system(size: 64)).foregroundStyle(Color.wrenEmber)
-            Text("Couldn't play this").font(.heading(.title2))
-            Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 1100)
-            HStack(spacing: 30) {
-                Button("Try Again", action: retry)
-                Button("Close", action: close)
-            }
-        }
-    }
-}
-
-/// The next episode, starting by itself after a few seconds.
-private struct UpNextView: View {
+private struct Failed: View {
     @Environment(AppState.self) private var state
     let model: PlayerModel
-    let next: Item
-    let close: () -> Void
-    @State private var left = 10
+    let why: String
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            RemoteImage(url: state.api?.imageURL(next.stillPath ?? next.backdropPath, size: "w1280"))
-                .overlay { LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom) }
-                .ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Up Next").font(.callout.weight(.semibold)).foregroundStyle(Color.wrenEmber)
-                Text(next.showTitle ?? "").font(.headline).foregroundStyle(.secondary)
-                Text("\(next.episodeLabel) — \(next.title)").font(.heading(.title))
-                if let o = next.overview { Text(o).lineLimit(3).frame(maxWidth: 1100, alignment: .leading) }
-                HStack(spacing: 30) {
-                    Button { model.playNext() } label: { Label("Play in \(left)", systemImage: "play.fill") }
-                        .prefersDefaultFocus(true, in: ns)
-                    Button("Close", action: close)
+        ZStack {
+            if let art = model.episode?.backdropPath ?? model.episode?.stillPath {
+                RemoteImage(url: state.api?.imageURL(art, size: "w1280"), quiet: true).blur(radius: 48).opacity(0.25)
+            }
+            VStack(spacing: 20) {
+                Text("Can’t play this right now").font(.heading(size: 56))
+                Text(why).font(.ui(32)).foregroundStyle(Color.wrenMuted).multilineTextAlignment(.center).frame(maxWidth: 1120)
+                HStack(spacing: 24) {
+                    PillButton("Try again", symbol: "arrow.clockwise", primary: true, first: true) { model.retry() }
+                    PillButton("Try another version") { model.tryAnotherVersion() }
+                    PillButton(model.looking ? "Looking…" : "Look for new versions", busy: model.looking) { model.lookForVersions() }
                 }
-                .padding(.top, 12)
+                .padding(.top, 28)
+                Text(model.notice ?? " ").font(.ui(28)).foregroundStyle(Color.wrenMuted)
             }
-            .padding(TV.gutter)
-        }
-        .focusScope(ns)
-        .task {
-            while left > 0, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                left -= 1
-            }
-            if !Task.isCancelled { model.playNext() }
         }
     }
-
-    @Namespace private var ns
 }

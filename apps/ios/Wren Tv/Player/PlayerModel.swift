@@ -221,9 +221,11 @@ final class PlayerModel {
     @ObservationIgnored private var subtitlesOff = false
     /// The download on now was the server's pick for this file.
     @ObservationIgnored private var sideIsAuto = false
-    #if os(iOS)
     @ObservationIgnored private var cueReader: CueReader?
-    #endif
+    @ObservationIgnored private var toggled = Date.distantPast
+    /// The system's own player has the picture (Apple TV's), which draws
+    /// subtitles itself and has nowhere to say what's happening with them.
+    @ObservationIgnored var systemControls = false
 
     init(target: PlayTarget, api: WrenTVAPI, online: Bool) {
         self.api = api
@@ -352,15 +354,12 @@ final class PlayerModel {
         startProgressLoop()
         if nextEpisode == nil { Task { nextEpisode = await findNextEpisode() } }
         if prefs == nil { Task { prefs = try? await api.prefs() } }
-        // The Apple TV app has nowhere to say what's happening yet.
-        #if os(iOS)
-        guard !subtitlesByHand, sideSubtitle == nil else { return }
+        guard !systemControls, !subtitlesByHand, sideSubtitle == nil else { return }
         if let lang = resp.autoSubtitles, !lang.isEmpty {
             startAuto(lang)
         } else if let i = resp.subtitleIndex, i >= 0, let t = subtitles.first(where: { $0.index == i }), let lang = t.language, !lang.isEmpty {
             startAuto(lang, track: Self.isPicture(t.codec) ? nil : i)
         }
-        #endif
     }
 
     /// A streamed title's lookup goes on after play starts: pick up the
@@ -415,9 +414,7 @@ final class PlayerModel {
         seekTarget = nil
         seekID += 1
         avCue = nil
-        #if os(iOS)
         cueReader = nil
-        #endif
         floating = false
         external = false
         progressTask?.cancel()
@@ -452,10 +449,12 @@ final class PlayerModel {
         if start > 1 {
             player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .positiveInfinity)
         }
+        if !systemControls {
+            let reader = CueReader(now: { [weak item] in item?.currentTime().seconds ?? 0 }) { [weak self] c in MainActor.assumeIsolated { self?.avCue = c } }
+            item.add(reader.output)
+            cueReader = reader
+        }
         #if os(iOS)
-        let reader = CueReader { [weak self] c in MainActor.assumeIsolated { self?.avCue = c } }
-        item.add(reader.output)
-        cueReader = reader
         player.publisher(for: \.isExternalPlaybackActive).receive(on: DispatchQueue.main).sink { [weak self] on in
             if self?.external != on { self?.external = on }
         }.store(in: &subs)
@@ -519,6 +518,7 @@ final class PlayerModel {
             }
             guard let self, self.avPlayer?.currentItem === item else { return }
             self.avCue = nil
+            self.cueReader?.forget()
             item.select(pick, in: group)
             self.legibleOptions = options
             self.selectedLegible = pick
@@ -548,6 +548,13 @@ final class PlayerModel {
     private func tick(_ t: Double) {
         guard t.isFinite else { return }
         position = t
+        if let r = cueReader {
+            r.played(to: t)
+            if r.waiting, selectedLegible != nil {
+                let line = r.remembered(at: t)
+                if avCue != line { avCue = line }
+            }
+        }
         if let d = avPlayer?.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
         updateSkip()
     }
@@ -557,6 +564,20 @@ final class PlayerModel {
     func togglePause() {
         guard let p = avPlayer else { return }
         p.rate == 0 ? play() : pause()
+    }
+
+    /// The remote's play button can arrive both as a press and as a command
+    /// from the system: one press, one change.
+    func remoteToggle() {
+        guard Date().timeIntervalSince(toggled) > 0.35 else { return }
+        toggled = Date()
+        togglePause()
+    }
+
+    /// The frame nearest a time, when the server has them.
+    func thumbURL(_ seconds: Double) -> URL? {
+        guard !isOffline, let t = response?.thumbs, t.interval > 0 else { return nil }
+        return api.absolute("\(t.url)\(max(0, Int((seconds / t.interval).rounded()))).jpg")
     }
 
     private func play() {
@@ -647,15 +668,14 @@ final class PlayerModel {
         clearSideSubtitle()
         guard let item = avPlayer?.currentItem else { return }
         avCue = nil
+        cueReader?.forget()
         selectedLegible = option
         Task {
             guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible), selectedLegible == option else { return }
             item.select(option, in: group)
         }
-        #if os(iOS)
         // Watch that it loads.
-        if let option, let t = track(of: option), let lang = t.language, !lang.isEmpty { startAuto(lang, track: t.index) }
-        #endif
+        if !systemControls, let option, let t = track(of: option), let lang = t.language, !lang.isEmpty { startAuto(lang, track: t.index) }
     }
 
     /// What the server knows about one of the stream's tracks: it names
@@ -744,9 +764,7 @@ final class PlayerModel {
 
     /// The system draws the subtitles where the app can't.
     private func drawCues() {
-        #if os(iOS)
         cueReader?.output.suppressesPlayerRendering = !elsewhere
-        #endif
     }
 
     /// Has the server find subtitles that fit, and shows what it's doing.
@@ -849,6 +867,7 @@ final class PlayerModel {
         } else if let item = avPlayer?.currentItem {
             selectedLegible = nil
             avCue = nil
+            cueReader?.forget()
             Task {
                 guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible), selectedLegible == nil else { return }
                 item.select(nil, in: group)
@@ -987,7 +1006,7 @@ final class PlayerModel {
         remoteTargets = [
             c.playCommand.addTarget { [weak self] _ in self?.play(); return .success },
             c.pauseCommand.addTarget { [weak self] _ in self?.pause(); return .success },
-            c.togglePlayPauseCommand.addTarget { [weak self] _ in self?.togglePause(); return .success },
+            c.togglePlayPauseCommand.addTarget { [weak self] _ in self?.remoteToggle(); return .success },
             c.skipForwardCommand.addTarget { [weak self] _ in self?.seek(by: 10); return .success },
             c.skipBackwardCommand.addTarget { [weak self] _ in self?.seek(by: -10); return .success },
             c.changePlaybackPositionCommand.addTarget { [weak self] e in

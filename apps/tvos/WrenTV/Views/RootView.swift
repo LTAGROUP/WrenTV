@@ -7,6 +7,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var phase
     /// When the app was last left.
     @State private var left: Date?
+    @State private var remote = RemoteInput()
 
     var body: some View {
         @Bindable var state = state
@@ -34,7 +35,13 @@ struct RootView: View {
                 left = Date()
             }
         }
-        .fullScreenCover(item: $state.playing) { target in PlayerScreen(target: target).environment(state) }
-        .fullScreenCover(item: $state.playingLive) { target in LivePlayerScreen(target: target).environment(state) }
+        .remoteCover((state.playing != nil || state.playingLive != nil) && !ApplePlayerChoice.on, input: remote, back: { if let back = remote.back { back() } else { state.playing = nil; state.playingLive = nil } }) {
+            ZStack {
+                if let t = state.playing { PlayerScreen(target: t, input: remote).id(t.id) } else if let t = state.playingLive { LivePlayerScreen(target: t, input: remote).id(t.id) }
+            }
+            .environment(state)
+        }
+        .fullScreenCover(item: ApplePlayerChoice.on ? $state.playing : .constant(nil)) { target in ApplePlayer(target: target).environment(state) }
+        .fullScreenCover(item: ApplePlayerChoice.on ? $state.playingLive : .constant(nil)) { target in AppleLivePlayer(target: target).environment(state) }
     }
 }

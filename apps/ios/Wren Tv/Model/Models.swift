@@ -911,6 +911,15 @@ struct PlayResponse: Codable {
     /// The viewer's subtitle language, when the file has none in it and the
     /// server can find some (see `AutoSubtitles`).
     var autoSubtitles: String?
+    /// Frames for the timeline, when the server can make them.
+    var thumbs: SeekThumbs?
+}
+
+/// Small frames of a title, one every `interval` seconds, numbered from 0.
+struct SeekThumbs: Codable, Hashable {
+    var url: String
+    var interval: Double
+    var width: Int?
 }
 
 /// How the server's search for fitting subtitles is going.

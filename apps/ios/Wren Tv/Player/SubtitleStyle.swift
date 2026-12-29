@@ -88,7 +88,18 @@ final class CueReader: NSObject, AVPlayerItemLegibleOutputPushDelegate {
     let output = AVPlayerItemLegibleOutput()
     private let show: (AttributedString?) -> Void
 
-    init(show: @escaping (AttributedString?) -> Void) {
+    // After a jump back into video it already has, AVPlayer says nothing until
+    // the line next changes. Until then the lines it gave before are used.
+    private var seen: [(from: Double, to: Double, text: AttributedString?)] = []
+    private var last: (at: Double, text: AttributedString?)?
+    private var clock = 0.0
+    /// AVPlayer hasn't said what's on since the last jump.
+    var waiting: Bool { last == nil }
+
+    private let now: () -> Double
+
+    init(now: @escaping () -> Double, show: @escaping (AttributedString?) -> Void) {
+        self.now = now
         self.show = show
         super.init()
         output.suppressesPlayerRendering = true
@@ -98,10 +109,39 @@ final class CueReader: NSObject, AVPlayerItemLegibleOutputPushDelegate {
     func legibleOutput(_ output: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString],
                        nativeSampleBuffers: [Any], forItemTime itemTime: CMTime) {
         let lines = strings.map(Self.plain).filter { !$0.characters.isEmpty }
-        show(lines.isEmpty ? nil : lines.dropFirst().reduce(lines[0]) { $0 + AttributedString("\n") + $1 })
+        let text = lines.isEmpty ? nil : lines.dropFirst().reduce(lines[0]) { $0 + AttributedString("\n") + $1 }
+        let at = itemTime.seconds
+        if let last, at > last.at { keep(last.at, at, last.text) }
+        last = (at, text)
+        clock = at
+        show(text)
     }
 
-    func outputSequenceWasFlushed(_ output: AVPlayerItemOutput) { show(nil) }
+    func outputSequenceWasFlushed(_ output: AVPlayerItemOutput) {
+        if let last, clock > last.at { keep(last.at, clock, last.text) }
+        last = nil
+        show(remembered(at: now()))
+    }
+
+    /// The film has played on to `t`. A jump isn't playing on.
+    func played(to t: Double) {
+        if last != nil, t > clock, t - clock < 1.5 { clock = t }
+    }
+
+    /// What was on at `t` the last time it played.
+    func remembered(at t: Double) -> AttributedString? {
+        seen.last { $0.from <= t && t < $0.to }?.text
+    }
+
+    /// Another track is on.
+    func forget() {
+        seen = []
+        last = nil
+    }
+
+    private func keep(_ from: Double, _ to: Double, _ text: AttributedString?) {
+        if let l = seen.last, l.text == text, abs(l.to - from) < 0.01 { seen[seen.count - 1].to = to } else { seen.append((from, to, text)) }
+    }
 
     /// The words, and which of them lean. The look is the viewer's.
     private static func plain(_ s: NSAttributedString) -> AttributedString {

@@ -27,6 +27,7 @@ final class LivePlayerModel {
     @ObservationIgnored private var itemSubs: Set<AnyCancellable> = []
     @ObservationIgnored private var remoteTargets: [Any] = []
     @ObservationIgnored private var stopped = false
+    @ObservationIgnored private var toggled = Date.distantPast
 
     init(api: WrenTVAPI, channel: LiveChannel, channels: [LiveChannel]) {
         self.api = api
@@ -38,18 +39,23 @@ final class LivePlayerModel {
         }.store(in: &subs)
     }
 
-    func tune(_ ch: LiveChannel) {
+    /// `after` waits first, so going quickly past channels doesn't open each one.
+    func tune(_ ch: LiveChannel, after wait: Duration = .zero) {
         channel = ch
         tuneTask?.cancel()
-        tuneTask = Task { await run(ch) }
+        phase = .loading
+        tuneTask = Task {
+            if wait > .zero { try? await Task.sleep(for: wait) }
+            if !Task.isCancelled { await run(ch) }
+        }
     }
 
     func retry() { tune(channel) }
 
     /// +1 is the next channel down the list.
-    func step(_ d: Int) {
+    func step(_ d: Int, after wait: Duration = .zero) {
         guard let i = channels.firstIndex(where: { $0.id == channel.id }), channels.count > 1 else { return }
-        tune(channels[(i + d + channels.count) % channels.count])
+        tune(channels[(i + d + channels.count) % channels.count], after: wait)
     }
 
     private func run(_ ch: LiveChannel) async {
@@ -108,6 +114,13 @@ final class LivePlayerModel {
         }
     }
 
+    /// One press of the remote can arrive twice, as a press and as a command.
+    func remoteToggle() {
+        guard Date().timeIntervalSince(toggled) > 0.35 else { return }
+        toggled = Date()
+        togglePause()
+    }
+
     func togglePause() {
         if player.timeControlStatus == .paused {
             // Back to the live edge rather than where it paused.
@@ -142,7 +155,7 @@ final class LivePlayerModel {
         remoteTargets = [
             c.playCommand.addTarget { [weak self] _ in self?.player.play(); return .success },
             c.pauseCommand.addTarget { [weak self] _ in self?.player.pause(); return .success },
-            c.togglePlayPauseCommand.addTarget { [weak self] _ in self?.togglePause(); return .success },
+            c.togglePlayPauseCommand.addTarget { [weak self] _ in self?.remoteToggle(); return .success },
             c.nextTrackCommand.addTarget { [weak self] _ in self?.step(1); return .success },
             c.previousTrackCommand.addTarget { [weak self] _ in self?.step(-1); return .success },
         ]

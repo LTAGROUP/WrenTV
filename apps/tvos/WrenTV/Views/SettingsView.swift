@@ -243,23 +243,50 @@ private struct SubtitleSample: View {
     }
 }
 
-/// How subtitles look, one choice to a line: here, and over the film in the player.
-struct SubtitleStyleRows: View {
-    @Bindable private var look = SubtitleLook.shared
+/// The parts of how subtitles look, for the lines here and the player's menu.
+enum SubtitleLookPart: CaseIterable {
+    case size, color, background, edge, height
+
+    var name: String { "\(self)".capitalized }
+
+    @MainActor var choices: [(name: String, set: () -> Void)] {
+        let look = SubtitleLook.shared
+        return switch self {
+        case .size: SubtitleStyle.sizes.map { s in (s.name, { look.style.size = s.value }) }
+        case .color: SubtitleStyle.Tint.allCases.map { t in (t.rawValue.capitalized, { look.style.tint = t }) }
+        case .background: Self.solid.map { s in (s.1, { look.style.background = s.0 }) }
+        case .edge: SubtitleStyle.Edge.allCases.map { e in (e.rawValue.capitalized, { look.style.edge = e }) }
+        case .height: Self.heights.map { h in (h.1, { look.style.raised = h.0 }) }
+        }
+    }
+
+    /// The name of the choice in use.
+    @MainActor var now: String {
+        let style = SubtitleLook.shared.style
+        return switch self {
+        case .size: SubtitleStyle.sizes.min { abs($0.value - style.size) < abs($1.value - style.size) }?.name ?? ""
+        case .color: style.tint.rawValue.capitalized
+        case .background: Self.near(Self.solid, style.background)
+        case .edge: style.edge.rawValue.capitalized
+        case .height: Self.near(Self.heights, style.raised)
+        }
+    }
 
     private static let solid: [(Double, String)] = [(0, "None"), (0.25, "25%"), (0.5, "50%"), (0.75, "75%"), (1, "Solid")]
     private static let heights: [(Double, String)] = [(0, "Bottom"), (0.05, "A little higher"), (0.1, "Higher"), (0.2, "Much higher"), (0.3, "Highest")]
+    private static func near(_ l: [(Double, String)], _ v: Double) -> String { l.min { abs($0.0 - v) < abs($1.0 - v) }?.1 ?? "" }
+}
+
+/// How subtitles look, one choice to a line.
+private struct SubtitleStyleRows: View {
+    private let look = SubtitleLook.shared
 
     var body: some View {
-        PickRow(title: "Size", options: SubtitleStyle.sizes.map { ($0.value, $0.name) }, selection: look.style.size) { look.style.size = $0 }
-        PickRow(title: "Color", options: SubtitleStyle.Tint.allCases.map { ($0, $0.rawValue.capitalized) }, selection: look.style.tint) { look.style.tint = $0 }
-        PickRow(title: "Background", options: Self.solid, selection: near(Self.solid, look.style.background)) { look.style.background = $0 }
-        PickRow(title: "Edge", options: SubtitleStyle.Edge.allCases.map { ($0, $0.rawValue.capitalized) }, selection: look.style.edge) { look.style.edge = $0 }
-        PickRow(title: "Height", options: Self.heights, selection: near(Self.heights, look.style.raised)) { look.style.raised = $0 }
+        ForEach(SubtitleLookPart.allCases, id: \.self) { p in
+            PickRow(title: p.name, options: p.choices.map { ($0.name, $0.name) }, selection: p.now) { name in p.choices.first { $0.name == name }?.set() }
+        }
         if look.style != SubtitleStyle() { ListRow("Reset") { look.style = SubtitleStyle() } }
     }
-
-    private func near(_ l: [(Double, String)], _ v: Double) -> Double { l.min { abs($0.0 - v) < abs($1.0 - v) }?.0 ?? 0 }
 }
 
 private struct WatchingPart: View {
@@ -307,7 +334,12 @@ private struct BrowsingPart: View {
 }
 
 private struct ThisTVPart: View {
+    @AppStorage(ApplePlayerChoice.key) private var applePlayer = false
+
     var body: some View {
+        FormSection("Player") {
+            ToggleRow(title: "Use Apple’s player", detail: "Its own controls and menus, in place of Wren TV’s", on: applePlayer) { applePlayer = $0 }
+        }
         FormSection("About") {
             Fact(title: "Wren TV for Apple TV", detail: "Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")") { EmptyView() }
             // Takes the remote, or it couldn't scroll down to it.

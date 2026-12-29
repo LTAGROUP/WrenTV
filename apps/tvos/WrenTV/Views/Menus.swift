@@ -184,10 +184,12 @@ struct MenuRow: View {
     var stays = false
     /// Starts here when the menu opens; the ticked line does by itself.
     var first = false
+    /// False on the way back from a list inside the menu, when the ticked line isn't where the remote was.
+    var lands = true
     let action: () -> Void
 
     init(_ title: String, detail: String? = nil, symbol: String? = nil, selected: Bool? = nil, trailing: String? = nil, isNew: Bool = false,
-         spinning: Bool = false, danger: Bool = false, stays: Bool = false, first: Bool = false, action: @escaping () -> Void) {
+         spinning: Bool = false, danger: Bool = false, stays: Bool = false, first: Bool = false, lands: Bool = true, action: @escaping () -> Void) {
         self.title = title
         self.detail = detail
         self.symbol = symbol
@@ -198,11 +200,12 @@ struct MenuRow: View {
         self.danger = danger
         self.stays = stays
         self.first = first
+        self.lands = lands
         self.action = action
     }
 
     var body: some View {
-        Press(grow: 1, first: first || selected == true) {
+        Press(grow: 1, first: first || selected == true && lands) {
             if !stays { menus.close() }
             action()
         } label: { on in

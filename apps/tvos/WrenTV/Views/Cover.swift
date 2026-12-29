@@ -5,13 +5,64 @@ extension View {
     /// Something over the whole screen, like `fullScreenCover`, that decides for
     /// itself what Back on the remote does. SwiftUI's own closes on Back without
     /// asking. The remote stays inside it, and goes back to where it was after.
-    func remoteCover(_ shown: Bool, back: @escaping () -> Void, @ViewBuilder content: @escaping () -> some View) -> some View {
-        background { Presenter(shown: shown, back: back, content: content).frame(width: 0, height: 0).accessibilityHidden(true) }
+    /// `input` hears the rest of the remote too, for the players.
+    func remoteCover(_ shown: Bool, input: RemoteInput? = nil, back: @escaping () -> Void, @ViewBuilder content: @escaping () -> some View) -> some View {
+        background { Presenter(shown: shown, input: input, back: back, content: content).frame(width: 0, height: 0).accessibilityHidden(true) }
     }
+}
+
+/// The remote as the players use it: its edges, held or tapped, its play
+/// button, and a finger moving on it. What has the focus still gets them too.
+@MainActor
+final class RemoteInput: NSObject, UIGestureRecognizerDelegate {
+    enum Key { case left, right, up, down, play }
+    struct Swipe { var began = false, ended = false; var x = 0.0, y = 0.0, speed = 0.0 }
+
+    var press: (Key, _ down: Bool) -> Void = { _, _ in }
+    var swipe: (Swipe) -> Void = { _ in }
+    /// Set by whatever is shown; nil until it's there.
+    var back: (() -> Void)?
+
+    func clear() {
+        press = { _, _ in }
+        swipe = { _ in }
+        back = nil
+    }
+    private var keys: [ObjectIdentifier: Key] = [:]
+
+    func listen(on view: UIView) {
+        for (type, key) in [(UIPress.PressType.leftArrow, Key.left), (.rightArrow, .right), (.upArrow, .up), (.downArrow, .down), (.playPause, .play)] {
+            let r = UILongPressGestureRecognizer(target: self, action: #selector(pressed))
+            r.minimumPressDuration = 0
+            r.allowedPressTypes = [NSNumber(value: type.rawValue)]
+            r.cancelsTouchesInView = false
+            r.delegate = self
+            keys[ObjectIdentifier(r)] = key
+            view.addGestureRecognizer(r)
+        }
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned))
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
+        pan.cancelsTouchesInView = false
+        pan.delegate = self
+        view.addGestureRecognizer(pan)
+    }
+
+    @objc private func pressed(_ r: UILongPressGestureRecognizer) {
+        guard let key = keys[ObjectIdentifier(r)] else { return }
+        if r.state == .began { press(key, true) } else if r.state == .ended || r.state == .cancelled || r.state == .failed { press(key, false) }
+    }
+
+    @objc private func panned(_ r: UIPanGestureRecognizer) {
+        let at = r.translation(in: r.view), v = r.velocity(in: r.view)
+        swipe(Swipe(began: r.state == .began, ended: r.state == .ended || r.state == .cancelled, x: at.x, y: at.y, speed: v.x))
+    }
+
+    nonisolated func gestureRecognizer(_ a: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool { true }
 }
 
 private struct Presenter<Content: View>: UIViewControllerRepresentable {
     let shown: Bool
+    let input: RemoteInput?
     let back: () -> Void
     @ViewBuilder let content: () -> Content
 
@@ -19,6 +70,7 @@ private struct Presenter<Content: View>: UIViewControllerRepresentable {
 
     func updateUIViewController(_ anchor: Anchor, context: Context) {
         anchor.back = back
+        anchor.input = input
         if shown {
             if let cover = anchor.cover { cover.rootView = AnyView(content()) } else { anchor.show(AnyView(content())) }
         } else { anchor.hide() }
@@ -29,6 +81,7 @@ private struct Presenter<Content: View>: UIViewControllerRepresentable {
     /// Presents from where it sits, once that's on the screen.
     final class Anchor: UIViewController {
         var back: () -> Void = {}
+        var input: RemoteInput?
         private(set) var cover: CoverController?
 
         func show(_ root: AnyView) {
@@ -36,6 +89,7 @@ private struct Presenter<Content: View>: UIViewControllerRepresentable {
             c.back = { [weak self] in self?.back() }
             c.modalPresentationStyle = .overFullScreen
             c.view.backgroundColor = .clear
+            input?.listen(on: c.view)
             cover = c
             // Not in the middle of SwiftUI's update.
             DispatchQueue.main.async { [weak self] in self?.present() }
@@ -44,6 +98,7 @@ private struct Presenter<Content: View>: UIViewControllerRepresentable {
         func hide() {
             guard let c = cover else { return }
             cover = nil
+            c.leaving = true
             DispatchQueue.main.async { if c.presentingViewController != nil { c.dismiss(animated: false) } }
         }
 
@@ -55,7 +110,14 @@ private struct Presenter<Content: View>: UIViewControllerRepresentable {
         private func present() {
             guard let c = cover, c.presentingViewController == nil, view.window != nil else { return }
             var from: UIViewController = self
-            while let up = from.presentedViewController, !up.isBeingDismissed { from = up }
+            while let up = from.presentedViewController {
+                // A menu that's just closing would take this with it (Play in a card's menu).
+                if up.isBeingDismissed || (up as? CoverController)?.leaving == true {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.present() }
+                    return
+                }
+                from = up
+            }
             from.present(c, animated: false)
         }
     }
@@ -63,6 +125,8 @@ private struct Presenter<Content: View>: UIViewControllerRepresentable {
 
 final class CoverController: UIHostingController<AnyView> {
     var back: () -> Void = {}
+    /// On its way out, so nothing new opens from it.
+    var leaving = false
     private var pressed = false
 
     override func viewDidAppear(_ animated: Bool) {
