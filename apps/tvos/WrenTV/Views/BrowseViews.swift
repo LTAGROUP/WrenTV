@@ -1,79 +1,246 @@
 import SwiftUI
 
 private let sortOptions: [(String, String)] = [
-    ("title", "Title"), ("added", "Recently Added"), ("year", "Newest"), ("year_asc", "Oldest"), ("rating", "Rating"),
+    ("title", "Title"), ("added", "Recently added"), ("year", "Year (newest)"), ("year_asc", "Year (oldest)"), ("rating", "Rating"),
 ]
 
-private var posterColumns: [GridItem] { [GridItem(.adaptive(minimum: TV.poster, maximum: TV.poster), spacing: 48, alignment: .top)] }
+private var gridColumns: [GridItem] { Array(repeating: GridItem(.fixed(TV.gridPoster), spacing: TV.gap, alignment: .top), count: TV.columns) }
+/// Three across, for collections and episodes.
+private var wideTile: CGFloat { (1920 - TV.gutter * 2 - TV.gap * 2) / 3 }
+private var wideColumns: [GridItem] { Array(repeating: GridItem(.fixed(wideTile), spacing: TV.gap, alignment: .top), count: 3) }
 
-/// A library's titles as a poster grid, with sort and genre filters.
+/// A page of posters under its name and choices, over a quiet picture.
+private struct GridPage<Chips: View, Rows: View>: View {
+    let title: String
+    var subtitle: String?
+    var art: String?
+    @ViewBuilder var chips: () -> Chips
+    @ViewBuilder var rows: () -> Rows
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Backdrop(entry: art.map { HeroEntry(id: "grid", title: "", backdrop: $0, meta: "") }, floor: 0.5)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .firstTextBaseline, spacing: 24) {
+                        Text(title).font(.heading(size: 68)).lineLimit(1)
+                        if let subtitle { Text(subtitle).font(.ui(30)).foregroundStyle(Color.wrenMuted) }
+                    }
+                    HStack(spacing: 18) { chips() }.padding(.top, 28).padding(.bottom, 40).focusSection()
+                    rows()
+                }
+                .padding(.horizontal, TV.gutter).padding(.top, TopMenu.height).padding(.bottom, 100)
+            }
+            .scrollIndicators(.hidden)
+            .reportsScroll()
+        }
+        .ignoresSafeArea()
+    }
+}
+
+private struct ChipLine: View { var body: some View { Rectangle().fill(.white.opacity(0.12)).frame(width: 2, height: 48).padding(.horizontal, 8) } }
+
+private struct SectionTitle: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View { Text(text).font(.heading(size: 38)).padding(.top, 16).padding(.bottom, 24) }
+}
+
+// MARK: Movies and TV shows
+
+/// TMDB's whole catalog when the server streams, loading more as you go.
+struct CatalogView: View {
+    @Environment(AppState.self) private var state
+    let type: String
+    @AppStorage("catalogSort") private var sort = "popular"
+    @State private var genre: Int?
+    @State private var titles: [TitleView] = []
+    @State private var genres: [CatalogPage.Genre] = []
+    @State private var page = 0
+    @State private var total = 1
+    @State private var enabled = true
+    @State private var loading = false
+    @State private var error: String?
+
+    var body: some View {
+        let label = type == "show" ? "TV Shows" : "Movies"
+        GridPage(title: "All \(label)", art: titles.first { $0.backdropPath != nil }?.backdropPath) {
+            PickChip(options: [(Int?.none, "All genres")] + genres.map { (Int?.some($0.id), $0.name) }, selection: $genre, on: genre != nil)
+            PickChip(options: [("popular", "Popular"), ("top_rated", "Top rated"), ("new", "Newest")], selection: $sort, symbol: "arrow.up.arrow.down")
+        } rows: {
+            LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 44) {
+                ForEach(Array(titles.enumerated()), id: \.element.id) { i, t in
+                    TitleCard(title: t, width: TV.gridPoster).onAppear { if i >= titles.count - TV.columns * 2 { Task { await more() } } }
+                }
+            }
+            if loading { Loading(top: titles.isEmpty ? 120 : 30) }
+            else if !enabled { EmptyState(title: "\(label) need TMDB", message: state.isAdmin ? "Add a TMDB API key in the server’s web console." : "The server owner hasn’t set up TMDB yet.", symbol: "sparkles") }
+            else if let error, titles.isEmpty { EmptyState(title: "Couldn’t load", message: error, symbol: "wifi.exclamationmark") }
+            else if titles.isEmpty, page > 0 { EmptyState(title: "Nothing matches") }
+        }
+        .task(id: "\(sort)|\(genre ?? 0)") {
+            titles = []
+            page = 0
+            total = 1
+            loading = false
+            await more()
+        }
+    }
+
+    private func more() async {
+        guard !loading, page < total, let api = state.api else { return }
+        let asked = "\(sort)|\(genre ?? 0)"
+        loading = true
+        defer { if asked == "\(sort)|\(genre ?? 0)" { loading = false } }
+        do {
+            let r = try await api.catalog(type: type, sort: sort, genre: genre, page: page + 1)
+            guard asked == "\(sort)|\(genre ?? 0)" else { return }
+            enabled = r.enabled
+            if !r.genres.isEmpty { genres = r.genres }
+            let have = Set(titles.map(\.id))
+            titles += r.items.uniqued().filter { !have.contains($0.id) }
+            page = r.page
+            total = r.totalPages
+            error = nil
+        } catch is CancellationError {
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// Everything in a library: its titles, its collections or its genres.
 struct LibraryView: View {
     @Environment(AppState.self) private var state
+    @Environment(Router.self) private var router
     let library: Library
     @AppStorage("librarySort") private var sort = "title"
+    @State private var part = "titles"
     @State private var genre: String?
     @State private var unwatched = false
     @State private var items: [Item]?
     @State private var genres: [GenreCount] = []
+    @State private var collections: [WrenCollection] = []
     @State private var error: String?
+    @FocusState private var card: String?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                HStack(spacing: 24) {
-                    Text(library.name).font(.heading(.title2))
-                    if let items { Text("\(items.count)").foregroundStyle(.secondary) }
-                    Spacer()
-                    Menu {
-                        Picker("Sort", selection: $sort) {
-                            ForEach(sortOptions, id: \.0) { Text($0.1).tag($0.0) }
-                        }
-                    } label: {
-                        Label(sortOptions.first { $0.0 == sort }?.1 ?? "Title", systemImage: "arrow.up.arrow.down")
-                    }
-                    if !genres.isEmpty {
-                        Menu {
-                            Picker("Genre", selection: $genre) {
-                                Text("All Genres").tag(String?.none)
-                                ForEach(genres) { Text($0.genre).tag(Optional($0.genre)) }
-                            }
-                        } label: {
-                            Label(genre ?? "All Genres", systemImage: "line.3.horizontal.decrease")
-                        }
-                    }
-                    Button { unwatched.toggle() } label: {
-                        Label("Unwatched", systemImage: unwatched ? "checkmark.circle.fill" : "circle")
-                    }
-                }
-                .focusSection()
-                if let items {
-                    if items.isEmpty {
-                        EmptyState(title: genre == nil && !unwatched ? "This library is empty" : "Nothing matches")
-                    } else {
-                        LazyVGrid(columns: posterColumns, alignment: .leading, spacing: 56) {
-                            ForEach(items) { PosterCard(item: $0) }
-                        }
-                    }
-                } else if let error {
-                    EmptyState(title: "Couldn't load", message: error, symbol: "wifi.exclamationmark")
-                } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 200)
+        let letters = part == "titles" && sort == "title" && (items?.count ?? 0) > 30
+        ScrollViewReader { proxy in
+            HStack(spacing: 0) {
+                page
+                if letters, let items {
+                    LetterRail(items: items) { id in withAnimation(.wren(0.35)) { proxy.scrollTo(id, anchor: .center) } }
                 }
             }
-            .padding(.horizontal, TV.gutter)
-            .padding(.vertical, 40)
         }
+        .ignoresSafeArea()
         .task(id: "\(library.id)|\(sort)|\(genre ?? "")|\(unwatched)|\(state.refreshTick)") {
             do {
                 items = try await state.api?.items(library: library.id, sort: sort, genre: genre, unwatched: unwatched).items
                 error = nil
+            } catch is CancellationError {
             } catch {
                 if items == nil { self.error = error.localizedDescription }
             }
         }
         .task(id: library.id) {
-            genres = (try? await state.api?.genres(library: library.id)) ?? []
+            async let g = state.api?.genres(library: library.id)
+            async let c = state.api?.collections(library: library.id)
+            genres = (try? await g) ?? []
+            collections = (try? await c) ?? []
         }
+    }
+
+    private var count: String? {
+        switch part {
+        case "collections": "\(collections.count) collection\(collections.count == 1 ? "" : "s")"
+        case "genres": "\(genres.count) genre\(genres.count == 1 ? "" : "s")"
+        default: items.map { "\($0.count) title\($0.count == 1 ? "" : "s")" }
+        }
+    }
+
+    private var page: some View {
+        GridPage(title: library.name, subtitle: count, art: items?.first { $0.backdropPath != nil }?.backdropPath) {
+            Chip(library.type == "shows" ? "TV Shows" : "Movies", on: part == "titles") { part = "titles" }
+            if !collections.isEmpty { Chip("Collections", on: part == "collections") { part = "collections" } }
+            if !genres.isEmpty { Chip("Genres", on: part == "genres") { part = "genres" } }
+            if part == "titles" {
+                ChipLine()
+                PickChip(options: [(String?.none, "All genres")] + genres.map { (String?.some($0.genre), $0.genre) }, selection: $genre, on: genre != nil)
+                Chip("Hide watched", on: unwatched) { unwatched.toggle() }
+                PickChip(options: sortOptions, selection: $sort, symbol: "arrow.up.arrow.down")
+            }
+        } rows: {
+            switch part {
+            case "collections": LazyVGrid(columns: wideColumns, alignment: .leading, spacing: 44) { ForEach(collections) { CollectionTile(collection: $0, width: wideTile) } }
+            case "genres": LazyVGrid(columns: wideColumns, alignment: .leading, spacing: TV.gap) { ForEach(genres) { g in GenreTile(genre: g) { router.push(GenreRoute(genre: g.genre, libraryId: library.id)) } } }
+            default:
+                if let items {
+                    if items.isEmpty {
+                        if genre != nil || unwatched { EmptyState(title: "Nothing matches", message: "Try a different genre or show watched titles too.", symbol: "line.3.horizontal.decrease") }
+                        else { EmptyState(title: "Empty library", message: "New files appear here automatically.") }
+                    }
+                    LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 44) { ForEach(items) { PosterCard(item: $0, width: TV.gridPoster).id($0.id) } }
+                } else if let error {
+                    EmptyState(title: "Couldn’t load", message: error, symbol: "wifi.exclamationmark")
+                } else {
+                    Loading()
+                }
+            }
+        }
+    }
+}
+
+private struct GenreTile: View {
+    let genre: GenreCount
+    let action: () -> Void
+
+    var body: some View {
+        Press(grow: 1.03, name: genre.genre, action: action) { on in
+            HStack {
+                Text(genre.genre).font(.heading(size: 34)).foregroundStyle(on ? Color.wrenInk : .wrenCream).lineLimit(1)
+                Spacer()
+                Text("\(genre.count)").font(.ui(28)).foregroundStyle(on ? Color.wrenInk.opacity(0.7) : .wrenMuted)
+            }
+            .padding(.horizontal, 36).frame(width: wideTile, height: 128)
+            .background(on ? Color.wrenCream : .wrenCream.opacity(0.07), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+    }
+}
+
+/// A–Z down the right edge of a title-sorted grid; a letter goes to its first title.
+private struct LetterRail: View {
+    let items: [Item]
+    let jump: (String) -> Void
+
+    var body: some View {
+        var firsts: [String: String] = [:]
+        var order: [String] = []
+        for i in items {
+            let l = Self.letter(i.title)
+            if firsts[l] == nil { firsts[l] = i.id; order.append(l) }
+        }
+        return VStack(spacing: 0) {
+            ForEach(order, id: \.self) { l in
+                Press(grow: 1.1, name: l, action: { if let id = firsts[l] { jump(id) } }) { on in
+                    Text(l).font(.ui(22, .semibold)).foregroundStyle(on ? Color.wrenInk : .wrenMuted)
+                        .frame(width: 44, height: min(44, 820 / CGFloat(order.count)))
+                        .background(on ? Color.wrenCream : .clear, in: Circle())
+                }
+            }
+        }
+        .frame(width: 60).padding(.top, TopMenu.height).padding(.trailing, 20)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .focusSection()
+    }
+
+    /// The letter a title files under: "The Bear" under B, digits under #.
+    private static func letter(_ title: String) -> String {
+        var t = title.uppercased()
+        for a in ["THE ", "A ", "AN "] where t.hasPrefix(a) { t.removeFirst(a.count); break }
+        guard let c = t.first, ("A"..."Z").contains(c) else { return "#" }
+        return String(c)
     }
 }
 
@@ -81,26 +248,178 @@ struct LibraryView: View {
 struct GenreView: View {
     @Environment(AppState.self) private var state
     let route: GenreRoute
+    @AppStorage("librarySort") private var sort = "title"
+    @State private var kind = ""
+    @State private var unwatched = false
     @State private var items: [Item]?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                Text(route.genre).font(.heading(.title2))
-                if let items {
-                    LazyVGrid(columns: posterColumns, alignment: .leading, spacing: 56) {
-                        ForEach(items) { PosterCard(item: $0) }
-                    }
-                } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 200)
-                }
+        GridPage(title: route.genre, subtitle: items.map { "\($0.count) title\($0.count == 1 ? "" : "s")" }, art: items?.first { $0.backdropPath != nil }?.backdropPath) {
+            ForEach([("", "All"), ("movie", "Movies"), ("show", "TV Shows")], id: \.0) { k, name in Chip(name, on: kind == k) { kind = k } }
+            ChipLine()
+            Chip("Hide watched", on: unwatched) { unwatched.toggle() }
+            PickChip(options: sortOptions, selection: $sort, symbol: "arrow.up.arrow.down")
+        } rows: {
+            if let items {
+                if items.isEmpty { EmptyState(title: "Nothing matches", symbol: "line.3.horizontal.decrease") }
+                LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 44) { ForEach(items) { PosterCard(item: $0, width: TV.gridPoster) } }
+            } else {
+                Loading()
             }
-            .padding(.horizontal, TV.gutter)
-            .padding(.vertical, 40)
         }
-        .task(id: route) {
-            items = (try? await state.api?.genreItems(route.genre, library: route.libraryId))?.items ?? []
+        .task(id: "\(kind)|\(sort)|\(unwatched)|\(state.refreshTick)") {
+            let r = try? await state.api?.genreItems(route.genre, library: route.libraryId, kind: kind.isEmpty ? nil : kind, sort: sort, unwatched: unwatched)
+            if !Task.isCancelled { items = r?.items ?? items ?? [] }
         }
+    }
+}
+
+/// Every collection: the lists and charts, then the film series.
+struct CollectionsView: View {
+    @Environment(AppState.self) private var state
+    @State private var collections: [WrenCollection]? = PageCache.get("collections")
+    @State private var error: String?
+
+    var body: some View {
+        let all = collections ?? []
+        let lists = all.filter { $0.group != "Franchises" }, series = all.filter { $0.group == "Franchises" }
+        GridPage(title: "Collections", subtitle: all.isEmpty ? nil : "\(all.count) collection\(all.count == 1 ? "" : "s")", art: all.first { $0.backdropPath != nil }?.backdropPath) {
+        } rows: {
+            tiles("Lists and charts", lists, titled: !series.isEmpty)
+            tiles("Franchises", series, titled: !lists.isEmpty)
+            if collections == nil {
+                if let error { EmptyState(title: "Couldn’t load", message: error, symbol: "wifi.exclamationmark") } else { Loading() }
+            } else if all.isEmpty {
+                EmptyState(title: "No collections yet", message: state.isAdmin ? "Create collections in the server’s web console: hand-picked, smart rules, or synced from TMDB."
+                    : "Collections the server owner makes show up here.", symbol: "rectangle.stack")
+            }
+        }
+        .task(id: state.refreshTick) {
+            do {
+                let c = try await state.api?.collections()
+                collections = c
+                PageCache.set("collections", c)
+                error = nil
+            } catch is CancellationError {
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    @ViewBuilder private func tiles(_ title: String, _ list: [WrenCollection], titled: Bool) -> some View {
+        if !list.isEmpty {
+            if titled { SectionTitle(title) }
+            LazyVGrid(columns: wideColumns, alignment: .leading, spacing: 44) { ForEach(list) { CollectionTile(collection: $0, width: wideTile) } }.padding(.bottom, 40)
+        }
+    }
+}
+
+// MARK: Search
+
+/// Search the libraries, and TMDB too when streaming is on. Before anything
+/// is typed: recent searches and what's popular, rather than a blank page.
+struct SearchView: View {
+    @Environment(AppState.self) private var state
+    @State private var query = ""
+    @State private var items: [Item] = []
+    @State private var more: [TitleView] = []
+    @State private var collections: [WrenCollection] = []
+    @State private var popular: [TitleView] = []
+    @State private var searched = ""
+    @State private var busy = false
+    @State private var recent = Recent.all
+
+    /// The last few searches that led somewhere, on this TV.
+    private enum Recent {
+        static var all: [String] { UserDefaults.standard.stringArray(forKey: "recentSearches") ?? [] }
+        static func add(_ q: String) {
+            guard q.count > 1 else { return }
+            UserDefaults.standard.set(Array(([q] + all.filter { $0.lowercased() != q.lowercased() }).prefix(6)), forKey: "recentSearches")
+        }
+    }
+
+    var body: some View {
+        let titles = items.filter { $0.kind != "episode" }, episodes = items.filter { $0.kind == "episode" }
+        let q = query.trimmingCharacters(in: .whitespaces)
+        ZStack {
+            WrenBackground()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 28) {
+                        Image(systemName: "magnifyingglass").font(.ui(50, .medium)).foregroundStyle(Color.wrenMuted)
+                        TextField("Movies, shows, episodes…", text: $query).autocorrectionDisabled().textInputAutocapitalization(.never).frame(width: 1200)
+                        if busy { WrenSpinner(size: 48) }
+                    }
+                    .padding(.bottom, 36)
+                    .focusSection()
+                    if q.isEmpty {
+                        if !recent.isEmpty {
+                            SectionTitle("Recent searches")
+                            HStack(spacing: 18) { ForEach(recent, id: \.self) { r in Chip(r, symbol: "clock.arrow.circlepath") { query = r } } }.padding(.bottom, 28).focusSection()
+                        }
+                        if !popular.isEmpty { SectionTitle("Popular right now"); grid { ForEach(popular) { TitleCard(title: $0, width: TV.gridPoster) } } }
+                    } else {
+                        if !collections.isEmpty {
+                            SectionTitle("Collections")
+                            ScrollView(.horizontal) {
+                                LazyHStack(alignment: .top, spacing: TV.gap) { ForEach(collections) { CollectionTile(collection: $0, width: wideTile, opened: remember) } }.padding(.vertical, 20)
+                            }
+                            .scrollClipDisabled().scrollIndicators(.hidden).focusSection()
+                        }
+                        if !titles.isEmpty {
+                            if !collections.isEmpty || !more.isEmpty { SectionTitle(!more.isEmpty && !state.canStream ? "On this server" : "Titles") }
+                            grid { ForEach(titles) { PosterCard(item: $0, width: TV.gridPoster, opened: remember) } }
+                        }
+                        if !episodes.isEmpty {
+                            SectionTitle("Episodes")
+                            LazyVGrid(columns: wideColumns, alignment: .leading, spacing: 44) { ForEach(episodes) { LandscapeCard(item: $0, width: wideTile, opens: true, opened: remember) } }.padding(.bottom, 40)
+                        }
+                        if !more.isEmpty {
+                            // When streaming everything plays, so it's one list.
+                            if !state.canStream { SectionTitle("Not on this server") }
+                            grid { ForEach(more) { TitleCard(title: $0, width: TV.gridPoster, opened: remember) } }
+                        }
+                        if !searched.isEmpty, searched == q, items.isEmpty, more.isEmpty, collections.isEmpty {
+                            EmptyState(title: "Nothing found for “\(searched)”", message: "Check the spelling or try a different title.", symbol: "magnifyingglass")
+                        }
+                    }
+                }
+                .padding(.horizontal, TV.gutter).padding(.top, TopMenu.height + 10).padding(.bottom, 100)
+            }
+            .scrollIndicators(.hidden)
+            .reportsScroll()
+        }
+        .ignoresSafeArea()
+        .task { if state.canStream { popular = Array(((try? await state.api?.discoverHome())?.rows.first?.items ?? []).uniqued().prefix(TV.columns * 3)) } }
+        // Searched again after a change from the menu, so its marks are current.
+        .task(id: "\(query)|\(state.refreshTick)") {
+            guard q.count >= 2 else { items = []; more = []; collections = []; searched = ""; return }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let api = state.api else { return }
+            busy = true
+            async let a = api.search(q)
+            async let b = api.discoverSearch(q)
+            async let c = api.searchCollections(q)
+            let found = (try? await a) ?? [], tmdb = (try? await b)?.items ?? [], colls = (try? await c) ?? []
+            guard !Task.isCancelled else { return }
+            // Library matches TMDB didn't return (episodes, local-only files) stay first.
+            let ids = Set(found.map(\.id))
+            items = (found + tmdb.compactMap(\.item).filter { !ids.contains($0.id) }).uniqued()
+            more = tmdb.filter { $0.item == nil }.uniqued()
+            collections = colls
+            searched = q
+            busy = false
+        }
+    }
+
+    private func grid(@ViewBuilder _ cards: () -> some View) -> some View {
+        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 44) { cards() }.padding(.bottom, 40)
+    }
+
+    private func remember() {
+        Recent.add(query.trimmingCharacters(in: .whitespaces))
+        recent = Recent.all
     }
 }
 
@@ -117,11 +436,11 @@ struct StreamTitleView: View {
             if let item {
                 DetailView(route: ItemRoute(id: item.id, title: item.title))
             } else if let error {
-                EmptyState(title: "Couldn't open \(route.title)", message: error, symbol: "exclamationmark.triangle")
+                EmptyState(title: "Couldn’t open \(route.title)", message: error, symbol: "exclamationmark.triangle")
             } else {
-                VStack(spacing: 24) {
-                    ProgressView()
-                    Text("Opening \(route.title)…").foregroundStyle(.secondary)
+                VStack(spacing: 32) {
+                    WrenSpinner()
+                    Text("Opening \(route.title)…").font(.ui(32)).foregroundStyle(Color.wrenMuted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -133,135 +452,6 @@ struct StreamTitleView: View {
             } catch {
                 self.error = error.localizedDescription
             }
-        }
-    }
-}
-
-/// Streaming: trending and popular titles from TMDB, playable whether or
-/// not the server has them yet.
-struct DiscoverView: View {
-    @Environment(AppState.self) private var state
-    @State private var home: DiscoverHome?
-    @State private var error: String?
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                if let h = home {
-                    if let first = h.hero.first { DiscoverHero(title: first) }
-                    if !h.continueWatching.isEmpty {
-                        Shelf(title: "Continue Watching") { ForEach(h.continueWatching) { LandscapeCard(item: $0) } }
-                    }
-                    if let w = h.watchlist, !w.isEmpty {
-                        Shelf(title: "My Watchlist") {
-                            ForEach(w) { PosterCard(item: $0) }
-                            SeeAllCard(route: WatchlistRoute())
-                        }
-                    }
-                    ForEach(h.rows) { row in
-                        Shelf(title: row.title) {
-                            ForEach(Array(row.items.enumerated()), id: \.element.id) { i, t in
-                                TitleCard(title: t, rank: row.id == "trending" ? i + 1 : nil)
-                            }
-                        }
-                    }
-                    if !h.enabled {
-                        EmptyState(title: "Discovery needs TMDB",
-                                   message: state.isAdmin ? "Add a TMDB API key in the server's web console." : "The server owner hasn't set up TMDB yet.",
-                                   symbol: "sparkles")
-                    }
-                } else if let error {
-                    EmptyState(title: "Couldn't load", message: error, symbol: "wifi.exclamationmark")
-                } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 300)
-                }
-            }
-            .padding(.bottom, 80)
-        }
-        .ignoresSafeArea(edges: .horizontal)
-        .task(id: state.refreshTick) {
-            do {
-                home = try await state.api?.discoverHome()
-            } catch {
-                if home == nil { self.error = error.localizedDescription }
-            }
-        }
-    }
-}
-
-private struct DiscoverHero: View {
-    @Environment(AppState.self) private var state
-    let title: TitleView
-
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            RemoteImage(url: state.api?.imageURL(title.backdropPath, size: "w1280"))
-                .frame(height: 700)
-                .overlay { LinearGradient(colors: [.clear, Color.wrenBackground], startPoint: .center, endPoint: .bottom) }
-                .overlay { LinearGradient(colors: [Color.wrenBackground.opacity(0.85), .clear], startPoint: .leading, endPoint: .trailing) }
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Trending this week").font(.callout.weight(.semibold)).foregroundStyle(Color.wrenEmber)
-                Text(title.title).font(.heading(size: 64)).lineLimit(2)
-                if let o = title.overview { Text(o).font(.callout).lineLimit(3).frame(maxWidth: 900, alignment: .leading) }
-                Group {
-                    if let item = title.item {
-                        NavigationLink(value: ItemRoute(id: item.id, title: item.title)) { Label("More Info", systemImage: "info.circle") }
-                    } else {
-                        NavigationLink(value: StreamTitleRoute(tmdbId: title.tmdbId, mediaType: title.mediaType, title: title.title)) {
-                            Label("Watch", systemImage: "play.fill")
-                        }
-                    }
-                }
-                .padding(.top, 10)
-            }
-            .padding(.horizontal, TV.gutter)
-            .padding(.bottom, 40)
-        }
-        .frame(height: 700)
-        .focusSection()
-    }
-}
-
-/// Search the libraries, and TMDB too when streaming is on.
-struct SearchView: View {
-    @Environment(AppState.self) private var state
-    @State private var query = ""
-    @State private var items: [Item] = []
-    @State private var titles: [TitleView] = []
-    /// Collections whose names match, a franchise's among them.
-    @State private var collections: [WrenCollection] = []
-    @State private var searching = false
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                if !collections.isEmpty {
-                    Shelf(title: "Collections") { ForEach(collections) { CollectionTile(collection: $0) } }
-                }
-                if !items.isEmpty {
-                    Shelf(title: state.canStream ? "Titles" : "On this server") { ForEach(items) { PosterCard(item: $0) } }
-                }
-                let more = titles.filter { $0.item == nil }
-                if !more.isEmpty {
-                    Shelf(title: "More titles") { ForEach(more) { TitleCard(title: $0) } }
-                }
-                if !query.isEmpty && !searching && items.isEmpty && more.isEmpty && collections.isEmpty {
-                    EmptyState(title: "No results for “\(query)”", symbol: "magnifyingglass")
-                }
-            }
-            .padding(.vertical, 40)
-        }
-        .searchable(text: $query, prompt: "Movies, shows and episodes")
-        .task(id: query) {
-            let q = query.trimmingCharacters(in: .whitespaces)
-            guard !q.isEmpty else { items = []; titles = []; collections = []; return }
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled, let api = state.api else { return }
-            searching = true
-            defer { searching = false }
-            items = (try? await api.search(q)) ?? []
-            titles = state.canStream ? ((try? await api.discoverSearch(q))?.items ?? []) : []
-            collections = q.count >= 2 ? ((try? await api.searchCollections(q)) ?? []) : []
         }
     }
 }

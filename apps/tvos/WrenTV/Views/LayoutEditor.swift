@@ -1,152 +1,100 @@
 import SwiftUI
 
-/// The pages whose rows can be chosen.
+/// The pages whose rows can be arranged.
 struct LayoutsView: View {
     @Environment(AppState.self) private var state
+    @Environment(Router.self) private var router
 
     var body: some View {
-        Form {
-            Section {
-                NavigationLink(value: LayoutEditorRoute(scope: "home", title: "Home")) { Text("Home") }
+        EditorColumn(title: "Page layouts", actions: { EmptyView() }) {
+            FormSection("Pages", footer: "Choose the rows each page shows, and their order. Saved to your account, so it applies on every device.") {
+                row("home", "Home")
                 if state.canStream {
-                    NavigationLink(value: LayoutEditorRoute(scope: "movies", title: "Movies")) { Text("Movies") }
-                    NavigationLink(value: LayoutEditorRoute(scope: "shows", title: "TV Shows")) { Text("TV Shows") }
+                    row("movies", "Movies")
+                    row("shows", "TV Shows")
                 }
-            }
-            if !state.libraries.isEmpty {
-                Section("Libraries") {
-                    ForEach(state.libraries) { lib in
-                        NavigationLink(value: LayoutEditorRoute(scope: "library:\(lib.id)", title: lib.name)) { Text(lib.name) }
-                    }
-                }
+                ForEach(state.libraries) { row("library:\($0.id)", $0.name, "Library") }
             }
         }
-        .padding(.horizontal, 300)
-        .navigationTitle("Page layouts")
+    }
+
+    private func row(_ scope: String, _ title: String, _ detail: String? = nil) -> some View {
+        ListRow(title: title, detail: detail, first: scope == "home", leading: { EmptyView() }, trailing: { Chevron(focused: $0) }) { router.push(LayoutEditorRoute(scope: scope, title: title)) }
     }
 }
 
-/// One page's rows: their order, which are hidden, and which more to add.
-/// The user's own layout only.
+/// One page's rows. Changes save as they're made, to the user's own layout.
 struct LayoutEditorView: View {
     @Environment(AppState.self) private var state
     let route: LayoutEditorRoute
     @State private var config: LayoutConfig?
     @State private var error: String?
-    @State private var adding = false
 
     var body: some View {
-        Form {
+        EditorColumn(title: "\(route.title) layout", actions: {
+            let have = Set((config?.entries ?? []).map(\.id))
+            let options = (config?.options ?? []).filter { !have.contains($0.id) }
+            if !options.isEmpty {
+                MenuButton(name: "Add a row") { _ in
+                    ForEach(options) { o in MenuRow(o.title ?? o.ref, detail: o.detail) { save((config?.entries ?? []) + [o]) } }
+                } label: { ChipFace(title: "Add a row", symbol: "plus", focused: $0) }
+            }
+            if config?.custom == true { Chip("Use the default", symbol: "arrow.uturn.backward", action: reset) }
+        }) {
             if let c = config {
-                Section {
+                FormSection("Rows", footer: c.custom == true ? "Your own layout, on every device."
+                    : c.hasDefault == true ? "Showing the server’s default. Changing anything makes it your own." : "Showing Wren TV’s built-in layout. Changing anything makes it your own.") {
+                    if c.entries.isEmpty { Text("No rows. Add one to fill the page.").font(.ui(30)).foregroundStyle(Color.wrenMuted).padding(28).frame(maxWidth: .infinity, alignment: .leading) }
                     ForEach(Array(c.entries.enumerated()), id: \.element.id) { i, e in
-                        Menu {
-                            if i > 0 {
-                                Button { move(i, to: 0) } label: { Label("Move to top", systemImage: "arrow.up.to.line") }
-                                Button { move(i, to: i - 1) } label: { Label("Move up", systemImage: "arrow.up") }
+                        HStack(spacing: 18) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(e.title ?? e.ref).font(.ui(32, .medium)).foregroundStyle(Color.wrenCream)
+                                if let d = e.detail, !d.isEmpty { Text(d).font(.ui(26)).foregroundStyle(Color.wrenMuted) }
                             }
-                            if i < c.entries.count - 1 {
-                                Button { move(i, to: i + 1) } label: { Label("Move down", systemImage: "arrow.down") }
-                            }
-                            Button { toggle(i) } label: {
-                                Label(e.isHidden ? "Show" : "Hide", systemImage: e.isHidden ? "eye" : "eye.slash")
-                            }
-                            Button(role: .destructive) { remove(i) } label: { Label("Remove", systemImage: "trash") }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(e.title ?? e.ref).foregroundStyle(e.isHidden ? .secondary : .primary)
-                                    if let d = e.detail { Text(d).font(.caption).foregroundStyle(.secondary) }
-                                }
-                                Spacer()
-                                if e.isHidden { Text("Hidden").font(.caption).foregroundStyle(.secondary) }
-                            }
+                            .lineLimit(1).opacity(e.isHidden ? 0.5 : 1)
+                            Spacer(minLength: 12)
+                            button("chevron.up", "Move \(e.title ?? "") up", i > 0) { move(e, -1) }
+                            button("chevron.down", "Move \(e.title ?? "") down", i < c.entries.count - 1) { move(e, 1) }
+                            button(e.isHidden ? "eye.slash" : "eye", e.isHidden ? "Show" : "Hide") { save(c.entries.map { x in var x = x; if x.id == e.id { x.hidden = !x.isHidden }; return x }) }
+                            button("minus.circle", "Remove") { save(c.entries.filter { $0.id != e.id }) }
                         }
-                    }
-                    if let options = available, !options.isEmpty {
-                        Button { adding = true } label: { Label("Add a Row…", systemImage: "plus") }
-                    }
-                } header: {
-                    Text("Rows")
-                } footer: {
-                    if c.custom != true {
-                        Text(c.hasDefault == true ? "Showing the server's default. Changing anything makes it your own."
-                                                                : "Showing Wren TV's built-in layout.")
+                        .padding(.horizontal, 28).padding(.vertical, 12).frame(minHeight: 100)
                     }
                 }
-                if c.custom == true {
-                    Section {
-                        Button(c.hasDefault == true ? "Use the Default Layout" : "Back to the Built-in Layout", role: .destructive) { reset() }
-                    }
-                }
+                .animation(.wren(0.25), value: c.entries.map(\.id))
             } else if let error {
-                Text(error).foregroundStyle(Color.wrenBad)
+                EmptyState(title: "Couldn’t load", message: error, symbol: "wifi.exclamationmark")
             } else {
-                ProgressView()
+                Loading()
             }
         }
-        .padding(.horizontal, 300)
-        .navigationTitle(route.title)
-        .task(id: "\(route.scope)") { await load() }
-        .sheet(isPresented: $adding) {
-            NavigationStack {
-                List(available ?? []) { o in
-                    Button {
-                        adding = false
-                        add(o)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(o.title ?? o.ref)
-                            if let d = o.detail { Text(d).font(.caption).foregroundStyle(.secondary) }
-                        }
-                    }
-                }
-                .navigationTitle("Add a Row")
-            }
-        }
+        .task(id: route.scope) { await load() }
     }
 
-    /// Options not already on the page.
-    private var available: [LayoutEntry]? {
-        guard let c = config else { return nil }
-        let have = Set(c.entries.map(\.id))
-        return c.options?.filter { !have.contains($0.id) }
+    // Keeps the remote at either end of the list, where there's no further to go.
+    private func button(_ symbol: String, _ name: String, _ enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        Press(name: name, action: { if enabled { action() } }) { on in
+            Image(systemName: symbol).font(.ui(30, .semibold)).foregroundStyle(on ? Color.wrenInk : .wrenCream).opacity(enabled ? 1 : 0.35)
+                .frame(width: 74, height: 74).background(on ? Color.wrenCream : .wrenCream.opacity(0.09), in: Circle())
+        }
     }
 
     private func load() async {
         do {
             config = try await state.api?.layoutConfig(route.scope, everyone: false)
             error = nil
-        } catch {
-            self.error = error.localizedDescription
-        }
+        } catch is CancellationError {
+        } catch { self.error = error.localizedDescription }
     }
 
-    private func move(_ i: Int, to j: Int) {
-        guard var e = config?.entries else { return }
-        e.insert(e.remove(at: i), at: j)
-        save(e)
-    }
-
-    private func toggle(_ i: Int) {
-        guard var e = config?.entries else { return }
-        e[i].hidden = !e[i].isHidden
-        save(e)
-    }
-
-    private func remove(_ i: Int) {
-        guard var e = config?.entries else { return }
-        e.remove(at: i)
-        save(e)
-    }
-
-    private func add(_ o: LayoutEntry) {
-        guard var e = config?.entries else { return }
-        e.append(o)
-        save(e)
+    private func move(_ e: LayoutEntry, _ by: Int) {
+        guard var list = config?.entries, let i = list.firstIndex(where: { $0.id == e.id }), list.indices.contains(i + by) else { return }
+        list.insert(list.remove(at: i), at: i + by)
+        save(list)
     }
 
     private func save(_ entries: [LayoutEntry]) {
+        let before = config
         config?.entries = entries
         config?.custom = true
         Task {
@@ -154,8 +102,8 @@ struct LayoutEditorView: View {
                 try await state.api?.setLayout(route.scope, everyone: false, entries: entries)
                 state.refreshTick += 1
             } catch {
-                self.error = error.localizedDescription
-                await load()
+                config = before
+                state.say("Couldn’t save: \(error.localizedDescription)")
             }
         }
     }
@@ -166,9 +114,33 @@ struct LayoutEditorView: View {
                 try await state.api?.resetLayout(route.scope, everyone: false)
                 state.refreshTick += 1
                 await load()
-            } catch {
-                self.error = error.localizedDescription
-            }
+            } catch { state.say("Couldn’t reset: \(error.localizedDescription)") }
         }
+    }
+}
+
+private struct EditorColumn<Actions: View, Content: View>: View {
+    let title: String
+    @ViewBuilder var actions: () -> Actions
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 36) {
+                HStack(spacing: 18) {
+                    Text(title).font(.heading(size: 64)).foregroundStyle(Color.wrenCream).lineLimit(1)
+                    Spacer(minLength: 20)
+                    actions()
+                }
+                .focusSection()
+                content()
+            }
+            .frame(width: 1440).frame(maxWidth: .infinity)
+            .padding(.top, 100).padding(.bottom, 100)
+        }
+        .scrollIndicators(.hidden)
+        .frame(width: 1920, height: 1080)
+        .background { WrenBackground() }
+        .ignoresSafeArea()
     }
 }

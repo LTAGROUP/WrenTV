@@ -118,6 +118,7 @@ final class CueReader: NSObject, AVPlayerItemLegibleOutputPushDelegate {
 
 // MARK: Choosing it
 
+#if !os(tvOS) // Apple TV has its own, for the remote.
 /// The choices, one to a line: in Settings, and over the film in the player.
 struct SubtitleStyleRows: View {
     @Bindable private var look = SubtitleLook.shared
@@ -169,6 +170,8 @@ struct SubtitleStyleRows: View {
         }
     }
 }
+
+#endif
 
 /// The look on a made-up scene.
 struct SubtitlePreview: View {

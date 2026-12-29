@@ -9,10 +9,14 @@ extension Color {
 
 /// Sizes for the 1920×1080 point TV screen.
 enum TV {
-    static let gutter: CGFloat = 80
-    static var poster: CGFloat { 220 * PosterSize.current.scale }
-    static var landscape: CGFloat { 400 * PosterSize.current.scale }
-    static let shelfSpacing: CGFloat = 40
+    static let gutter: CGFloat = 96
+    static let gap: CGFloat = 32
+    static var poster: CGFloat { 268 * PosterSize.current.scale }
+    static var landscape: CGFloat { 480 * PosterSize.current.scale }
+    /// Posters across a grid: six at the usual size.
+    static var columns: Int { PosterSize.current == .small ? 7 : PosterSize.current == .large ? 5 : 6 }
+    /// What fills the page's width with that many.
+    static var gridPoster: CGFloat { (1920 - gutter * 2 - gap * CGFloat(columns - 1)) / CGFloat(columns) }
 }
 
 /// The app's page color, edge to edge.
@@ -23,6 +27,8 @@ struct WrenBackground: View {
 struct RemoteImage: View {
     let url: URL?
     var contentMode: ContentMode = .fill
+    /// Nothing in its place while it loads, for artwork behind a page.
+    var quiet = false
 
     var body: some View {
         if contentMode == .fill {
@@ -36,27 +42,24 @@ struct RemoteImage: View {
         AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
             if let image = phase.image {
                 image.resizable().aspectRatio(contentMode: contentMode)
-            } else if contentMode == .fill {
+            } else if contentMode == .fill, !quiet {
                 Rectangle().fill(Color.white.opacity(0.06))
             }
         }
     }
 }
 
-/// Playback progress as a thin bar over the bottom of artwork.
+/// Playback progress along the bottom of artwork.
 struct ProgressStrip: View {
     let fraction: Double
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.3))
-                Capsule().fill(Color.wrenEmber).frame(width: max(g.size.width * fraction, 6))
+                Color.black.opacity(0.45)
+                Color.wrenEmber.frame(width: max(g.size.width * min(fraction, 1), 8))
             }
         }
-        .frame(height: 6)
-        .padding(.horizontal, 14)
-        .padding(.bottom, 12)
-        .shadow(color: .black.opacity(0.4), radius: 3)
+        .frame(height: 8)
     }
 }
 
@@ -64,47 +67,9 @@ struct ProgressStrip: View {
 struct Badge: View {
     let text: String
     var body: some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
-    }
-}
-
-/// A choice on a page: ember when it's on, white while focused, the same in
-/// every TV app.
-struct ChipStyle: ButtonStyle {
-    var on = false
-
-    func makeBody(configuration: Configuration) -> some View { Chip(configuration: configuration, on: on) }
-
-    private struct Chip: View {
-        let configuration: Configuration
-        let on: Bool
-        @Environment(\.isFocused) private var focused
-
-        var body: some View {
-            configuration.label
-                .font(.callout.weight(.medium)).lineLimit(1)
-                .padding(.horizontal, 28).frame(height: 62)
-                .foregroundStyle(focused ? Color.wrenInk : on ? .white : Color.wrenText)
-                .background(focused ? Color.white : on ? Color.wrenEmber : .white.opacity(0.09), in: .capsule)
-                .scaleEffect(focused ? 1.06 : configuration.isPressed ? 0.97 : 1)
-                .animation(.easeOut(duration: 0.15), value: focused)
-        }
-    }
-}
-
-/// A page's choices in one row, over its first shelf.
-struct ChipRow<Chips: View>: View {
-    @ViewBuilder var chips: Chips
-
-    var body: some View {
-        HStack(spacing: 18) { chips }
-            .padding(.horizontal, TV.gutter)
-            .padding(.vertical, 20)
-            .focusSection()
+        Text(text.uppercased()).font(.ui(22, .semibold)).foregroundStyle(Color.wrenCream.opacity(0.92)).lineLimit(1)
+            .padding(.horizontal, 14).padding(.vertical, 5)
+            .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -112,16 +77,17 @@ struct ChipRow<Chips: View>: View {
 struct EmptyState: View {
     let title: String
     var message: String?
-    var symbol = "film.stack"
+    var symbol: String? = "film.stack"
 
     var body: some View {
-        VStack(spacing: 18) {
-            Image(systemName: symbol).font(.system(size: 64)).foregroundStyle(.secondary)
-            Text(title).font(.heading(.title3))
-            if let message { Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 900) }
+        VStack(spacing: 16) {
+            if let symbol { Image(systemName: symbol).font(.ui(84)).foregroundStyle(Color.wrenFaint).padding(.bottom, 12) }
+            Text(title).font(.heading(size: 44))
+            if let message { Text(message).font(.ui(31)).foregroundStyle(Color.wrenMuted).frame(maxWidth: 1240) }
         }
+        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 120)
+        .padding(.vertical, 120).padding(.horizontal, TV.gutter)
     }
 }
 
@@ -175,15 +141,16 @@ extension Item {
                    subtitle: kind == "episode" ? "\(episodeLabel) — \(title)" : nil)
     }
 
-    /// "2019 · 2h 4m · PG-13"
+    /// "2019 · PG-13 · Drama · 2h 4m · ★ 7.9"
     var metaLine: String {
         var parts: [String] = []
-        if kind == "episode" { parts.append(episodeLabel) }
+        if kind == "episode" { parts.append("\(episodeLabel) · \(title)") }
         if let year { parts.append(String(year)) }
-        if let r = runtimeMin, r > 0 { parts.append(formatDuration(Double(r * 60))) }
         if let c = contentRating, !c.isEmpty { parts.append(c) }
+        if let g = genres?.first { parts.append(g) }
+        if let r = runtimeMin, r > 0 { parts.append(formatDuration(Double(r * 60))) }
         if let r = rating, r > 0 { parts.append(String(format: "★ %.1f", r)) }
-        return parts.joined(separator: "  ·  ")
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -191,4 +158,47 @@ extension Item {
 struct ItemRoute: Hashable {
     var id: String
     var title: String
+}
+
+extension Color {
+    /// "#rrggbb", or nil.
+    init?(hex: String?) {
+        guard var s = hex?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, let v = Int(s, radix: 16) else { return nil }
+        self.init(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
+    }
+}
+
+/// A streaming service's tile face: its icon, ringed so it stands off any
+/// colour, over its name on a dark wash of its colour. The same for every
+/// service, on every app.
+struct ServiceFace: View {
+    let name: String
+    let color: String?
+    let logo: URL?
+    let height: CGFloat
+    var font: Font = .ui(28)
+
+    var body: some View {
+        let side = height * 0.46
+        let shape = RoundedRectangle(cornerRadius: side * 0.22, style: .continuous)
+        ZStack {
+            Color(hex: color) ?? Color(red: 0.23, green: 0.21, blue: 0.25)
+            LinearGradient(colors: [Self.ink.opacity(0.45), Self.ink.opacity(0.84)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            RadialGradient(colors: [.white.opacity(0.08), .clear], center: .top, startRadius: 0, endRadius: height * 0.9)
+            VStack(spacing: height * 0.07) {
+                RemoteImage(url: logo)
+                    .frame(width: side, height: side)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(.white.opacity(0.22), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: side * 0.12, y: side * 0.07)
+                Text(name).font(font.weight(.semibold)).foregroundStyle(.white.opacity(0.94)).lineLimit(1)
+                    .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
+            }
+            .padding(.horizontal, 10)
+        }
+    }
+
+    private static let ink = Color(red: 0.047, green: 0.043, blue: 0.063)
 }

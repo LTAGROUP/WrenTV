@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Signing in. Account first: the email and password on the left and a QR
 /// code to sign in from a phone on the right. The account's servers open by
-/// themselves; typing a server's address is the fallback.
+/// themselves; typing a server’s address is the fallback.
 struct ConnectView: View {
     @Environment(AppState.self) private var state
     @State private var byAddress = false
@@ -20,8 +20,8 @@ struct ConnectView: View {
                     AccountForm(title: "Sign in to Wren TV") { email, password, name in
                         try await state.signInToAccount(email: email, password: password, name: name)
                     }
-                    Button { byAddress = true } label: { Label("Connect by Address", systemImage: "server.rack") }
-                        .padding(.top, 30)
+                    PillButton("Connect by address", symbol: "server.rack") { byAddress = true }
+                        .padding(.top, 44)
                 }
             }
         }
@@ -58,8 +58,17 @@ private struct Page<Content: View, Side: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if let side { side() }
         }
-        .padding(.horizontal, 120)
+        .foregroundStyle(Color.wrenCream)
+        .padding(.horizontal, 128)
         .padding(.vertical, 80)
+        .frame(width: 1920, height: 1080)
+        .background {
+            ZStack {
+                Color.wrenBackground
+                RadialGradient(colors: [.wrenEmber.opacity(0.16), .clear], center: .topLeading, startRadius: 0, endRadius: 1400)
+            }
+        }
+        .ignoresSafeArea()
     }
 }
 
@@ -71,7 +80,7 @@ private struct AccountLinkCard: View {
 
     var body: some View {
         LinkCard(code: link?.code, link: link.map { "\(Self.page)?code=\($0.code)" },
-                 hint: "Scan with your phone's camera or the Wren TV app, or go to \(Self.page.replacingOccurrences(of: "https://", with: "")) and enter the code.")
+                 hint: "Scan with your phone’s camera or the Wren TV app, or go to \(Self.page.replacingOccurrences(of: "https://", with: "")) and enter the code.")
             .task(id: attempt) { await run() }
     }
 
@@ -110,7 +119,7 @@ private struct LinkCard: View {
     var body: some View {
         VStack(spacing: 26) {
             Label("Sign in with your phone", systemImage: "iphone")
-                .font(.heading(.title3))
+                .font(.heading(size: 42))
                 .labelStyle(TintedIconLabel())
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -123,17 +132,17 @@ private struct LinkCard: View {
                     .font(.system(size: 52, weight: .bold, design: .monospaced))
                     .tracking(6)
                 Text(hint)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .font(.ui(27))
+                    .foregroundStyle(Color.wrenMuted)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                ProgressView().frame(width: 340, height: 340)
+                WrenSpinner().frame(width: 340, height: 340)
             }
         }
         .padding(44)
         .frame(width: 640)
-        .background(Color.wrenSurface, in: RoundedRectangle(cornerRadius: 36))
+        .background(Color.wrenRaised, in: RoundedRectangle(cornerRadius: 48, style: .continuous))
     }
 
     /// "ABCD-EFGH"
@@ -169,7 +178,7 @@ private struct AccountForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            Text(creating ? "Create your Wren TV account" : title).font(.heading(.title2))
+            Text(creating ? "Create your Wren TV account" : title).font(.heading(size: 52))
             if creating {
                 TextField("Name", text: $name).textContentType(.name)
             }
@@ -182,17 +191,16 @@ private struct AccountForm: View {
                 .textContentType(creating ? .newPassword : .password)
                 .onSubmit { if ready { submit() } }
             HStack(spacing: 24) {
-                Button(creating ? "Create Account" : "Sign In") { submit() }
+                PillButton(creating ? "Create account" : "Sign in", primary: true, busy: busy) { submit() }
                     .disabled(!ready)
-                Button(creating ? "I have an account" : "Create an account") {
+                PillButton(creating ? "I have an account" : "Create an account") {
                     creating.toggle()
                     error = nil
                     notice = nil
                 }
-                if busy { ProgressView() }
             }
-            if let notice { Text(notice).foregroundStyle(.secondary) }
-            if let error { Text(error).foregroundStyle(Color.wrenBad) }
+            if let notice { Text(notice).font(.ui(28)).foregroundStyle(Color.wrenMuted) }
+            if let error { Text(error).font(.ui(28)).foregroundStyle(Color.wrenBad) }
         }
         .frame(maxWidth: 820, alignment: .leading)
     }
@@ -227,49 +235,41 @@ private struct AccountForm: View {
 private struct ServerPicker: View {
     @Environment(AppState.self) private var state
     let useAddress: () -> Void
+    @State private var deleting = false
     @State private var opening: String?
     @State private var error: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             HStack(spacing: 24) {
-                Text(state.accountEmail ?? "").font(.headline).foregroundStyle(.secondary).lineLimit(1)
-                Button("Sign Out") { state.signOut() }
+                Text(state.accountEmail ?? "").font(.ui(33, .semibold)).foregroundStyle(Color.wrenMuted).lineLimit(1)
+                PillButton("Sign out", height: 72) { state.signOut() }
             }
             InviteList()
-            Text("Your servers").font(.heading(.title2))
+            Text("Your servers").font(.heading(size: 52))
             if let servers = state.accountServers, !servers.isEmpty {
-                VStack(spacing: 16) {
+                VStack(spacing: 4) {
                     ForEach(servers) { s in
-                        Button { open(s) } label: {
-                            HStack(spacing: 24) {
-                                Image(systemName: "server.rack").foregroundStyle(Color.wrenEmber)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(s.name).font(.headline)
-                                    Text(detail(s)).font(.callout).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if opening == s.id { ProgressView() }
-                            }
-                            .padding(.vertical, 6)
-                        }
+                        ListRow(title: s.name, detail: detail(s), value: opening == s.id ? "Connecting…" : nil, first: s.id == servers.first?.id,
+                                leading: { Image(systemName: "server.rack").font(.ui(36)).foregroundStyle(Color.wrenEmber) }, trailing: { _ in EmptyView() }) { open(s) }
                     }
                 }
                 .frame(maxWidth: 1000)
             } else if state.accountServers == nil && state.accountServersError == nil {
-                ProgressView()
+                WrenSpinner()
             } else {
-                Text(state.accountServersError ?? "No servers yet. Install Wren TV on a computer and claim it with this account, or ask a server's owner to share it with \(state.accountEmail ?? "this email").")
-                    .foregroundStyle(.secondary)
+                Text(state.accountServersError ?? "No servers yet. Install Wren TV on a computer and claim it with this account, or ask a server’s owner to share it with \(state.accountEmail ?? "this email").")
+                    .foregroundStyle(Color.wrenMuted)
                     .frame(maxWidth: 1000, alignment: .leading)
             }
-            if let error { Text(error).foregroundStyle(Color.wrenBad) }
+            if let error { Text(error).font(.ui(28)).foregroundStyle(Color.wrenBad) }
             HStack(spacing: 24) {
-                Button("Refresh") { Task { await state.loadAccountServers() } }
-                Button("Connect by Address", action: useAddress)
-                DeleteAccountButton()
+                PillButton("Refresh", first: state.accountServers?.isEmpty != false) { Task { await state.loadAccountServers() } }
+                PillButton("Connect by address", action: useAddress)
+                PillButton("Delete account", danger: true) { deleting = true }
             }
         }
+        .fullScreenCover(isPresented: $deleting) { DeleteAccountView().background(Color.wrenBackground) }
         .task {
             if state.accountServers == nil { await state.loadAccountServers() }
         }
@@ -300,11 +300,11 @@ private struct AccountServerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 30) {
-            Label(server.name, systemImage: "server.rack").font(.title3)
+            Label(server.name, systemImage: "server.rack").font(.ui(36, .semibold))
             if let issue = state.accessIssue {
                 AccessIssueView(issue: issue, change: { state.switchServer() })
             } else {
-                ProgressView()
+                WrenSpinner()
             }
         }
     }
@@ -318,23 +318,22 @@ private struct AccessIssueView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            if let email = state.accountEmail { Text(email).foregroundStyle(.secondary) }
-            Text(issue).font(.title3).frame(maxWidth: 1100, alignment: .leading)
+            if let email = state.accountEmail { Text(email).foregroundStyle(Color.wrenMuted) }
+            Text(issue).font(.ui(36, .semibold)).frame(maxWidth: 1100, alignment: .leading)
             InviteList()
             HStack(spacing: 24) {
-                Button("Check Again") {
+                PillButton("Check again", primary: true, busy: busy, first: true) {
                     busy = true
                     Task { await state.retryAccess(); busy = false }
                 }
-                if let change { Button("Other Servers", action: change) }
-                Button("Sign Out") { state.signOut() }
-                if busy { ProgressView() }
+                if let change { PillButton("Other servers", action: change) }
+                PillButton("Sign out") { state.signOut() }
             }
         }
     }
 }
 
-/// Connecting by typing a server's address (servers with their own
+/// Connecting by typing a server’s address (servers with their own
 /// usernames, or without internet).
 private struct ByAddressView: View {
     @Environment(AppState.self) private var state
@@ -369,9 +368,9 @@ private struct ByAddressView: View {
     @ViewBuilder private func content(_ server: ServerInfo?) -> some View {
         VStack(alignment: .leading, spacing: 24) {
             if !connected || server == nil {
-                Text("Connect to a server").font(.heading(.title))
+                Text("Connect to a server").font(.heading(size: 60))
                 Text("Enter the address of a Wren TV server, like 192.168.1.20 or wrentv.example.com.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.wrenMuted)
                 TextField("Server address", text: $address)
                     .keyboardType(.URL)
                     .autocorrectionDisabled()
@@ -379,14 +378,13 @@ private struct ByAddressView: View {
                     .onSubmit { if !address.isEmpty { connect() } }
                     .frame(maxWidth: 820)
                 HStack(spacing: 24) {
-                    Button("Connect") { connect() }.disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || busy)
-                    Button("Sign in with an Account", action: back)
-                    if busy { ProgressView() }
+                    PillButton("Connect", primary: true, busy: busy) { connect() }.disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || busy)
+                    PillButton("Sign in with an account", action: back)
                 }
             } else if let server {
                 HStack(spacing: 24) {
-                    Label(server.name, systemImage: "server.rack").font(.title3)
-                    Button("Change Server") {
+                    Label(server.name, systemImage: "server.rack").font(.ui(36, .semibold))
+                    PillButton("Change server", height: 72) {
                         connected = false
                         state.accessIssue = nil
                     }
@@ -398,16 +396,16 @@ private struct ByAddressView: View {
                         try await state.accountSignIn(email: email, password: password, name: name)
                     }
                     if server.localAccounts == true {
-                        Button("Sign in with a Username Instead") { useUsername = true }
+                        PillButton("Sign in with a username instead") { useUsername = true }
                     }
                 } else {
                     LocalForm(setup: server.needsOwner)
                     if server.usesAccounts {
-                        Button("Sign in with a Wren TV Account Instead") { useUsername = false }
+                        PillButton("Sign in with a Wren TV account instead") { useUsername = false }
                     }
                 }
             }
-            if let error { Text(error).foregroundStyle(Color.wrenBad) }
+            if let error { Text(error).font(.ui(28)).foregroundStyle(Color.wrenBad) }
         }
     }
 
@@ -420,7 +418,7 @@ private struct ByAddressView: View {
                 _ = try await state.connect(address)
                 connected = true
             } catch {
-                self.error = "Couldn't reach the server: \(error.localizedDescription)"
+                self.error = "Couldn’t reach the server: \(error.localizedDescription)"
             }
         }
     }
@@ -438,7 +436,7 @@ private struct PairingCard: View {
             if !unsupported {
                 let link = pair.flatMap { state.pairingLink($0) }
                 LinkCard(code: pair?.code, link: link?.absoluteString,
-                         hint: "Scan with your phone's camera or the Wren TV app, or open \(link.map { "\($0.scheme ?? "http")://\($0.host ?? "")\($0.port.map { ":\($0)" } ?? "")/link" } ?? "the link") and enter the code.")
+                         hint: "Scan with your phone’s camera or the Wren TV app, or open \(link.map { "\($0.scheme ?? "http")://\($0.host ?? "")\($0.port.map { ":\($0)" } ?? "")/link" } ?? "the link") and enter the code.")
             }
         }
         .task(id: attempt) { await run() }
@@ -482,7 +480,7 @@ private struct LocalForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            Text(setup ? "Create the owner account for this server" : "Sign in").font(.heading(.title2))
+            Text(setup ? "Create the owner account for this server" : "Sign in").font(.heading(size: 52))
             TextField("Username", text: $username)
                 .textContentType(.username)
                 .autocorrectionDisabled()
@@ -490,11 +488,10 @@ private struct LocalForm: View {
             SecureField("Password", text: $password)
                 .textContentType(setup ? .newPassword : .password)
             HStack(spacing: 24) {
-                Button(setup ? "Create Account" : "Sign In") { submit() }
+                PillButton(setup ? "Create account" : "Sign in", primary: true, busy: busy) { submit() }
                     .disabled(busy || username.isEmpty || password.isEmpty)
-                if busy { ProgressView() }
             }
-            if let error { Text(error).foregroundStyle(Color.wrenBad) }
+            if let error { Text(error).font(.ui(28)).foregroundStyle(Color.wrenBad) }
         }
         .frame(maxWidth: 820, alignment: .leading)
     }
@@ -523,18 +520,17 @@ private struct InviteList: View {
     var body: some View {
         if !state.accountInvites.isEmpty {
             VStack(alignment: .leading, spacing: 20) {
-                Text("Invites").font(.heading(.title2))
-                Text("Only accept servers from people you know.").font(.callout).foregroundStyle(.secondary)
+                Text("Invites").font(.heading(size: 52))
+                Text("Only accept servers from people you know.").font(.ui(27)).foregroundStyle(Color.wrenMuted)
                 ForEach(state.accountInvites) { i in
                     HStack(spacing: 24) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(i.server_name).font(.headline).lineLimit(1)
-                            Text("From \(i.from)").font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                            Text(i.server_name).font(.ui(33, .semibold)).lineLimit(1)
+                            Text("From \(i.from)").font(.ui(27)).foregroundStyle(Color.wrenMuted).lineLimit(2)
                         }
                         Spacer()
-                        if answering == i.id { ProgressView() }
-                        Button("Accept") { answer(i, true) }
-                        Button("Decline") { answer(i, false) }
+                        PillButton("Accept", primary: true, busy: answering == i.id, height: 76) { answer(i, true) }
+                        PillButton("Decline", height: 76) { answer(i, false) }
                     }
                     .disabled(answering != nil)
                     .focusSection()
@@ -542,7 +538,7 @@ private struct InviteList: View {
             }
             .frame(maxWidth: 1100)
         }
-        if let error { Text(error).foregroundStyle(Color.wrenBad) }
+        if let error { Text(error).font(.ui(28)).foregroundStyle(Color.wrenBad) }
     }
 
     private func answer(_ i: ServerInvite, _ accept: Bool) {

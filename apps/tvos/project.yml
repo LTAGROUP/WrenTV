@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.7.3"
-    CURRENT_PROJECT_VERSION: "20"
+    MARKETING_VERSION: "1.8.0"
+    CURRENT_PROJECT_VERSION: "21"
 targets:
   WrenTV:
     type: application
@@ -24,6 +24,10 @@ targets:
       - path: "../ios/Wren Tv/Player/StreamWarmup.swift"
         group: Shared
       - path: "../ios/Wren Tv/Views/DeleteAccountView.swift"
+        group: Shared
+      - path: "../ios/Wren Tv/Player/SubtitleStyle.swift"
+        group: Shared
+      - path: "../ios/Wren Tv/Shared/ProfileFace.swift"
         group: Shared
       - path: "../ios/Wren Tv/PrivacyInfo.xcprivacy"
         group: Shared

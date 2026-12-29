@@ -113,7 +113,12 @@ final class ProfileStore {
     /// Ask who's watching each time the app opens, rather than going to the
     /// last one. Kept on this device.
     static let askKey = "askWhosWatching"
+    #if os(tvOS)
+    /// A TV is everyone's, so it always asks.
+    fileprivate static let asks = true
+    #else
     fileprivate static var asks: Bool { UserDefaults.standard.bool(forKey: askKey) }
+    #endif
 }
 
 extension AppState {
@@ -129,7 +134,6 @@ extension AppState {
     /// profile's whoever is holding the device.
     func arrive(api: WrenTVAPI, me: MeResponse, key: String, fresh: Bool) async {
         profiles.key = key
-        #if !os(tvOS) // Apple TV has no pages for them yet, and stays on the main profile.
         if server?.profiles == true {
             do {
                 let l = try await api.profiles()
@@ -145,7 +149,6 @@ extension AppState {
         } else {
             profiles.clear()
         }
-        #endif
         await admit(api: api, me: me)
     }
 
@@ -162,14 +165,12 @@ extension AppState {
         limits = me.limits
         downloads.show(for: me.user.id, main: profiles.main?.id ?? me.user.id, others: profiles.list.map(\.id))
         signedIn(api: api, user: me.user)
-        #if !os(tvOS)
         // Told once that others can have their own.
         let told = "profilesNews:" + me.user.id
         if profiles.canManage, profiles.list.count == 1, !UserDefaults.standard.bool(forKey: told) {
             UserDefaults.standard.set(true, forKey: told)
             profiles.page = .news
         }
-        #endif
     }
 
     /// Goes in as the profile that's open but waiting, once it's set up.
@@ -239,6 +240,19 @@ extension AppState {
         guard let l = try? await api.profiles(), profiles.waiting == nil else { return }
         profiles.take(l)
         profiles.note = "That profile was deleted on another device."
+        wait(api, .who)
+        forgetViewer()
+        user = nil
+        self.api = nil
+        limits = nil
+        downloads.disconnect()
+    }
+
+    /// Asks who's watching again, as when the app opens: the TV has been left for hours.
+    func askAgain() async {
+        guard let api, profiles.waiting == nil, server?.profiles == true, let l = try? await api.profiles() else { return }
+        guard l.profiles.count > 1 || l.profiles.contains(where: \.hasPin) else { return }
+        profiles.take(l)
         wait(api, .who)
         forgetViewer()
         user = nil

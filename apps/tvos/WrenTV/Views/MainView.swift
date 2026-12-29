@@ -1,88 +1,80 @@
 import SwiftUI
 
-/// The tabs across the top, in every Wren TV's order: Home, Movies and TV Shows
-/// (or each library when the server doesn't stream), Live TV, Collections,
-/// Calendar and Watchlist, with Search first and Settings last.
+/// The app once someone is watching: the menu along the top, and the page
+/// that's open under it. Pages opened from a page cover both.
 struct MainView: View {
     @Environment(AppState.self) private var state
-    @State private var tab = "home"
+    @State private var tab = Tab.home
+    @State private var chrome = Chrome()
+    @State private var router = Router()
+    @State private var menuCalls = 0
     @AppStorage(PosterSize.key) private var posterSize = PosterSize.medium.rawValue
 
     var body: some View {
-        // Words without icons: with both, the last few don't fit the bar.
-        TabView(selection: $tab) {
-            Tab(value: "search") {
-                TabStack { SearchView() }
-            } label: {
-                Image(systemName: "magnifyingglass").accessibilityLabel("Search")
+        let root = router.path.isEmpty
+        let menu = root && chrome.atTop
+        ZStack(alignment: .top) {
+            NavigationStack(path: $router.path) {
+                PageRoot(tab: tab)
+                    .id("\(tab)")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .focusSection()
+                    // Back on a page goes up to the menu; from there, to Home, and then out.
+                    .onExitCommand { menuCalls += 1; chrome.toTop += 1; chrome.atTop = true }
+                    .destinations()
             }
-            Tab(value: "home") {
-                TabStack { LayoutPageView(scope: "home") { HomeView() } }
-            } label: {
-                Text("Home")
-            }
-            if state.canStream {
-                Tab(value: "movies") {
-                    TabStack { LayoutPageView(scope: "movies", label: "Movies") { DiscoverView() } }
-                } label: {
-                    Text("Movies")
-                }
-                Tab(value: "shows") {
-                    TabStack { LayoutPageView(scope: "shows", label: "TV Shows") { DiscoverView() } }
-                } label: {
-                    Text("TV Shows")
-                }
-            } else {
-                ForEach(libraryTabs) { lib in
-                    Tab(value: "lib:" + lib.id) {
-                        TabStack { LibraryPage(library: lib) }
-                    } label: {
-                        Text(lib.name)
-                    }
-                }
-                if libraryTabs.isEmpty && state.libraries.count > 0 {
-                    Tab(value: "libraries") {
-                        TabStack { LibrariesView() }
-                    } label: {
-                        Text("Libraries")
-                    }
-                }
-            }
-            if state.server?.liveTv == true {
-                Tab(value: "live") {
-                    TabStack { LiveTVView() }
-                } label: {
-                    Text("Live TV")
-                }
-            }
-            Tab(value: "collections") {
-                TabStack { CollectionsView() }
-            } label: {
-                Text("Collections")
-            }
-            Tab(value: "calendar") {
-                TabStack { CalendarView() }
-            } label: {
-                Text("Calendar")
-            }
-            Tab(value: "watchlist") {
-                TabStack { WatchlistView() }
-            } label: {
-                Text("Watchlist")
-            }
-            Tab(value: "settings") {
-                TabStack { SettingsView() }
-            } label: {
-                Image(systemName: "gearshape").accessibilityLabel("Settings")
+            if root {
+                TopMenu(tab: $tab, select: select)
+                    .environment(\.menuCalls, menuCalls)
+                    .opacity(menu ? 1 : 0)
+                    .disabled(!menu || chrome.landing)
+                    .animation(.wren(0.25), value: menu)
+                    .ignoresSafeArea()
             }
         }
+        .environment(chrome)
+        .environment(router)
+        .modifier(CollectHost())
+        .menuHost()
         // Card sizes are read as pages draw, so a new size redraws them.
         .id(posterSize)
+        .task {
+            // A page with nothing to land on leaves the remote to the menu.
+            try? await Task.sleep(for: .seconds(4))
+            chrome.landing = false
+        }
+        .onChange(of: state.libraries) { _, libs in
+            // The library that was open is gone.
+            if case .library(let id) = tab, !libs.contains(where: { $0.id == id }) { tab = .home }
+        }
     }
 
-    /// Each library gets a tab while they fit; more than four share one.
-    private var libraryTabs: [Library] {
-        state.libraries.count <= 4 ? state.libraries : []
+    private func select(_ t: Tab) {
+        router.path = NavigationPath()
+        chrome.atTop = true
+        tab = t
+    }
+}
+
+/// The page for a name in the menu.
+private struct PageRoot: View {
+    @Environment(AppState.self) private var state
+    let tab: Tab
+
+    var body: some View {
+        switch tab {
+        case .search: SearchView()
+        case .home: LayoutPageView(scope: "home") { EarlierHome() }
+        case .movies: LayoutPageView(scope: "movies", label: "Movies", browse: Browse(label: "All Movies", route: CatalogRoute(type: "movie"))) { CatalogView(type: "movie") }
+        case .shows: LayoutPageView(scope: "shows", label: "TV Shows", browse: Browse(label: "All TV Shows", route: CatalogRoute(type: "show"))) { CatalogView(type: "show") }
+        case .library(let id):
+            if let lib = state.libraries.first(where: { $0.id == id }) { LibraryPage(library: lib) }
+        case .live: LiveTVView()
+        case .collections: CollectionsView()
+        case .calendar: CalendarView()
+        case .watchlist: WatchlistView()
+        case .settings: SettingsView()
+        }
     }
 }
 
@@ -91,54 +83,32 @@ struct LibraryPage: View {
     let library: Library
 
     var body: some View {
-        LayoutPageView(scope: "library:\(library.id)", label: library.name) { LibraryView(library: library) }
+        LayoutPageView(scope: "library:\(library.id)", label: library.name,
+                       browse: Browse(label: library.type == "shows" ? "All TV Shows" : "All Movies", route: LibraryTitlesRoute(library: library))) {
+            LibraryView(library: library)
+        }
     }
 }
 
-/// A tab's own navigation, with the pages it can open.
-struct TabStack<Root: View>: View {
-    @State private var router = Router()
-    @ViewBuilder var root: () -> Root
+/// Every movie or show there is, as a grid.
+struct CatalogRoute: Hashable { var type: String }
+/// Every title of a library, as a grid.
+struct LibraryTitlesRoute: Hashable { var library: Library }
 
-    var body: some View {
-        NavigationStack(path: $router.path) {
-            root()
-                .navigationDestination(for: ItemRoute.self) { DetailView(route: $0) }
-                .navigationDestination(for: Library.self) { LibraryPage(library: $0) }
-                .navigationDestination(for: StreamTitleRoute.self) { StreamTitleView(route: $0) }
-                .navigationDestination(for: WrenCollection.self) { CollectionView(collection: $0) }
-                .navigationDestination(for: WatchlistRoute.self) { _ in WatchlistView() }
-                .navigationDestination(for: GenreRoute.self) { GenreView(route: $0) }
-                .navigationDestination(for: PersonRoute.self) { PersonView(route: $0) }
-                .navigationDestination(for: StudioRoute.self) { StudioView(route: $0) }
-                .navigationDestination(for: HubRoute.self) { HubView(route: $0) }
-                .navigationDestination(for: LayoutEditorRoute.self) { LayoutEditorView(route: $0) }
-                .navigationDestination(for: LayoutsRoute.self) { _ in LayoutsView() }
-        }
-        .environment(router)
-    }
-}
-
-/// Every library, when there are too many for a tab each.
-struct LibrariesView: View {
-    @Environment(AppState.self) private var state
-
-    var body: some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 48)], spacing: 48) {
-                ForEach(state.libraries) { lib in
-                    NavigationLink(value: lib) {
-                        VStack(spacing: 18) {
-                            Image(systemName: lib.symbol).font(.system(size: 60)).foregroundStyle(Color.wrenEmber)
-                            Text(lib.name).font(.headline)
-                            if let n = lib.itemCount { Text("\(n) titles").font(.caption).foregroundStyle(.secondary) }
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 240)
-                    }
-                    .buttonStyle(.card)
-                }
-            }
-            .padding(TV.gutter)
-        }
+private extension View {
+    /// The pages any page can open.
+    func destinations() -> some View {
+        navigationDestination(for: ItemRoute.self) { DetailView(route: $0) }
+            .navigationDestination(for: StreamTitleRoute.self) { StreamTitleView(route: $0) }
+            .navigationDestination(for: CatalogRoute.self) { CatalogView(type: $0.type) }
+            .navigationDestination(for: LibraryTitlesRoute.self) { LibraryView(library: $0.library) }
+            .navigationDestination(for: WrenCollection.self) { CollectionView(collection: $0) }
+            .navigationDestination(for: WatchlistRoute.self) { _ in WatchlistView() }
+            .navigationDestination(for: GenreRoute.self) { GenreView(route: $0) }
+            .navigationDestination(for: PersonRoute.self) { PersonView(route: $0) }
+            .navigationDestination(for: StudioRoute.self) { StudioView(route: $0) }
+            .navigationDestination(for: HubRoute.self) { HubView(route: $0) }
+            .navigationDestination(for: LayoutEditorRoute.self) { LayoutEditorView(route: $0) }
+            .navigationDestination(for: LayoutsRoute.self) { _ in LayoutsView() }
     }
 }

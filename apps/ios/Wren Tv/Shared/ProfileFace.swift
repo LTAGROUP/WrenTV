@@ -161,7 +161,9 @@ struct FacePress: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.95 : hover ? 1.05 : 1)
             .animation(.wren(0.2), value: configuration.isPressed)
             .animation(.wren(0.2), value: hover)
+            #if !os(tvOS)
             .onHover { hover = $0 }
+            #endif
     }
 }
 
@@ -187,5 +189,48 @@ extension Profile {
         let parts = [main ? "Main profile" : nil, kids ? "Kids" + (up.map { ", up to \($0)" } ?? "") : nil, hasPin ? "PIN" : nil, now ? "Watching now" : nil]
         let text = parts.compactMap { $0 }.joined(separator: " · ")
         return text.isEmpty ? "No PIN" : text
+    }
+}
+
+/// A profile as it's being changed.
+struct ProfileDraft: Hashable {
+    var id: String?
+    var name = ""
+    var avatar = Monster.egg
+    var color: String?
+    var main = false
+    var kids = false
+    var rating = "TV-PG"
+    private var hadPIN = false
+    /// A new PIN, or "" to take it away.
+    var pin: String?
+
+    init() {}
+    init(_ p: Profile) {
+        id = p.id
+        name = p.name
+        avatar = p.avatar
+        color = p.color.flatMap { $0.isEmpty ? nil : $0 }
+        main = p.main
+        kids = p.kids
+        rating = p.kidsRating ?? rating
+        hadPIN = p.hasPin
+    }
+
+    var isNew: Bool { id == nil }
+    var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var named: Bool { !trimmed.isEmpty }
+    var hasPIN: Bool { pin.map { !$0.isEmpty } ?? hadPIN }
+    mutating func removePIN() { pin = hadPIN ? "" : nil }
+
+    /// `others` when the kids settings may be sent: only the main profile's to change.
+    func change(others: Bool) -> ProfileChange {
+        ProfileChange(name: trimmed, avatar: avatar, color: color ?? "", kids: others ? kids : nil, kidsRating: others && kids ? rating : nil, pin: pin)
+    }
+
+    /// The server goes by age, so films and shows share each of these.
+    static func ratings(with now: String) -> [(String, String)] {
+        let usual = [("TV-G", "G and TV-G"), ("TV-Y7", "TV-Y7"), ("TV-PG", "PG and TV-PG"), ("PG-13", "PG-13"), ("TV-14", "TV-14")]
+        return usual.contains { $0.0 == now } ? usual : usual + [(now, now)]
     }
 }
