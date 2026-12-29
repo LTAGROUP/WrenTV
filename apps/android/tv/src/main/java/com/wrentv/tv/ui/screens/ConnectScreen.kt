@@ -73,9 +73,13 @@ fun ConnectScreen() {
     ) {
         val server = state.server
         when {
-            state.account != null && server != null && state.serverUrl != null -> Page { AccountServer(server) }
-            state.account != null -> Page { ServerPicker { byAddress = true } }
+            state.account != null && server != null && state.serverUrl != null -> {
+                // Leaving it goes back to the account's servers.
+                LaunchedEffect(Unit) { byAddress = false }
+                Page { AccountServer(server) }
+            }
             byAddress -> ByAddress { byAddress = false }
+            state.account != null -> Page { ServerPicker { byAddress = true } }
             else -> Page(side = { AccountLinkCard(it) }) { AccountStart { byAddress = true } }
         }
     }
@@ -340,7 +344,7 @@ private fun ByAddress(back: () -> Unit) {
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 PillButton("Connect", { connect() }, Modifier.focusRequester(go), primary = true, enabled = address.isNotBlank() && !busy)
-                PillButton("Sign in with an account", back)
+                PillButton(if (state.account != null) "Back to your servers" else "Sign in with an account", back)
                 WatchDownloads()
                 if (busy) Spinner(32.dp)
             }

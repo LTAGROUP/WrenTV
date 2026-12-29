@@ -20,7 +20,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Everything the app knows about the server and who's signed in. Lives as long as the process. */
-class AppState(context: Context) {
+class AppState(private val context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     /** The account's profiles, and the page about them that's open. */
     val profiles = ProfileStore()
@@ -216,6 +216,7 @@ class AppState(context: Context) {
             val url = store.serverUrl?.toHttpUrlOrNull() ?: return restoreAccount()
             serverUrl = url
             // The typed address may only work at home: also try every address the server published last time.
+            allowLocalNetwork(listOf(url) + store.serverAddresses.mapNotNull { it.toHttpUrlOrNull() })
             var base = url
             var info = runCatching { WrenTVApi(url).serverInfo() }.getOrNull()
             val id = store.serverId
@@ -331,8 +332,11 @@ class AppState(context: Context) {
     /** Connects to one of the account's servers at whichever published address answers (home network first, then remote). */
     suspend fun open(s: AccountServer) {
         val session = account ?: return
+        allowLocalNetwork(s.candidates)
         val url = AddressPicker.best(s.candidates, s.id)
-            ?: throw WrenTVException("Couldn't reach ${s.name}. Make sure it's running, and connected to the internet if you're away from home.")
+            // Nothing else answered, so it's worth asking again after a no.
+            ?: (if (allowLocalNetwork(s.candidates, again = true)) AddressPicker.best(s.candidates, s.id) else null)
+            ?: throw WrenTVException(if (LocalNetwork.blocked(context) && LocalNetwork.anyLocal(s.candidates)) LocalNetwork.DENIED else "Couldn't reach ${s.name}. Make sure it's running, and connected to the internet if you're away from home.")
         val info = WrenTVApi(url).serverInfo()
         serverUrl = url
         server = info
@@ -378,6 +382,26 @@ class AppState(context: Context) {
         onForgetViewer?.invoke()
     }
 
+    /**
+     * Runs a sign-in to its end in the app's own scope. The sign-in page goes
+     * away partway through, as soon as there's an account and a server, and
+     * would take a sign-in running in its scope with it.
+     */
+    private suspend fun staying(signIn: suspend () -> Unit) = scope.launch { signIn() }.join()
+
+    /**
+     * Asks for the home network when one of these addresses is on it and the
+     * app isn't allowed there yet: once, or [again] when someone is waiting
+     * for exactly that. True when it's newly allowed.
+     */
+    private suspend fun allowLocalNetwork(urls: List<HttpUrl>, again: Boolean = false): Boolean {
+        if (!LocalNetwork.blocked(context) || !again && store.bool("askedLocalNetwork", false)) return false
+        if (!LocalNetwork.anyLocal(urls)) return false
+        if (!LocalNetwork.ask(context)) return false
+        store.setBool("askedLocalNetwork", true)
+        return !LocalNetwork.blocked(context)
+    }
+
     suspend fun connect(raw: String): ServerInfo {
         var s = raw.trim()
         if (!s.contains("://")) s = "http://$s"
@@ -385,6 +409,8 @@ class AppState(context: Context) {
         // No port typed: the server's default, unless it's https behind a proxy.
         val hasPort = Regex("^[a-z]+://[^/]+:\\d+").containsMatchIn(s)
         val url = if (!hasPort && parsed.scheme == "http") parsed.newBuilder().port(32500).build() else parsed
+        allowLocalNetwork(listOf(url), again = true)
+        if (LocalNetwork.blocked(context) && LocalNetwork.anyLocal(listOf(url))) throw WrenTVException(LocalNetwork.DENIED)
         val info = WrenTVApi(url).serverInfo()
         serverUrl = url
         server = info
@@ -392,12 +418,12 @@ class AppState(context: Context) {
         store.serverUrl = url.toString()
         // Still signed in, when the app opened while the server couldn't be reached.
         store.token(key(url))?.let {
-            finishSignIn(url, TokenSource(it), null, key(url))
+            staying { finishSignIn(url, TokenSource(it), null, key(url)) }
             return info
         }
         // Already signed in to this server's account service (e.g. from another server)?
         if (info.usesAccounts) {
-            store.session(accounts.storeKey)?.let { serverSignIn(url, info.serverId, it) }
+            store.session(accounts.storeKey)?.let { staying { serverSignIn(url, info.serverId, it) } }
         }
         return info
     }
@@ -408,7 +434,7 @@ class AppState(context: Context) {
         val anon = WrenTVApi(url)
         val resp = if (createOwner) anon.setupOwner(username, password) else anon.login(username, password)
         // The token is saved once someone has said who's watching.
-        scope.launch { finishSignIn(url, TokenSource(resp.token), null, key(url), fresh = true) }.join()
+        staying { finishSignIn(url, TokenSource(resp.token), null, key(url), fresh = true) }
     }
 
     /** Wren TV account servers. Returns false when the new account must confirm its email before it can sign in. */
@@ -419,8 +445,10 @@ class AppState(context: Context) {
         val client = accounts
         val session = if (name != null) client.signUp(email, password, name) ?: return false else client.signIn(email, password)
         store.setSession(client.storeKey, session)
-        account = session
-        serverSignIn(url, server?.serverId, session)
+        staying {
+            account = session
+            serverSignIn(url, server?.serverId, session)
+        }
         return true
     }
 
@@ -488,7 +516,7 @@ class AppState(context: Context) {
         val session = store.session(client.storeKey) ?: return
         accountInvites = client.invites(session)
         server = runCatching { WrenTVApi(url).serverInfo() }.getOrNull() ?: server
-        serverSignIn(url, server?.serverId, session)
+        staying { serverSignIn(url, server?.serverId, session) }
     }
 
     private fun serverTokenKey(serverId: String) = "server:$serverId"

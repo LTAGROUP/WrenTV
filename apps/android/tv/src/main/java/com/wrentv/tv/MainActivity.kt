@@ -15,6 +15,7 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.request.crossfade
 import com.wrentv.tv.data.AppState
+import com.wrentv.tv.data.LocalNetwork
 import com.wrentv.tv.data.WatchNext
 import com.wrentv.tv.player.ThemeMusic
 import com.wrentv.tv.ui.Idle
@@ -39,6 +40,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LocalNetwork.attach(this)
         UiSounds.load(this)
         setContent { WrenApp(state) }
         if (savedInstanceState == null) handle(intent)

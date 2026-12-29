@@ -15,6 +15,7 @@ import coil3.request.crossfade
 import com.wrentv.phone.player.Pip
 import com.wrentv.phone.ui.WrenApp
 import com.wrentv.tv.data.AppState
+import com.wrentv.tv.data.LocalNetwork
 import com.wrentv.tv.data.Client
 import kotlinx.coroutines.launch
 import okio.Path.Companion.toOkioPath
@@ -47,6 +48,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        LocalNetwork.attach(this)
         setContent { WrenApp(state) }
     }
 
