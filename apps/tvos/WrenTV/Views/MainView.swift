@@ -40,6 +40,7 @@ struct MainView: View {
         .environment(router)
         .modifier(CollectHost())
         .menuHost()
+        .onAppear { LastPress.nowhere = { if router.path.isEmpty, !chrome.calling, !chrome.inMenu { chrome.calling = true; menuCalls += 1 } } }
         .task {
             // A page with nothing to land on leaves the remote to the menu.
             try? await Task.sleep(for: .seconds(4))

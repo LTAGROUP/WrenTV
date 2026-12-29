@@ -52,6 +52,7 @@ struct Press<Label: View>: View {
             .onChange(of: focused) { _, f in
                 // The page has something under the remote, so the menu above can take it too.
                 if f, chrome?.landing == true { chrome?.landing = false }
+                LastPress.focus(ObjectIdentifier(place), f)
                 onFocus?(f)
             }
             // Once: coming back to a page leaves the remote where it was. It can't
@@ -60,12 +61,13 @@ struct Press<Label: View>: View {
                 if now, !landed { landed = true; focused = true }
             }
             .onChange(of: pull) { _, n in if n > 0 { focused = true } }
+            .onDisappear { LastPress.forget(ObjectIdentifier(place)) }
             .modifier(Named(name: name, action: action))
     }
 
     /// A menu this opens gives the remote back here.
     private func run(_ act: () -> Void) {
-        if menus?.open == nil { LastPress.note { focused = true } }
+        if menus?.open == nil { LastPress.note(ObjectIdentifier(place)) { focused = true } }
         act()
         if let menus, menus.open != nil, menus.giveBack == nil { menus.giveBack = { focused = true } }
     }

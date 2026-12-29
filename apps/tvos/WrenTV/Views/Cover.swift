@@ -64,16 +64,36 @@ final class RemoteInput: NSObject, UIGestureRecognizerDelegate {
 /// the remote back there. Left alone, it lands on the menu.
 @MainActor enum LastPress {
     private static var giveBack: (() -> Void)?
+    private static var who: ObjectIdentifier?
+    /// For when what was pressed is gone: with nothing under the remote, Back would leave the app.
+    static var nowhere: (() -> Void)?
     static var playing = false {
         didSet {
             guard oldValue, !playing else { return }
             Task {
                 try? await Task.sleep(for: .milliseconds(60))
-                if !playing { giveBack?() }
+                if !playing { (giveBack ?? nowhere)?() }
             }
         }
     }
-    static func note(_ back: @escaping () -> Void) { if !playing { giveBack = back } }
+    static func note(_ id: ObjectIdentifier, _ back: @escaping () -> Void) { if !playing { giveBack = back; who = id } }
+    /// It's gone: a film that was watched to the end leaves Continue Watching.
+    static func forget(_ id: ObjectIdentifier) {
+        if who == id { giveBack = nil; who = nil }
+        guard on == id || (lost?.0 == id && lost!.1.timeIntervalSinceNow > -0.5) else { return }
+        on = nil
+        Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            if on == nil, !playing { nowhere?() }
+        }
+    }
+
+    /// What has the remote, and what had it last.
+    private static var on: ObjectIdentifier?
+    private static var lost: (ObjectIdentifier, Date)?
+    static func focus(_ id: ObjectIdentifier, _ f: Bool) {
+        if f { on = id } else if on == id { on = nil; lost = (id, Date()) }
+    }
 }
 
 private struct Presenter<Content: View>: UIViewControllerRepresentable {
