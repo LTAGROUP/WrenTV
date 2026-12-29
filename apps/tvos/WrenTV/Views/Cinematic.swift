@@ -124,6 +124,14 @@ struct CinematicPage<Rows: View, Pills: View>: View {
                     .scrollIndicators(.hidden)
                     .scrollPosition($position)
                     .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 40 } action: { _, s in scrolled = s }
+                    .onAppear {
+                        // Coming back to the page moves the rows for the remote's sake; the row settles on its line again.
+                        guard let row = ambient.row else { return }
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(350))
+                            withAnimation(.wren(0.35)) { proxy.scrollTo(row, anchor: .top) }
+                        }
+                    }
                     .onChange(of: ambient.row) { _, row in
                         withAnimation(.wren(0.35)) { if let row { proxy.scrollTo(row, anchor: .top) } else { position.scrollTo(edge: .top) } }
                     }

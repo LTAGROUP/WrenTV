@@ -690,8 +690,8 @@ private struct FaceRow: View {
                 HStack(alignment: .top, spacing: many ? 56 : 64) {
                     ForEach(r..<min(r + across, cells.count), id: \.self) { i in
                         if let p = cells[i] {
-                            cell(p.name, detail(p), size, first: p.id == start, hint: p.hasPin ? ", has a PIN" : "") {
-                                ProfileFace(p, size: size, blinks: true).overlay(alignment: .bottomTrailing) { if let b = badge(p) { FaceBadge(symbol: b, size: size * 0.27) } }
+                            cell(p.name, detail(p), size, first: p.id == start, hint: p.hasPin ? ", has a PIN" : "", badge: badge(p)) {
+                                ProfileFace(p, size: size, blinks: true)
                             } action: { open(p) }
                         } else {
                             cell(addTitle, nil, size, first: false, hint: "") { AddFace(size: size) } action: { add() }
@@ -704,10 +704,11 @@ private struct FaceRow: View {
         .padding(.top, 76)
     }
 
-    private func cell(_ name: String, _ detail: String?, _ size: CGFloat, first: Bool, hint: String, @ViewBuilder face: @escaping () -> some View, action: @escaping () -> Void) -> some View {
+    private func cell(_ name: String, _ detail: String?, _ size: CGFloat, first: Bool, hint: String, badge: String? = nil, @ViewBuilder face: @escaping () -> some View, action: @escaping () -> Void) -> some View {
         Press(grow: 1.08, name: name + hint, first: first, action: action) { on in
             VStack(spacing: 26) {
                 face().overlay(Circle().strokeBorder(Color.wrenCream, lineWidth: 8).padding(-14).opacity(on ? 1 : 0))
+                    .overlay(alignment: .bottomTrailing) { if let badge { FaceBadge(symbol: badge, size: size * 0.27) } }
                 VStack(spacing: 2) {
                     Text(name).font(.ui(34, .semibold)).foregroundStyle(on ? Color.wrenCream : .wrenCream.opacity(0.8)).lineLimit(1)
                     if let detail { Text(detail).font(.ui(27)).foregroundStyle(Color.wrenMuted).lineLimit(1) }
