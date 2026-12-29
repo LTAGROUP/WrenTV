@@ -86,12 +86,13 @@ struct PlayerTitle: View {
     let title: String
     var subtitle: String?
     var live = false
+    var paused = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 24) {
                 Text(title).font(.heading(size: 46)).lineLimit(1)
-                if live { LiveBadge() }
+                if live { if paused { LiveBadge(text: "PAUSED", color: .white.opacity(0.28)) } else { LiveBadge() } }
             }
             if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.ui(29)).foregroundStyle(Color.wrenCream.opacity(0.75)).lineLimit(1) }
         }

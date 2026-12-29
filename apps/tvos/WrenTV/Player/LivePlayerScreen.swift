@@ -234,7 +234,7 @@ private struct LiveBody: View {
         return ZStack {
             HStack(spacing: 32) {
                 if ch.logo?.isEmpty == false { ChannelLogo(channel: ch, width: 152, height: 92) }
-                PlayerTitle(title: on?.title ?? ch.name, subtitle: [ch.number.flatMap { $0.isEmpty ? nil : "Channel \($0)" }, ch.name].compactMap { $0 }.joined(separator: " · "), live: true)
+                PlayerTitle(title: on?.title ?? ch.name, subtitle: [ch.number.flatMap { $0.isEmpty ? nil : "Channel \($0)" }, ch.name].compactMap { $0 }.joined(separator: " · "), live: true, paused: model.paused && model.phase == .playing)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.horizontal, TV.gutter).padding(.top, 60)
             VStack(alignment: .leading, spacing: 0) {
