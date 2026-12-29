@@ -67,9 +67,11 @@ struct Press<Label: View>: View {
 
     /// A menu this opens gives the remote back here.
     private func run(_ act: () -> Void) {
-        if menus?.open == nil { LastPress.note(ObjectIdentifier(place)) { focused = true } }
+        if menus?.open == nil {
+            LastPress.note(ObjectIdentifier(place)) { focused = true }
+            menus?.asked = { focused = true }
+        }
         act()
-        if let menus, menus.open != nil, menus.giveBack == nil { menus.giveBack = { focused = true } }
     }
 
     private struct Named: ViewModifier {

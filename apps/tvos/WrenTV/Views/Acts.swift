@@ -122,7 +122,7 @@ private struct ItemRows: View {
             if titled {
                 let on = listed ?? onWatchlist
                 MenuRow(on ? "Remove from watchlist" : "Add to watchlist", symbol: on ? "bookmark.slash" : "bookmark") { state.watchlist(item, !on) }
-                if state.isAdmin { MenuRow("Add to collection…", symbol: "plus") { state.collecting = item } }
+                if state.isAdmin { MenuRow("Add to collection…", symbol: "plus", stays: true) { state.collecting = item } }
             }
             if state.canStream, item.kind != "season" {
                 MenuDivider()

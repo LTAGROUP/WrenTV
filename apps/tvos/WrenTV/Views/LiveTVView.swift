@@ -378,7 +378,7 @@ private struct StagePicture: View {
             }
             // The words sit on the left and the shelves below, so it fades into the page on both sides.
             LinearGradient(stops: [.init(color: .wrenBackground, location: 0), .init(color: .wrenBackground.opacity(0.6), location: 0.22), .init(color: .clear, location: 0.55)], startPoint: .leading, endPoint: .trailing)
-            LinearGradient(stops: [.init(color: .wrenBackground.opacity(0.5), location: 0), .init(color: .clear, location: 0.35), .init(color: .clear, location: 0.45), .init(color: .wrenBackground, location: 1)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: .wrenBackground.opacity(0.7), location: 0), .init(color: .wrenBackground.opacity(0.7), location: 0.38), .init(color: .clear, location: 0.55), .init(color: .wrenBackground, location: 1)], startPoint: .top, endPoint: .bottom)
         }
         .clipped()
         .accessibilityHidden(true)

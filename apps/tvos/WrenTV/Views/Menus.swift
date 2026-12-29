@@ -17,7 +17,14 @@ final class Menus {
         var content: AnyView
     }
 
-    var open: Open? { didSet { back = nil } }
+    var open: Open? {
+        didSet {
+            back = nil
+            if oldValue == nil, open != nil, giveBack == nil { giveBack = asked }
+        }
+    }
+    /// The last thing pressed with nothing open.
+    var asked: (() -> Void)?
     /// Where Back goes from a list inside the menu, rather than closing it.
     var back: (() -> Void)?
 
