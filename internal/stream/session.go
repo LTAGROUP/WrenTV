@@ -194,6 +194,7 @@ type Session struct {
 	subMu    sync.Mutex
 	subWin   map[string][]vttCue
 	subReads map[string]chan struct{} // background window reads, by the same key; each closes when done
+	subRuns  map[int]*subRun          // players' way through each track's HLS segments
 
 	// Delivery stats: bytes sent, per-second buckets for the current rate,
 	// the last segment asked for, and the encode's progress for its speed.
@@ -519,7 +520,7 @@ func (s *Session) close() {
 //	v/media.m3u8, v/init.mp4, v/N.m4s     remux video
 //	a/media.m3u8, a/init.mp4, a/N.m4s     remux audio
 //	subs/N.vtt                text subtitle as WebVTT
-//	subs/N.m3u8, subs/N/K.vtt the same as an HLS subtitle rendition
+//	subs/N.m3u8, subs/N/sK.vtt the same as an HLS subtitle rendition
 func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request, file string) {
 	s.touch()
 	// Stopping the session cuts transfers already under way, not just new
@@ -567,12 +568,18 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request, file string)
 	case strings.HasPrefix(file, "subs/") && strings.Count(file, "/") == 2 && strings.HasSuffix(file, ".vtt"):
 		a, b, _ := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(file, "subs/"), ".vtt"), "/")
 		idx, err1 := strconv.Atoi(a)
+		// Players that opened their playlist before segments got shorter
+		// ask without the s.
+		length := subSegLen
+		if k, short := strings.CutPrefix(b, "s"); short {
+			b, length = k, hlsSubLen
+		}
 		n, err2 := strconv.Atoi(b)
 		if err1 != nil || err2 != nil {
 			http.NotFound(w, r)
 			return
 		}
-		s.serveSubtitleSegment(w, r, idx, n)
+		s.serveSubtitleSegment(w, r, idx, n, length)
 	case strings.HasPrefix(file, "subs/") && strings.HasSuffix(file, ".vtt"):
 		idx, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(file, "subs/"), ".vtt"))
 		if err != nil {

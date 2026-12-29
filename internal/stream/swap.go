@@ -64,7 +64,12 @@ func (s *Session) Swap(o SwapOpts) error {
 	s.swaps++
 	s.srcMu.Unlock()
 	s.subMu.Lock()
-	s.subWin = nil
+	for _, run := range s.subRuns {
+		if run.read != nil {
+			run.read.cancel()
+		}
+	}
+	s.subWin, s.subReads, s.subRuns = nil, nil, nil
 	s.subMu.Unlock()
 	if old != nil && old != o.Src {
 		old.Close()

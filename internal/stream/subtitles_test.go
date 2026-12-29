@@ -3,11 +3,13 @@ package stream
 import (
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,7 +113,7 @@ func TestSubtitleSegments(t *testing.T) {
 	if !s.subtitleRenditions(&b) || strings.Count(b.String(), "TYPE=SUBTITLES") != 1 || !strings.Contains(b.String(), `URI="subs/1.m3u8"`) {
 		t.Fatalf("renditions: %s", b.String())
 	}
-	if pl := get("subs/1.m3u8"); strings.Count(pl, ".vtt") != 3 || !strings.Contains(pl, "#EXTINF:15.000,\n1/2.vtt") {
+	if pl := get("subs/1.m3u8"); strings.Count(pl, ".vtt") != 13 || !strings.Contains(pl, "#EXTINF:3.000,\n1/s12.vtt") {
 		t.Fatalf("playlist: %s", pl)
 	}
 	seg0, seg1, seg2 := get("subs/1/0.vtt"), get("subs/1/1.vtt"), get("subs/1/2.vtt")
@@ -123,6 +125,9 @@ func TestSubtitleSegments(t *testing.T) {
 	}
 	if !strings.Contains(seg2, "00:01:05.000 --> 00:01:06.000\nlast") {
 		t.Fatalf("segment 2: %s", seg2)
+	}
+	if s4, s5 := get("subs/1/s4.vtt"), get("subs/1/s5.vtt"); !strings.Contains(s4, "across") || !strings.Contains(s5, "across") || strings.Contains(s5, "last") {
+		t.Fatalf("short segments: %s %s", s4, s5)
 	}
 }
 
@@ -246,4 +251,125 @@ exec sleep 60
 	if bad != 1 {
 		t.Fatalf("failed window read %d times: %s", bad, raw)
 	}
+}
+
+// AVPlayer holds the video until a segment is answered, and takes one with
+// nothing in it as not loaded.
+func TestSubtitleSegmentNeverHoldsTheVideo(t *testing.T) {
+	tmp := t.TempDir()
+	ff := filepath.Join(tmp, "ffmpeg")
+	// The conversion gets nowhere, and the lines ahead take four seconds.
+	script := `#!/bin/sh
+case " $* " in
+*" -ss "*) sleep 4; printf 'WEBVTT\n\n00:10:01.000 --> 00:10:02.000\none\n\n00:10:19.000 --> 00:10:20.000\nfour\n\n00:10:25.000 --> 00:10:26.000\nfive\n\n'; exit;;
+esac
+exec sleep 60
+`
+	if err := os.WriteFile(ff, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(Config{FFmpeg: ff, ScratchDir: filepath.Join(tmp, "scratch"), SubtitleDir: filepath.Join(tmp, "subs")})
+	src, err := OpenFile(ff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &media.Info{Size: 45, Duration: 7200, Subtitles: []media.Stream{{TypeIdx: 0, TextBased: true}}}
+	s, err := m.Create(NewSessionOpts{FileID: "f5", Info: info, Src: src, Decision: media.Decision{Method: media.MethodDirect}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop(s.ID)
+	began := time.Now()
+	get := func(n int) string {
+		p := fmt.Sprintf("subs/0/s%d.vtt", n)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest("GET", "/"+p, nil), p)
+		b := rec.Body.String()
+		start, end := vttTime(float64(n)*hlsSubLen), vttTime(float64(n+1)*hlsSubLen)
+		if rec.Code != 200 || !strings.HasPrefix(b, "WEBVTT") || !strings.Contains(b, "\n"+start+" --> ") || !strings.Contains(b, " --> "+end+"\n") {
+			t.Fatalf("segment %d: %d %q", n, rec.Code, b)
+		}
+		return b
+	}
+	get(100)
+	if took := time.Since(began); took > 2*time.Second {
+		t.Fatalf("first segment took %s", took)
+	}
+	get(101)
+	if took := time.Since(began); took > 3*time.Second {
+		t.Fatalf("second segment took until %s", took)
+	}
+	// From here on there's time to wait for the lines.
+	get(102)
+	if b := get(103); !strings.Contains(b, "four") || strings.Contains(b, "five") {
+		t.Fatalf("segment 103: %q", b)
+	}
+	if b := get(104); !strings.Contains(b, "five") {
+		t.Fatalf("segment 104: %q", b)
+	}
+	// Skipping somewhere else starts over.
+	began = time.Now()
+	get(500)
+	if took := time.Since(began); took > 2*time.Second {
+		t.Fatalf("after a skip: %s", took)
+	}
+}
+
+// countingSource serves a file over HTTP and counts what's read of it.
+type countingSource struct {
+	*FileSource
+	url string
+}
+
+func (s countingSource) Input() string { return s.url }
+
+// A window with no lines near it is read to its end, not to the next line.
+func TestSubtitleWindowOfSparseTrack(t *testing.T) {
+	real, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	tmp := t.TempDir()
+	os.WriteFile(filepath.Join(tmp, "a.srt"), []byte("1\n00:00:35,000 --> 00:00:37,000\nearly\n\n2\n00:09:30,000 --> 00:09:32,000\nlate\n\n"), 0o644)
+	mkv := filepath.Join(tmp, "t.mkv")
+	if out, err := exec.Command(real, "-v", "error", "-f", "lavfi", "-t", "600", "-i", "testsrc=size=320x240:rate=10",
+		"-i", filepath.Join(tmp, "a.srt"), "-map", "0", "-map", "1", "-c:v", "mpeg4", "-b:v", "1500k", "-g", "10", "-c:s", "srt", mkv).CombinedOutput(); err != nil {
+		t.Fatalf("make mkv: %v %s", err, out)
+	}
+	f, err := OpenFile(mkv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// About 40 times playing speed, so how far a read gets shows.
+		f.ServeHTTP(slowWriter{w, &read}, r)
+	}))
+	defer srv.Close()
+	m := NewManager(Config{FFmpeg: real, ScratchDir: filepath.Join(tmp, "scratch"), SubtitleDir: filepath.Join(tmp, "subs")})
+	info := &media.Info{Size: f.Size(), Duration: 600, Video: []media.Stream{{Codec: "mpeg4", Width: 320, Height: 240}},
+		Subtitles: []media.Stream{{TypeIdx: 0, TextBased: true}}}
+	s, err := m.Create(NewSessionOpts{FileID: "f6", Info: info, Src: countingSource{f, srv.URL}, Decision: media.Decision{Method: media.MethodDirect}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop(s.ID)
+	cues, err := s.windowCues(t.Context(), 0, 1)
+	if err != nil || len(cues) != 1 || cues[0].text != "early" {
+		t.Fatalf("window: %v %v", cues, err)
+	}
+	if got := read.Load(); got > f.Size()/3 {
+		t.Fatalf("read %d of %d bytes for a 30 second window", got, f.Size())
+	}
+}
+
+type slowWriter struct {
+	http.ResponseWriter
+	n *atomic.Int64
+}
+
+func (w slowWriter) Write(b []byte) (int, error) {
+	time.Sleep(time.Duration(len(b)) * time.Second / (8 << 20))
+	w.n.Add(int64(len(b)))
+	return w.ResponseWriter.Write(b)
 }

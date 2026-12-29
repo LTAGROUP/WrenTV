@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/media"
@@ -185,7 +186,7 @@ func (s *Session) readWindow(typeIdx, n int) <-chan struct{} {
 	s.subReads[key] = done
 	safe.Go("subtitle window", func() {
 		defer close(done)
-		if _, err := s.windowCues(s.ctx, typeIdx, n, true); err != nil && s.ctx.Err() == nil {
+		if _, err := s.windowCues(s.ctx, typeIdx, n); err != nil && s.ctx.Err() == nil {
 			slog.Debug("subtitle window", "session", ShortID(s.ID), "track", typeIdx, "segment", n, "err", err)
 		}
 	})
@@ -369,10 +370,43 @@ func safeName(s string) string {
 //
 // Text subtitles are also offered as HLS subtitle renditions, so players with
 // their own subtitle menus (AVKit's, Safari's) list them alongside any
-// captions in the video. Each segment is a window of the converted track;
-// a segment past the conversion so far waits for it to catch up.
+// captions in the video. Each segment is a stretch of the track.
+//
+// AVPlayer holds the video until it has the subtitles for where it is, and
+// asks for one segment at a time. So a segment is answered by the time it's
+// needed, with or without its lines: they're short, so that little is lost
+// when the source is slow. An error is no way out, since AVPlayer asks again a
+// few times and then gives up on the whole stream.
+//
+// AVPlayer also takes a segment with no lines as not loaded, and holds the
+// video while it reads on to the next line, however far off. So each segment
+// starts and ends with a cue that has nothing in it to show.
 
-const subSegLen = 30.0
+const (
+	// subSegLen is the length of the windows read for players that say where
+	// they are, and of the HLS segments of playlists from before hlsSubLen.
+	subSegLen = 30.0
+	hlsSubLen = 6.0
+	subMark   = "<c></c>"
+	// subFirstWait is how long the video may be held for the first segment
+	// after subtitles are turned on or the viewer moves.
+	subFirstWait = 1500 * time.Millisecond
+	// subNextWait is the least a later segment waits.
+	subNextWait = time.Second
+	// subLongestWait keeps players from timing out.
+	subLongestWait = 15 * time.Second
+	// subAheadLen is how much of a track is read at a time ahead of the viewer.
+	subAheadLen = 60.0
+)
+
+// subRun is a player reading one track's segments in order.
+type subRun struct {
+	length   float64
+	last     int
+	runway   float64   // where the first segment ended
+	answered time.Time // when it was
+	read     *cueRead  // the stretch being read for it
+}
 
 // subtitleRenditions writes EXT-X-MEDIA lines for the text subtitles and
 // reports whether there were any. None are on by default: clients pick.
@@ -425,9 +459,9 @@ func (s *Session) serveSubtitlePlaylist(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n", int(subSegLen))
-	for n, at := 0, 0.0; at < s.orig.Duration; n, at = n+1, at+subSegLen {
-		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%d/%d.vtt\n", math.Min(subSegLen, s.orig.Duration-at), typeIdx, n)
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n", int(hlsSubLen))
+	for n, at := 0, 0.0; at < s.orig.Duration; n, at = n+1, at+hlsSubLen {
+		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%d/s%d.vtt\n", math.Min(hlsSubLen, s.orig.Duration-at), typeIdx, n)
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -435,75 +469,165 @@ func (s *Session) serveSubtitlePlaylist(w http.ResponseWriter, r *http.Request, 
 	io.WriteString(w, b.String())
 }
 
-func (s *Session) serveSubtitleSegment(w http.ResponseWriter, r *http.Request, typeIdx, n int) {
+// serveSubtitleSegment answers segment n of a track cut every length seconds.
+func (s *Session) serveSubtitleSegment(w http.ResponseWriter, r *http.Request, typeIdx, n int, length float64) {
 	if s.textSubtitle(typeIdx) == nil || n < 0 {
 		http.NotFound(w, r)
 		return
 	}
-	start, end := float64(n)*subSegLen, float64(n+1)*subSegLen
-	// Give the whole-track conversion a moment; past that, read just this
-	// window from the file. Players don't fetch a segment twice, so an empty
-	// answer would leave these 30 seconds without subtitles for good.
-	cues, covered := s.convertedCues(r.Context(), typeIdx, end, time.Now().Add(2*time.Second))
-	if !covered {
-		if win, err := s.windowCues(r.Context(), typeIdx, n, false); err == nil {
-			cues = win
-		} else if r.Context().Err() != nil {
-			return
-		} else {
-			slog.Debug("subtitle window", "session", ShortID(s.ID), "track", typeIdx, "segment", n, "err", err)
-			cues, _ = s.convertedCues(r.Context(), typeIdx, end, time.Now().Add(18*time.Second))
-		}
+	cues, ok := s.segmentCues(r.Context(), typeIdx, n, length)
+	if !ok {
+		return
 	}
+	start := float64(n) * length
+	end := math.Min(start+length, math.Max(s.orig.Duration, start+1))
 	var b strings.Builder
 	// Media timestamps start at tsOffset (90 kHz clock); cue times count from 0.
 	fmt.Fprintf(&b, "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:%d,LOCAL:00:00:00.000\n\n", int64(tsOffset*90000))
+	mark := func(at float64) { fmt.Fprintf(&b, "%s --> %s\n%s\n\n", vttTime(at), vttTime(at+0.001), subMark) }
+	mark(start)
 	for _, c := range cues {
-		if c.end > start && c.start < end {
-			fmt.Fprintf(&b, "%s --> %s\n%s\n\n", vttTime(c.start), vttTime(c.end), c.text)
-		}
+		fmt.Fprintf(&b, "%s --> %s\n%s\n\n", vttTime(c.start), vttTime(c.end), c.text)
 	}
+	mark(end - 0.001)
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
 	io.WriteString(w, b.String())
 }
 
-// convertedCues waits until the whole-track conversion has finished or got
-// past end, or the deadline passes, and returns its cues so far.
-func (s *Session) convertedCues(ctx context.Context, typeIdx int, end float64, deadline time.Time) ([]vttCue, bool) {
-	cache := s.subtitleCache(typeIdx)
-	for {
-		complete := true
-		if _, err := os.Stat(cache); err != nil {
-			complete = false
-			if x := s.m.extractSubtitle(s, cache, typeIdx, true); isDone(x) && x.err == "" {
-				complete = true
+// startSegment notes that a player asks for segment n, and says how long the
+// answer can wait. The viewer can't be further than the end of the first
+// segment answered plus the time since, or twice that at double speed.
+func (s *Session) startSegment(typeIdx, n int, length float64) (run *subRun, deadline time.Time, urgent bool) {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	now := time.Now()
+	run = s.subRuns[typeIdx]
+	if run == nil || run.length != length || n < run.last || n > run.last+1 {
+		if run != nil && run.read != nil {
+			// The viewer moved: what was being read for where they were
+			// would only slow this down.
+			run.read.cancel()
+		}
+		run = &subRun{length: length, runway: float64(n+1) * length}
+		if s.subRuns == nil {
+			s.subRuns = map[int]*subRun{}
+		}
+		s.subRuns[typeIdx] = run
+	}
+	run.last = n
+	if run.answered.IsZero() {
+		return run, now.Add(subFirstWait), true
+	}
+	deadline = run.answered.Add(time.Duration((float64(n)*length - run.runway) / 2 * float64(time.Second)))
+	if least := now.Add(subNextWait); deadline.Before(least) {
+		return run, least, true
+	}
+	if most := now.Add(subLongestWait); deadline.After(most) {
+		deadline = most
+	}
+	return run, deadline, false
+}
+
+// segmentCues gives segment n's lines, or none if they can't be read in
+// time. ok is false when the player has gone.
+func (s *Session) segmentCues(ctx context.Context, typeIdx, n int, length float64) (cues []vttCue, ok bool) {
+	run, deadline, urgent := s.startSegment(typeIdx, n, length)
+	defer func() {
+		s.subMu.Lock()
+		if run.answered.IsZero() {
+			run.answered = time.Now()
+		}
+		s.subMu.Unlock()
+	}()
+	start, end := float64(n)*length, float64(n+1)*length
+	within := func(all []vttCue) (in []vttCue) {
+		for _, c := range all {
+			if c.end > start && c.start < end {
+				in = append(in, c)
 			}
 		}
-		name := cache
-		if !complete {
-			name += ".part"
+		return in
+	}
+	readAt := time.Now()
+	if !urgent {
+		readAt = readAt.Add(time.Second) // the conversion may get there first
+	}
+	for {
+		converted, reached := s.convertedCues(typeIdx)
+		if reached >= end {
+			return within(converted), true
 		}
-		b, _ := os.ReadFile(name)
-		cues := parseVTT(string(b), complete)
-		if complete || (len(cues) > 0 && cues[len(cues)-1].start >= end) {
-			return cues, true
+		s.subMu.Lock()
+		read := run.read
+		if (read == nil || start < read.from || end > read.to) && !time.Now().Before(readAt) {
+			if read != nil {
+				read.cancel()
+			}
+			read = s.readAhead(typeIdx, start, math.Max(subAheadLen, length))
+			run.read = read
 		}
-		if time.Now().After(deadline) {
-			return cues, false
+		s.subMu.Unlock()
+		so := converted
+		if read != nil && start >= read.from && end <= read.to {
+			ahead, ok := read.upTo(end)
+			if ok {
+				return within(ahead), true
+			}
+			so = ahead
+		}
+		if !time.Now().Before(deadline) {
+			slog.Debug("subtitle segment sent before its lines were read", "session", ShortID(s.ID), "track", typeIdx, "at", start)
+			return within(so), true
 		}
 		select {
 		case <-ctx.Done():
-			return cues, false
-		case <-time.After(500 * time.Millisecond):
+			return nil, false
+		case <-time.After(max(min(100*time.Millisecond, time.Until(deadline)), time.Millisecond)):
 		}
 	}
 }
 
-// windowCues converts one segment's window of a subtitle track by seeking
-// to it, which reads about that much of the file instead of all of it up
-// to there. It starts a little early to catch cues already on screen. bg
-// reads at low priority.
-func (s *Session) windowCues(ctx context.Context, typeIdx, n int, bg bool) ([]vttCue, error) {
+// readAhead reads a stretch of a track in the background, at full priority:
+// the viewer is about to be there.
+func (s *Session) readAhead(typeIdx int, from, length float64) *cueRead {
+	ctx, cancel := context.WithCancel(s.ctx)
+	c := s.newCueRead(typeIdx, from, from+length, false)
+	c.cancel = cancel
+	safe.Go("subtitle read-ahead", func() {
+		defer cancel()
+		if err := c.run(ctx); err != nil && ctx.Err() == nil {
+			slog.Debug("subtitle read-ahead", "session", ShortID(s.ID), "track", typeIdx, "from", from, "err", err)
+		}
+	})
+	return c
+}
+
+// convertedCues starts (or joins) the whole-track conversion, and gives its
+// cues so far and the time it has reached.
+func (s *Session) convertedCues(typeIdx int) ([]vttCue, float64) {
+	cache := s.subtitleCache(typeIdx)
+	complete := true
+	if _, err := os.Stat(cache); err != nil {
+		x := s.m.extractSubtitle(s, cache, typeIdx, true)
+		complete = isDone(x) && x.err == ""
+	}
+	name := cache
+	if !complete {
+		name += ".part"
+	}
+	b, _ := os.ReadFile(name)
+	cues := parseVTT(string(b), complete)
+	switch {
+	case complete:
+		return cues, math.Inf(1)
+	case len(cues) > 0:
+		return cues, cues[len(cues)-1].start
+	}
+	return nil, 0
+}
+
+// windowCues reads window n of a subtitle track at low priority.
+func (s *Session) windowCues(ctx context.Context, typeIdx, n int) ([]vttCue, error) {
 	key := fmt.Sprintf("%d/%d", typeIdx, n)
 	s.subMu.Lock()
 	cues, ok := s.subWin[key]
@@ -511,31 +635,11 @@ func (s *Session) windowCues(ctx context.Context, typeIdx, n int, bg bool) ([]vt
 	if ok {
 		return cues, nil
 	}
-	start := float64(n) * subSegLen
-	limit := 30 * time.Second
-	if bg {
-		limit = 2 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	input := s.source().Input()
-	if bg {
-		input = BackgroundInput(s.source())
-	}
-	cmd := proc.Command(ctx, s.m.cfg.FFmpeg, "-nostdin", "-v", "error", "-ss", fmtTS(math.Max(0, start-10)), "-i", input,
-		"-copyts", "-map", fmt.Sprintf("0:s:%d", s.subTrack(typeIdx)), "-to", fmtTS(start+subSegLen), "-f", "webvtt", "-")
-	var stdout bytes.Buffer
-	var stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := proc.Run(cmd, 0)
-	out := stdout.Bytes()
-	if err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return nil, fmt.Errorf("%w: %s", err, msg)
-		}
+	c := s.newCueRead(typeIdx, float64(n)*subSegLen, float64(n+1)*subSegLen, true)
+	if err := c.run(ctx); err != nil {
 		return nil, err
 	}
-	cues = parseVTT(string(out), true)
+	cues = c.cues(true)
 	s.subMu.Lock()
 	if s.subWin == nil {
 		s.subWin = map[string][]vttCue{}
@@ -543,6 +647,146 @@ func (s *Session) windowCues(ctx context.Context, typeIdx, n int, bg bool) ([]vt
 	s.subWin[key] = cues
 	s.subMu.Unlock()
 	return cues, nil
+}
+
+// cueRead converts a stretch of a subtitle track by seeking to it, which
+// reads about that much of the file instead of all of it up to there. Its
+// lines can be had while it runs.
+type cueRead struct {
+	from, to float64
+	cancel   context.CancelFunc
+	ffmpeg   string
+	args     []string
+
+	mu   sync.Mutex
+	out  bytes.Buffer
+	pos  float64 // how far the video beside it has been read
+	done bool    // all of it is read
+}
+
+// lineLag is how long a line may take from being read to being written, and
+// lineSlack how far after the video at the same time it may be in the file.
+const (
+	lineLag   = 200 * time.Millisecond
+	lineSlack = 1.0
+)
+
+// newCueRead sets up reading from one time to another. It starts a little
+// early to catch cues already on screen. bg reads at low priority; the rest
+// are in a hurry, so they start less early.
+func (s *Session) newCueRead(typeIdx int, from, to float64, bg bool) *cueRead {
+	input, early := s.source().Input(), 5.0
+	if bg {
+		input, early = BackgroundInput(s.source()), 10
+	}
+	c := &cueRead{from: from, to: to, ffmpeg: s.m.cfg.FFmpeg}
+	c.args = []string{"-nostdin", "-v", "error", "-ss", fmtTS(math.Max(0, from-early)), "-i", input,
+		"-copyts", "-map", fmt.Sprintf("0:s:%d", s.subTrack(typeIdx)), "-to", fmtTS(to), "-flush_packets", "1", "-f", "webvtt", "-"}
+	if s.orig.PrimaryVideo() != nil {
+		// ffmpeg only notices the end at the next line past it, which in a
+		// track with few lines can be the rest of the file away. The video's
+		// packets say where the read has got to.
+		c.args = append(c.args, "-map", "0:V:0", "-c", "copy", "-flush_packets", "1", "-f", "framecrc", "pipe:2")
+	}
+	return c
+}
+
+func (c *cueRead) run(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	past := false
+	report := &packetTimes{at: func(t float64) {
+		c.mu.Lock()
+		if t > c.pos {
+			c.pos = t
+		}
+		c.mu.Unlock()
+		if !past && t >= c.to+lineSlack {
+			past = true
+			time.AfterFunc(lineLag, cancel)
+		}
+	}}
+	cmd := proc.Command(ctx, c.ffmpeg, c.args...)
+	cmd.Stdout, cmd.Stderr = c, report
+	if err := proc.Run(cmd, 0); err != nil && !past {
+		if msg := strings.TrimSpace(report.msg.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	c.mu.Lock()
+	c.done = true
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *cueRead) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.out.Write(p)
+}
+
+func (c *cueRead) cues(complete bool) []vttCue {
+	c.mu.Lock()
+	text := c.out.String()
+	c.mu.Unlock()
+	return parseVTT(text, complete)
+}
+
+// upTo gives the lines read so far, and whether that's every one before end.
+func (c *cueRead) upTo(end float64) ([]vttCue, bool) {
+	c.mu.Lock()
+	done := c.done
+	ready := done || c.pos >= end+lineSlack
+	c.mu.Unlock()
+	if ready && !done {
+		time.Sleep(lineLag)
+	}
+	return c.cues(done), ready
+}
+
+// packetTimes reads ffmpeg's stderr where framecrc lists the video's packets,
+// and keeps the rest as messages.
+type packetTimes struct {
+	at   func(seconds float64)
+	tick float64 // seconds per unit of the packets' times
+	line []byte
+	msg  strings.Builder
+}
+
+func (w *packetTimes) Write(p []byte) (int, error) {
+	w.line = append(w.line, p...)
+	for {
+		i := bytes.IndexByte(w.line, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		w.read(string(w.line[:i]))
+		w.line = w.line[i+1:]
+	}
+}
+
+func (w *packetTimes) read(line string) {
+	if tb, ok := strings.CutPrefix(line, "#tb 0: "); ok {
+		num, den, _ := strings.Cut(tb, "/")
+		a, _ := strconv.ParseFloat(num, 64)
+		if b, _ := strconv.ParseFloat(den, 64); b > 0 {
+			w.tick = a / b
+		}
+		return
+	}
+	if strings.HasPrefix(line, "#") {
+		return
+	}
+	if f := strings.Split(line, ","); len(f) >= 6 && f[0] == "0" {
+		if dts, err := strconv.ParseInt(strings.TrimSpace(f[1]), 10, 64); err == nil {
+			w.at(float64(dts) * w.tick)
+			return
+		}
+	}
+	if w.msg.Len() < 4<<10 {
+		w.msg.WriteString(line + "\n")
+	}
 }
 
 func (s *Session) subtitleCache(typeIdx int) string {
