@@ -26,6 +26,8 @@ struct RootView: View {
             ToastLayer()
         }
         .onChange(of: state.user?.id) { PageCache.clear() }
+        // Who's watching starts on them next time, however they were opened.
+        .onChange(of: state.profile?.id) { _, id in if let id { UserDefaults.standard.set(id, forKey: "lastProfile") } }
         .onChange(of: state.playing != nil || state.playingLive != nil) { _, on in LastPress.playing = on }
         .onChange(of: phase) { _, now in
             if now == .active {

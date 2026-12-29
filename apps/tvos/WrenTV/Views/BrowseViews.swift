@@ -127,7 +127,8 @@ struct LibraryView: View {
     var body: some View {
         let letters = part == "titles" && sort == "title" && (items?.count ?? 0) > 30
         ScrollViewReader { proxy in
-            HStack(spacing: 0) {
+            // Over the page's edge: beside it, they'd push the page off the screen.
+            ZStack(alignment: .topTrailing) {
                 page
                 if letters, let items {
                     LetterRail(items: items) { id in withAnimation(.wren(0.35)) { proxy.scrollTo(id, anchor: .center) } }

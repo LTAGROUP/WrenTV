@@ -16,7 +16,8 @@ struct MainView: View {
         ZStack(alignment: .top) {
             NavigationStack(path: $router.path) {
                 PageRoot(tab: tab)
-                    .id("\(tab)")
+                    // Card sizes are read as pages draw, so a new size redraws them.
+                    .id("\(tab) \(posterSize)")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .focusSection()
                     // Back on a page goes up to the menu; from there, to Home, and then out.
@@ -39,8 +40,6 @@ struct MainView: View {
         .environment(router)
         .modifier(CollectHost())
         .menuHost()
-        // Card sizes are read as pages draw, so a new size redraws them.
-        .id(posterSize)
         .task {
             // A page with nothing to land on leaves the remote to the menu.
             try? await Task.sleep(for: .seconds(4))

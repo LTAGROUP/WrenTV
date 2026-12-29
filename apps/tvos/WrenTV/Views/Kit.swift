@@ -222,7 +222,7 @@ struct ListRow<Leading: View, Trailing: View>: View {
         Press(grow: 1, first: first, action: action) { on in
             HStack(spacing: 28) {
                 if let checked { Image(systemName: "checkmark").font(.ui(28, .bold)).foregroundStyle(Color.wrenEmber).opacity(checked ? 1 : 0).frame(width: 36) }
-                leading()
+                leading().foregroundStyle(on ? Color.wrenInk : .wrenCream)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.ui(32, .medium)).foregroundStyle(on ? Color.wrenInk : danger ? .wrenBad : .wrenCream).lineLimit(2)
                     if let detail, !detail.isEmpty { Text(detail).font(.ui(26)).foregroundStyle(on ? Color.wrenInk.opacity(0.7) : .wrenMuted).lineLimit(2) }

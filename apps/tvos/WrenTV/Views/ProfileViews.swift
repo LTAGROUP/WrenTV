@@ -173,10 +173,7 @@ struct ProfilePages: View {
                     .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 24)).padding(.top, 28)
             }
             // The first of the faces has the remote, or whoever watched last here.
-            FaceRow(profiles: list, start: lastHere, badge: { $0.hasPin ? "lock.fill" : nil }, detail: { $0.kids ? "Kids" : nil }, add: { asMain(.add) }, open: { p in
-                UserDefaults.standard.set(p.id, forKey: "lastProfile")
-                open(p)
-            })
+            FaceRow(profiles: list, start: lastHere, badge: { $0.hasPin ? "lock.fill" : nil }, detail: { $0.kids ? "Kids" : nil }, add: { asMain(.add) }, open: { open($0) })
             problem
             HStack(spacing: 24) {
                 PillButton("Manage profiles", symbol: "pencil", height: 76) { asMain(.manage) }
