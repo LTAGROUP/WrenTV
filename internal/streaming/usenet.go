@@ -303,7 +303,12 @@ func searchIndexer(ctx context.Context, ix usenet.Indexer, q usenet.Query) ([]us
 	} else {
 		slog.Info("indexer search", "indexer", ix.Name, "title", q.Title, "episode", q.Episode, "posts", len(res), "took", time.Since(t).Round(time.Millisecond))
 	}
-	res = likelyFor(res, q.Title, q.Season)
+	if q.IMDB == "" {
+		// Found by name alone, so nothing else says a post is this title's.
+		res = slices.DeleteFunc(res, func(r usenet.Result) bool { return !namedFor(r.Title, q.Title, q.Year, q.Season) })
+	} else {
+		res = likelyFor(res, q.Title, q.Season)
+	}
 	if q.Season <= 0 && q.Episode <= 0 {
 		// Every post agreeing on a name doesn't make it this film's: a sequel
 		// with none of its own yet gets the last one's.

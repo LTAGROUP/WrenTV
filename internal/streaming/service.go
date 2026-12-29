@@ -728,7 +728,9 @@ func errString(err error) string {
 	return err.Error()
 }
 
-// target is what addons are asked for: the IMDb id, plus season/episode.
+// target is what sources are asked for: the IMDb id, plus season/episode.
+// The id is empty when TMDB has none: addons can't be asked then, but
+// indexers are still searched by name.
 func (s *Service) target(ctx context.Context, it *db.Item) (imdb string, season, episode int, err error) {
 	switch it.Kind {
 	case "movie":
@@ -741,9 +743,6 @@ func (s *Service) target(ctx context.Context, it *db.Item) (imdb string, season,
 		imdb, season, episode = show.IMDBID, it.SeasonNumber, it.EpisodeNumber
 	default:
 		return "", 0, 0, fmt.Errorf("only movies and episodes have streams")
-	}
-	if imdb == "" {
-		return "", 0, 0, errors.New("TMDB has no IMDb id for this title, which addons need")
 	}
 	return imdb, season, episode, nil
 }
@@ -804,12 +803,14 @@ func (s *Service) search(ctx context.Context, q usenet.Query) (torrents, posts [
 	all := append(mergeAddon(rows), found...)
 	switch {
 	case len(all) > 0:
-	case noID:
-		err = errors.New("title has no IMDb id")
 	case len(errs) > 0:
 		err = errors.New("addons failed: " + strings.Join(errs, "; "))
 	case len(jobs) > 0 && len(usable) == 0:
 		err = errors.New("every source is paused or has stopped answering")
+	case noID && len(jobs) > 0:
+		err = errors.New("no indexer has it under its name, and addons can't look it up because it has no IMDb id")
+	case noID:
+		err = errors.New("addons can't look this title up because it has no IMDb id")
 	}
 	if s.cfg().First() == config.FirstBest {
 		return all, nil, err
