@@ -60,7 +60,7 @@ struct LiveTVView: View {
         .animation(.wren(0.3), value: top)
         .ignoresSafeArea()
         .onChange(of: scrolled, initial: true) { _, s in chrome?.atTop = !s }
-        .onChange(of: chrome?.toTop) { row = nil }
+        .onChange(of: chrome?.toTop) { row = nil; scrolled = false }
         .task {
             await load()
             var ticks = 0
@@ -124,7 +124,8 @@ struct LiveTVView: View {
             ViewSwitch(view: $view)
             // Filters belong to the guide.
             if view == "guide", !channels.isEmpty { filters } else { Spacer() }
-            if !channels.isEmpty { Chip("Search", symbol: "magnifyingglass", action: search) }
+            // Coming down from the menu lands on Overview or Guide, not out here.
+            if !channels.isEmpty { Chip("Search", symbol: "magnifyingglass", action: search).disabled(chrome?.inMenu == true) }
         }
         .padding(.horizontal, TV.gutter)
         .frame(height: 86)
@@ -183,7 +184,7 @@ struct LiveTVView: View {
             if shelves.isEmpty {
                 EmptyState(title: "Nothing on right now", message: "Your provider’s guide has no programmes for now. Try the guide.", symbol: "tv").padding(.top, 100)
             } else {
-                StageWords(stage: current, now: now).frame(height: 340, alignment: .bottomLeading).padding(.horizontal, TV.gutter)
+                StageWords(stage: current, now: now).frame(height: 340, alignment: .bottomLeading).padding(.horizontal, TV.gutter).padding(.bottom, 18)
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
@@ -203,7 +204,7 @@ struct LiveTVView: View {
                                 .id(sh.id)
                             }
                         }
-                        .padding(.top, 22).padding(.bottom, 520)
+                        .padding(.top, 6).padding(.bottom, 520)
                     }
                     .scrollIndicators(.hidden)
                     // The shelf with the remote sits right under the words.

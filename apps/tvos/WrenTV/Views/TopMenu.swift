@@ -194,13 +194,13 @@ private struct AccountMenu: View {
     @ViewBuilder private var main: some View {
         let me = state.profile
         HStack(spacing: 24) {
-            ViewerFace(size: 100)
+            ViewerFace(size: 84)
             VStack(alignment: .leading, spacing: 4) {
                 Text(state.viewerName).font(.heading(size: 36)).lineLimit(1)
                 Text(role).font(.ui(26)).foregroundStyle(Color.wrenMuted).lineLimit(1)
             }
         }
-        .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
+        .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 6)
         MenuDivider()
         if !state.profiles.list.isEmpty {
             SwitchRow()
@@ -218,16 +218,13 @@ private struct AccountMenu: View {
             MenuRow("Poster size", symbol: "square.grid.2x2", trailing: "\(PosterSize(rawValue: posterSize)?.label ?? "Medium")  ›", stays: true) { part = "size" }
             MenuRow("Subtitles", symbol: "captions.bubble", trailing: prefs.map { ViewerLanguage.name($0.subtitleLanguage) + "  ›" }, stays: true) { if prefs != nil { part = "subs" } }
             MenuDivider()
-            MenuHeading("Server")
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(state.server?.name ?? "").font(.ui(30, .medium)).lineLimit(1)
-                    Text("Connected").font(.ui(25)).foregroundStyle(Color.wrenMuted)
-                }
+            HStack(spacing: 20) {
+                Text(state.server?.name ?? "").font(.ui(28, .medium)).lineLimit(1)
                 Spacer()
-                Image(systemName: "checkmark").font(.ui(26, .bold)).foregroundStyle(Color.wrenEmber)
+                Text("Connected").font(.ui(25)).foregroundStyle(Color.wrenMuted)
+                Image(systemName: "checkmark").font(.ui(24, .bold)).foregroundStyle(Color.wrenEmber)
             }
-            .padding(.horizontal, 20).padding(.vertical, 8)
+            .padding(.horizontal, 20).padding(.vertical, 10)
             if state.account != nil { MenuRow("Switch server", symbol: "server.rack") { state.switchServer() } }
             MenuDivider()
             MenuRow("Sign out", symbol: "rectangle.portrait.and.arrow.right") { state.signOut() }
@@ -254,12 +251,12 @@ private struct SwitchRow: View {
                 // Opens on the first of them, as switching is what this menu is mostly for.
                 ForEach(others) { p in
                     cell(p.name, first: p.id == others.first?.id) {
-                        ProfileFace(p, size: 100).overlay(alignment: .bottomTrailing) { if p.hasPin { FaceBadge(symbol: "lock.fill", size: 38, ground: .wrenPanel).offset(x: 6, y: 6) } }
+                        ProfileFace(p, size: 92).overlay(alignment: .bottomTrailing) { if p.hasPin { FaceBadge(symbol: "lock.fill", size: 38, ground: .wrenPanel).offset(x: 6, y: 6) } }
                     } action: { state.switchTo(p) }
                 }
-                if state.profiles.canManage { cell("Add", first: others.isEmpty) { AddFace(size: 100) } action: { state.profiles.page = .add } }
+                if state.profiles.canManage { cell("Add", first: others.isEmpty) { AddFace(size: 92) } action: { state.profiles.page = .add } }
             }
-            .padding(.vertical, 8)
+            .padding(.vertical, 2)
         }
         .scrollIndicators(.hidden)
         .focusSection()
@@ -274,7 +271,7 @@ private struct SwitchRow: View {
                 face()
                 Text(name).font(.ui(26, .medium)).foregroundStyle(on ? Color.white : .wrenCream).lineLimit(1)
             }
-            .frame(width: 148).padding(.vertical, 16)
+            .frame(width: 148).padding(.vertical, 12)
             .background(on ? Color.wrenCream.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
     }

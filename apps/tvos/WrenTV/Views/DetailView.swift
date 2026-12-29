@@ -462,7 +462,9 @@ private struct FileSection: View {
         }
         .foregroundStyle(Color.wrenCream).opacity(focused ? 1 : 0.85)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, TV.gutter).padding(.top, 10)
+        .padding(28)
+        .background(Color.wrenCream.opacity(focused ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, TV.gutter - 28)
         .focusable().focused($focused)
     }
 
