@@ -83,7 +83,11 @@ final class LivePlayerModel {
             let item = AVPlayerItem(url: url)
             item.preferredForwardBufferDuration = 6
             item.publisher(for: \.status).receive(on: DispatchQueue.main).sink { [weak self] s in
-                if s == .failed { self?.ended(url, fallback: item.error?.localizedDescription ?? "The channel didn’t play.") }
+                if s == .failed {
+                    // Apple's own words for a broken stream are a code.
+                    let e = item.error as NSError?
+                    self?.ended(url, fallback: e == nil || e?.domain == "CoreMediaErrorDomain" ? "The channel’s stream broke off. Try again, or pick another channel." : e!.localizedDescription)
+                }
             }.store(in: &itemSubs)
             NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
                 .merge(with: NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item))

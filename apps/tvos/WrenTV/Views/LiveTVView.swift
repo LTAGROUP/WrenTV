@@ -508,7 +508,8 @@ private struct ChannelArt: View {
     var body: some View {
         ZStack {
             LinearGradient(colors: [.wrenRaisedHigh, .wrenRaised], startPoint: .topLeading, endPoint: .bottomTrailing)
-            ChannelLogo(channel: channel, width: logoWidth, height: logoWidth * 0.55)
+            // Behind the page a channel without a logo is only its colours: four letters would float there.
+            if logoWidth < 400 || channel.logo?.isEmpty == false { ChannelLogo(channel: channel, width: logoWidth, height: logoWidth * 0.55) }
             if let art { RemoteImage(url: art, quiet: true) }
         }
     }

@@ -346,5 +346,8 @@ private struct LiveFailed: View {
             }
             .padding(.top, 28)
         }
+        .frame(width: 1920, height: 1080)
+        // The last picture can still be up behind it.
+        .background(Color.black.opacity(0.82))
     }
 }
