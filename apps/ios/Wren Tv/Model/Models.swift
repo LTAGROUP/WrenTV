@@ -57,7 +57,8 @@ struct Library: Codable, Hashable, Identifiable {
     let id: String
     var name: String
     var type: String // movies | shows
-    var paths: [String]
+    /// Left out for anyone but an admin.
+    var paths: [String]?
     /// "files" (folders on disk) or "stream" (titles streamed through debrid).
     var source: String?
     var lastScanAt: Int64?
