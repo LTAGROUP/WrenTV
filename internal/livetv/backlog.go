@@ -64,7 +64,10 @@ func (q *queue) close() {
 
 // next waits for the next chunk. It's false once the queue has ended or stop
 // is closed.
-func (q *queue) next(stop <-chan struct{}) ([]byte, bool) {
+func (q *queue) next(stop <-chan struct{}) ([]byte, bool) { return q.nextOr(stop, nil) }
+
+// nextOr is next, but gives up waiting when quiet fires: true with no chunk.
+func (q *queue) nextOr(stop <-chan struct{}, quiet <-chan time.Time) ([]byte, bool) {
 	for {
 		select {
 		case <-stop:
@@ -84,6 +87,8 @@ func (q *queue) next(stop <-chan struct{}) ([]byte, bool) {
 		}
 		select {
 		case <-q.wake:
+		case <-quiet:
+			return nil, true
 		case <-stop:
 			return nil, false
 		}

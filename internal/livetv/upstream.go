@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,7 +30,22 @@ var (
 	stallAfter = 15 * time.Second
 	// One that ran this long was working: its retries start over.
 	healthyAfter = 10 * time.Second
+	// A viewer sent nothing for this long gets a packet of filler. Players hang
+	// up on silence (ExoPlayer after 8 seconds) and start the channel over, and
+	// providers that send in bursts are silent for longer than that at times.
+	fillAfter = 2 * time.Second
+	// How long the upstream outlives a viewer whose connection dropped while
+	// their session goes on: they are most likely about to ask again.
+	holdFor = 15 * time.Second
 )
+
+// filler is a null packet, which players skip.
+var filler = append([]byte{0x47, 0x1f, 0xff, 0x10}, bytes.Repeat([]byte{0xff}, tsPacket-4)...)
+
+// fillable says whether b is whole packets, so filler can follow it.
+func fillable(b []byte) bool {
+	return len(b) >= tsPacket && len(b)%tsPacket == 0 && b[0] == 0x47 && b[len(b)-tsPacket] == 0x47
+}
 
 const (
 	tsPacket = 188
@@ -57,6 +73,7 @@ type feed struct {
 	backlog backlog
 	err     error
 	closed  bool
+	hold    *time.Timer // closes it, when it's held with nobody watching
 }
 
 type subscriber struct {
@@ -78,6 +95,12 @@ func (s *Service) subscribe(key string, cands []candidate) *subscriber {
 	}
 	f := s.feeds.m[key]
 	if f == nil || f.closed {
+		// A held channel mustn't cost the provider a second connection.
+		for _, x := range s.feeds.m {
+			if x.hold != nil && len(cands) > 0 && x.cands[0].source == cands[0].source {
+				x.closeLocked()
+			}
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		f = &feed{s: s, key: key, cands: cands, ctx: ctx, cancel: cancel, subs: map[*subscriber]struct{}{}}
 		s.feeds.m[key] = f
@@ -88,6 +111,10 @@ func (s *Service) subscribe(key string, cands []candidate) *subscriber {
 		sub.push(c.b)
 	}
 	f.subs[sub] = struct{}{}
+	if f.hold != nil {
+		f.hold.Stop()
+		f.hold = nil
+	}
 	return sub
 }
 
@@ -102,6 +129,33 @@ func (sub *subscriber) leave() {
 	}
 }
 
+// drop ends the subscription of a viewer whose connection went away. While
+// their session goes on, the upstream is held for them to come back to.
+func (sub *subscriber) drop(session context.Context) {
+	f := sub.f
+	f.s.feeds.mu.Lock()
+	defer f.s.feeds.mu.Unlock()
+	delete(f.subs, sub)
+	if len(f.subs) > 0 || f.closed {
+		return
+	}
+	if session.Err() != nil {
+		f.closeLocked()
+		return
+	}
+	f.hold = time.AfterFunc(holdFor, f.release)
+	context.AfterFunc(session, f.release)
+}
+
+// release closes an upstream that is only being held.
+func (f *feed) release() {
+	f.s.feeds.mu.Lock()
+	defer f.s.feeds.mu.Unlock()
+	if f.hold != nil && !f.closed {
+		f.closeLocked()
+	}
+}
+
 // failure is why the upstream was given up on.
 func (sub *subscriber) failure() error {
 	sub.f.s.feeds.mu.Lock()
@@ -111,6 +165,10 @@ func (sub *subscriber) failure() error {
 
 func (f *feed) closeLocked() {
 	f.closed = true
+	if f.hold != nil {
+		f.hold.Stop()
+		f.hold = nil
+	}
 	f.cancel()
 	for sub := range f.subs {
 		sub.close()
@@ -414,14 +472,18 @@ func (s *Service) sourceUp(id string) {
 }
 
 // serveTS passes a continuous MPEG-TS stream through, from the channel's
-// shared upstream. The response stays open while the upstream is reopened.
+// shared upstream. The response stays open while the upstream is reopened,
+// with filler in the silences.
 func (x *Session) serveTS(ctx context.Context, w http.ResponseWriter) {
 	sub := x.svc.subscribe(x.ChannelID, x.cands)
-	defer sub.leave()
+	defer sub.drop(x.ctx)
 	flusher, _ := w.(http.Flusher)
-	started := false
+	started, fill := false, false
+	quiet := time.NewTimer(fillAfter)
+	defer quiet.Stop()
 	for {
-		b, ok := sub.next(ctx.Done())
+		quiet.Reset(fillAfter)
+		b, ok := sub.nextOr(ctx.Done(), quiet.C)
 		if ctx.Err() != nil {
 			return
 		}
@@ -434,6 +496,14 @@ func (x *Session) serveTS(ctx context.Context, w http.ResponseWriter) {
 				http.Error(w, msg, http.StatusBadGateway)
 			}
 			return
+		}
+		if b == nil {
+			if !fill {
+				continue
+			}
+			b = filler
+		} else {
+			fill = fillable(b)
 		}
 		if !started {
 			started = true
