@@ -30,6 +30,11 @@ type Query struct {
 	Year    int
 	Season  int // 0 for movies
 	Episode int
+	// Original is a film's name in its own language, for a wide search.
+	Original string
+	// Wide looks for a film by name alone, without its year, and among TV
+	// and concerts too: specials and documentaries are often posted there.
+	Wide bool
 }
 
 // Result is one post an indexer found.
@@ -232,6 +237,19 @@ func (ix Indexer) Search(ctx context.Context, q Query) ([]Result, error) {
 		return nil, err
 	}
 	p := url.Values{"extended": {"1"}, "limit": {"100"}}
+	if q.Wide {
+		p.Set("t", "search")
+		p.Set("q", searchText(q.Title))
+		p.Set("cat", "2000,3020,5000")
+		if p.Get("q") == "" {
+			return nil, nil
+		}
+		b, err := ix.get(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return ix.parse(b)
+	}
 	imdb := strings.TrimPrefix(q.IMDB, "tt")
 	if q.Season > 0 {
 		p.Set("t", "tvsearch")

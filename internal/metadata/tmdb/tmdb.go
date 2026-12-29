@@ -47,6 +47,10 @@ type Client struct {
 	cache Cache
 	sf    singleflight.Group
 
+	// AllowAdult is the server's setting; nil means they're left out. Set it
+	// before the first lookup.
+	AllowAdult func() bool
+
 	mu  sync.Mutex
 	mem map[string]memEntry // hot cache for the current scan (seasons shared by many episodes)
 }
@@ -122,8 +126,23 @@ func (c *Client) waitQuick(ctx context.Context) error {
 	return nil
 }
 
-// get fetches path with params, served from cache when fresh.
+// get reads path with params into out, leaving out adult entries unless
+// they're allowed.
 func (c *Client) get(ctx context.Context, path string, params url.Values, maxAge time.Duration, out any) error {
+	body, err := c.fetch(ctx, path, params, maxAge)
+	if err != nil {
+		return err
+	}
+	if !c.adultAllowed(ctx) {
+		if body, err = withoutAdult(path, body); err != nil {
+			return err
+		}
+	}
+	return json.Unmarshal(body, out)
+}
+
+// fetch is TMDB's answer to path with params, from cache when fresh.
+func (c *Client) fetch(ctx context.Context, path string, params url.Values, maxAge time.Duration) ([]byte, error) {
 	if params == nil {
 		params = url.Values{}
 	}
@@ -133,12 +152,12 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, maxAge
 	c.mu.Lock()
 	if m, ok := c.mem[key]; ok && time.Since(m.at) < maxAge {
 		c.mu.Unlock()
-		return json.Unmarshal(m.body, out)
+		return m.body, nil
 	}
 	c.mu.Unlock()
 	if b, ok := c.cache.CacheGet(ctx, "tmdb:"+key, int64(maxAge.Seconds())); ok {
 		c.remember(key, b)
-		return json.Unmarshal(b, out)
+		return b, nil
 	}
 
 	// Callers asking for the same thing share one fetch. It runs on its own
@@ -213,13 +232,13 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, maxAge
 	select {
 	case r := <-ch:
 		if r.Err != nil {
-			return r.Err
+			return nil, r.Err
 		}
 		v = r.Val
 	case <-ctx.Done():
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
-	return json.Unmarshal(v.([]byte), out)
+	return v.([]byte), nil
 }
 
 // memEntry is a response held in memory, and when it was put there.
@@ -250,6 +269,29 @@ type SearchResult struct {
 	Popularity    float64 `json:"popularity"`
 	VoteCount     int     `json:"vote_count"`
 	BackdropPath  string  `json:"backdrop_path"`
+	Adult         bool    `json:"adult"`
+}
+
+// Named reports whether the result is called title, ignoring punctuation.
+func (r SearchResult) Named(title string) bool {
+	want := normTitle(title)
+	for _, t := range []string{r.Title, r.Name, r.OriginalTitle, r.OriginalName} {
+		if t != "" && normTitle(t) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// normTitle is a title's letters and digits, for comparing.
+func normTitle(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r > 127 {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func (r SearchResult) DisplayTitle() string {
@@ -278,6 +320,7 @@ type Genre struct {
 
 type Movie struct {
 	ID            int     `json:"id"`
+	Adult         bool    `json:"adult"`
 	Title         string  `json:"title"`
 	OriginalTitle string  `json:"original_title"`
 	Overview      string  `json:"overview"`
@@ -334,6 +377,7 @@ func (im Images) BestLogo() string {
 
 type Show struct {
 	ID             int     `json:"id"`
+	Adult          bool    `json:"adult"`
 	Name           string  `json:"name"`
 	OriginalName   string  `json:"original_name"`
 	Overview       string  `json:"overview"`
@@ -392,7 +436,7 @@ const (
 )
 
 func (c *Client) SearchMovie(ctx context.Context, query string, year int) ([]SearchResult, error) {
-	p := url.Values{"query": {query}, "include_adult": {"false"}}
+	p := url.Values{"query": {query}, "include_adult": {c.includeAdult(ctx)}}
 	if year > 0 {
 		p.Set("year", strconv.Itoa(year))
 	}
@@ -404,7 +448,7 @@ func (c *Client) SearchMovie(ctx context.Context, query string, year int) ([]Sea
 }
 
 func (c *Client) SearchTV(ctx context.Context, query string, year int) ([]SearchResult, error) {
-	p := url.Values{"query": {query}, "include_adult": {"false"}}
+	p := url.Values{"query": {query}, "include_adult": {c.includeAdult(ctx)}}
 	if year > 0 {
 		p.Set("first_air_date_year", strconv.Itoa(year))
 	}
@@ -473,28 +517,16 @@ func (c *Client) Season(ctx context.Context, showID, season int) (*Season, error
 
 // BestMatch scores search results by title similarity, year and popularity.
 func BestMatch(results []SearchResult, title string, year int) *SearchResult {
-	norm := func(s string) string {
-		var b strings.Builder
-		for _, r := range strings.ToLower(s) {
-			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r > 127 {
-				b.WriteRune(r)
-			}
-		}
-		return b.String()
-	}
-	want := norm(title)
+	want := normTitle(title)
 	var best *SearchResult
 	bestScore := -1.0
 	for i := range results {
 		r := &results[i]
 		score := 0.0
-		for _, t := range []string{r.Title, r.Name, r.OriginalTitle, r.OriginalName} {
-			if t != "" && norm(t) == want {
-				score = 10
-				break
-			}
+		if r.Named(title) {
+			score = 10
 		}
-		if score == 0 && strings.Contains(norm(r.DisplayTitle()), want) {
+		if score == 0 && strings.Contains(normTitle(r.DisplayTitle()), want) {
 			score = 4
 		}
 		if year > 0 {

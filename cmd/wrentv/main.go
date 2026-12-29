@@ -214,6 +214,7 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 	})
 
 	tm := tmdb.New(cfg.Metadata.TMDBAPIKey, cfg.Metadata.Language, d)
+	tm.AllowAdult = func() bool { return cfg.Snapshot().Metadata.AllowAdult }
 	if !tm.Enabled() {
 		slog.Warn("no TMDB API key configured: items will use names parsed from files (set metadata.tmdb_api_key)")
 	}

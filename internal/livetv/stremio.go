@@ -25,6 +25,9 @@ const (
 )
 
 type stremioManifest struct {
+	BehaviorHints struct {
+		Adult bool `json:"adult"`
+	} `json:"behaviorHints"`
 	Catalogs []struct {
 		Type  string `json:"type"`
 		ID    string `json:"id"`
@@ -159,7 +162,7 @@ func (s *Service) StremioChannels(ctx context.Context, src config.LiveTVSource) 
 						logo = mt.Poster
 					}
 					out = append(out, &Channel{
-						Name: mt.Name, Logo: logo, Group: group, TvgID: mt.ID,
+						Name: mt.Name, Logo: logo, Group: group, TvgID: mt.ID, adult: m.BehaviorHints.Adult,
 						URL: base + "/stream/tv/" + url.PathEscape(mt.ID) + ".json",
 					})
 				}
@@ -195,8 +198,12 @@ func (s *Service) saveStremio(ctx context.Context, src config.LiveTVSource, file
 	b.WriteString("#EXTM3U\n")
 	attr := func(v string) string { return strings.NewReplacer(`"`, "'", "\n", " ").Replace(v) }
 	for _, c := range chans {
-		fmt.Fprintf(&b, "#EXTINF:-1 tvg-id=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n%s\n",
-			attr(c.TvgID), attr(c.Logo), attr(c.Group), strings.ReplaceAll(c.Name, "\n", " "), c.URL)
+		adult := ""
+		if c.adult {
+			adult = ` adult="1"`
+		}
+		fmt.Fprintf(&b, "#EXTINF:-1%s tvg-id=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n%s\n",
+			adult, attr(c.TvgID), attr(c.Logo), attr(c.Group), strings.ReplaceAll(c.Name, "\n", " "), c.URL)
 	}
 	tmp := file + ".part"
 	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {

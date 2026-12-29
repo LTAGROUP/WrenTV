@@ -801,6 +801,12 @@ func (s *Service) search(ctx context.Context, q usenet.Query) (torrents, posts [
 		}
 	}
 	all := append(mergeAddon(rows), found...)
+	if len(all) == 0 && q.Season <= 0 && q.Episode <= 0 && s.usenetOn() {
+		// Only now, so a film that is found costs the indexers nothing more.
+		wide := q
+		wide.Wide = true
+		all = s.searchIndexers(ctx, wide)
+	}
 	switch {
 	case len(all) > 0:
 	case len(errs) > 0:

@@ -17,6 +17,7 @@ import (
 
 	"github.com/LTAGROUP/wrentv/internal/auth"
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
 	"github.com/LTAGROUP/wrentv/internal/streaming"
 )
 
@@ -121,6 +122,11 @@ func (s *Server) handleAddStreamTitle(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	it, err := s.Streaming.AddTitle(db.WithoutRatingLimit(ctx), req.MediaType, req.TMDBID)
+	// One added while adult titles were allowed is still there.
+	if errors.Is(err, tmdb.ErrAdult) || (err == nil && it.Adult == db.AdultYes && db.AdultHidden(ctx)) {
+		writeErr(w, http.StatusForbidden, "adult content is turned off on this server")
+		return
+	}
 	if err != nil {
 		writeErr(w, 502, err.Error())
 		return

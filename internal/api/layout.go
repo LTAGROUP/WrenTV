@@ -1147,6 +1147,9 @@ func (s *Server) hubArt(ctx context.Context, r *http.Request, h *db.Hub) []strin
 	if l := db.RatingLimitFrom(ctx); l != nil {
 		limit = fmt.Sprint(*l)
 	}
+	if db.AdultHidden(ctx) {
+		limit += "-clean"
+	}
 	_, libs, _ := s.visibleLibraries(r)
 	slices.Sort(libs)
 	key := h.ID + fmt.Sprint(h.UpdatedAt, s.streams(r), limit, libs)

@@ -26,6 +26,7 @@ func (s *Scanner) matchLoop(ctx context.Context) {
 	for {
 		if s.tmdb.Enabled() {
 			s.matchPending(ctx)
+			s.checkAdult(ctx)
 		}
 		select {
 		case <-ctx.Done():
@@ -56,6 +57,7 @@ func (s *Scanner) matchPending(ctx context.Context) {
 			if err != nil {
 				slog.Debug("match failed", "title", it.Title, "err", err)
 				it.MatchState = "unmatched"
+				it.Adult = adultMark(taggedAdult(s.db.AnyPath(ctx, it.ID)))
 				_ = s.db.UpdateItemMetadata(ctx, it)
 			}
 			s.hub.Publish(Event{Type: "item.updated", LibraryID: it.LibraryID, ItemID: it.ID})
@@ -107,26 +109,16 @@ func (s *Scanner) parallel(ctx context.Context, items []*db.Item, fn func(*db.It
 }
 
 func (s *Scanner) matchMovie(ctx context.Context, it *db.Item) error {
+	ctx = tmdb.WithAdult(ctx, true) // matched like any other, and marked
 	id := it.TMDBID
 	if id == 0 && it.IMDBID != "" {
 		id, _, _ = s.tmdb.FindIMDB(ctx, it.IMDBID)
 	}
 	if id == 0 {
-		res, err := s.tmdb.SearchMovie(ctx, it.Title, it.Year)
-		if err != nil {
+		var err error
+		if id, err = searchID(ctx, it, s.tmdb.SearchMovie); err != nil {
 			return err
 		}
-		best := tmdb.BestMatch(res, it.Title, it.Year)
-		if best == nil && it.Year > 0 {
-			// Year in the filename is sometimes off by one or wrong entirely.
-			if res, err = s.tmdb.SearchMovie(ctx, it.Title, 0); err == nil {
-				best = tmdb.BestMatch(res, it.Title, it.Year)
-			}
-		}
-		if best == nil {
-			return tmdb.ErrNotFound
-		}
-		id = best.ID
 	}
 	m, err := s.tmdb.Movie(ctx, id)
 	if err != nil {
@@ -153,29 +145,21 @@ func ApplyMovie(it *db.Item, m *tmdb.Movie) {
 	it.IMDBID = m.IMDBID
 	it.ContentRating = tmdb.ContentRatingUS(m)
 	it.Genres = genres(m.Genres)
+	it.Adult = adultMark(m.Adult)
 	it.MatchState = "matched"
 }
 
 func (s *Scanner) matchShow(ctx context.Context, it *db.Item) error {
+	ctx = tmdb.WithAdult(ctx, true) // matched like any other, and marked
 	id := it.TMDBID
 	if id == 0 && it.IMDBID != "" {
 		_, id, _ = s.tmdb.FindIMDB(ctx, it.IMDBID)
 	}
 	if id == 0 {
-		res, err := s.tmdb.SearchTV(ctx, it.Title, it.Year)
-		if err != nil {
+		var err error
+		if id, err = searchID(ctx, it, s.tmdb.SearchTV); err != nil {
 			return err
 		}
-		best := tmdb.BestMatch(res, it.Title, it.Year)
-		if best == nil && it.Year > 0 {
-			if res, err = s.tmdb.SearchTV(ctx, it.Title, 0); err == nil {
-				best = tmdb.BestMatch(res, it.Title, it.Year)
-			}
-		}
-		if best == nil {
-			return tmdb.ErrNotFound
-		}
-		id = best.ID
 	}
 	sh, err := s.tmdb.Show(ctx, id)
 	if err != nil {
@@ -208,6 +192,7 @@ func ApplyShow(it *db.Item, sh *tmdb.Show) {
 	it.IMDBID = sh.ExternalIDs.IMDBID
 	it.ContentRating = tmdb.ShowRatingUS(sh)
 	it.Genres = genres(sh.Genres)
+	it.Adult = adultMark(sh.Adult)
 	it.MatchState = "matched"
 }
 

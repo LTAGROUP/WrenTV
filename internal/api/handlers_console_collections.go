@@ -48,6 +48,9 @@ type excludedTitle struct {
 func (s *Server) excludedTitles(ctx context.Context, r *http.Request, c *db.Collection) []excludedTitle {
 	known := map[string]db.CollectionTitle{}
 	for _, t := range c.Titles {
+		if c.HideAdult && t.Adult {
+			continue
+		}
 		known[t.MediaType+":"+strconv.Itoa(t.TMDBID)] = t
 	}
 	out := []excludedTitle{}

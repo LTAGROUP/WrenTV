@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
+	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
 	"github.com/LTAGROUP/wrentv/internal/ops"
 	"github.com/LTAGROUP/wrentv/internal/safe"
 )
@@ -90,9 +91,9 @@ func (s *Server) readSource(ctx context.Context, src db.CollectionSource, n int)
 
 // readTMDB reads a TMDB franchise, list or chart.
 func (s *Server) readTMDB(ctx context.Context, src db.CollectionSource, mt string, n int) (res sourceResult, err error) {
-	add := func(id int, media, title string, year int, poster, backdrop string, genres []int) {
+	add := func(id int, media, title string, year int, poster, backdrop string, genres []int, adult bool) {
 		res.titles = append(res.titles, db.CollectionTitle{TMDBID: id, MediaType: media, Title: title, Year: year,
-			PosterPath: poster, BackdropPath: backdrop, GenreIDs: genres})
+			PosterPath: poster, BackdropPath: backdrop, GenreIDs: genres, Adult: adult})
 	}
 	switch src.Source {
 	case "collection":
@@ -108,7 +109,7 @@ func (s *Server) readTMDB(ctx context.Context, src db.CollectionSource, mt strin
 		res.name, res.description, res.poster, res.backdrop = f.Name, f.Overview, f.PosterPath, f.BackdropPath
 		for _, t := range parts {
 			if v := viewOf(t, ""); t.MediaType == "movie" || t.MediaType == "tv" {
-				add(v.TMDBID, v.MediaType, v.Title, v.Year, v.PosterPath, v.BackdropPath, t.GenreIDs)
+				add(v.TMDBID, v.MediaType, v.Title, v.Year, v.PosterPath, v.BackdropPath, t.GenreIDs, t.Adult)
 			}
 		}
 	case "list":
@@ -119,7 +120,7 @@ func (s *Server) readTMDB(ctx context.Context, src db.CollectionSource, mt strin
 		res.name, res.description = l.Name, l.Description
 		for _, t := range l.Items {
 			if v := viewOf(t, ""); t.MediaType == "movie" || t.MediaType == "tv" {
-				add(v.TMDBID, v.MediaType, v.Title, v.Year, v.PosterPath, v.BackdropPath, t.GenreIDs)
+				add(v.TMDBID, v.MediaType, v.Title, v.Year, v.PosterPath, v.BackdropPath, t.GenreIDs, t.Adult)
 			}
 		}
 	default:
@@ -136,7 +137,7 @@ func (s *Server) readTMDB(ctx context.Context, src db.CollectionSource, mt strin
 		res.name = chartName(src.Source, mt)
 		for _, t := range ts {
 			if v := viewOf(t, ""); t.MediaType == "movie" || t.MediaType == "tv" {
-				add(v.TMDBID, v.MediaType, v.Title, v.Year, v.PosterPath, v.BackdropPath, t.GenreIDs)
+				add(v.TMDBID, v.MediaType, v.Title, v.Year, v.PosterPath, v.BackdropPath, t.GenreIDs, t.Adult)
 			}
 		}
 	}
@@ -150,7 +151,9 @@ func (s *Server) syncSources(ctx context.Context, c *db.Collection) (warnings []
 	if !s.TMDB.Enabled() {
 		return nil, errors.New("TMDB collections need a TMDB key (Settings)")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	c.HideAdult = c.HideAdult || db.AdultHidden(ctx)
+	// Adult titles are saved marked, and left out when the collection is read.
+	ctx, cancel := context.WithTimeout(tmdb.WithAdult(ctx, true), 2*time.Minute)
 	defer cancel()
 	var titles []db.CollectionTitle
 	var failed error

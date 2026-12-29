@@ -512,7 +512,7 @@ type Added struct {
 func (d *DB) RecentlyAdded(ctx context.Context, limit int) ([]Added, error) {
 	rows, err := d.QueryContext(ctx, `SELECT i.id, i.kind, i.title, COALESCE(i.show_id,''), COALESCE(sh.title,''), i.season_number, i.episode_number,
 		i.year, COALESCE(NULLIF(i.poster_path,''), sh.poster_path, ''), i.library_id, i.added_at
-		FROM items i LEFT JOIN items sh ON sh.id=i.show_id WHERE i.kind IN ('movie','episode') ORDER BY i.added_at DESC LIMIT ?`, limit)
+		FROM items i LEFT JOIN items sh ON sh.id=i.show_id WHERE i.kind IN ('movie','episode')`+andAdult(ctx, "i")+` ORDER BY i.added_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

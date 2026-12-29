@@ -216,10 +216,10 @@ func (s *Server) withPosters(ctx context.Context, ts []db.CollectionTitle) {
 			var genres []tmdb.Genre
 			if t.MediaType == "movie" {
 				if m, err := s.TMDB.Movie(ctx, t.TMDBID); err == nil {
-					t.PosterPath, t.Title, genres = m.PosterPath, firstNonEmpty(m.Title, t.Title), m.Genres
+					t.PosterPath, t.Title, genres, t.Adult = m.PosterPath, firstNonEmpty(m.Title, t.Title), m.Genres, m.Adult
 				}
 			} else if sh, err := s.TMDB.Show(ctx, t.TMDBID); err == nil {
-				t.PosterPath, t.Title, genres = sh.PosterPath, firstNonEmpty(sh.Name, t.Title), sh.Genres
+				t.PosterPath, t.Title, genres, t.Adult = sh.PosterPath, firstNonEmpty(sh.Name, t.Title), sh.Genres, sh.Adult
 			}
 			if len(t.GenreIDs) == 0 {
 				for _, g := range genres {

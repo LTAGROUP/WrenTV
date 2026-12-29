@@ -78,8 +78,9 @@ func (s *Service) Arrange() []Arranged {
 		shown[c] = true
 		out = append(out, row(c))
 	}
+	noAdult := s.adultHidden()
 	for _, c := range s.all {
-		if !shown[c] {
+		if !shown[c] && !(noAdult && c.isAdult()) {
 			out = append(out, row(c))
 		}
 	}

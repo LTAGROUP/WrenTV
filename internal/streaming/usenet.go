@@ -206,7 +206,7 @@ func (s *Service) searchIndexers(ctx context.Context, q usenet.Query) []Release 
 }
 
 func queryKey(q usenet.Query) string {
-	return fmt.Sprint(q.IMDB, "|", q.Title, "|", q.Year, "|", q.Season, "|", q.Episode)
+	return fmt.Sprint(q.IMDB, "|", q.Title, "|", q.Year, "|", q.Season, "|", q.Episode, "|", q.Wide)
 }
 
 // searchOneIndexer asks one indexer for a title's posts and packs.
@@ -296,6 +296,9 @@ func (s *Service) seasonPacks(ix usenet.Indexer, q usenet.Query) *packSearch {
 
 // searchIndexer asks one indexer for a title's posts.
 func searchIndexer(ctx context.Context, ix usenet.Indexer, q usenet.Query) ([]usenet.Result, error) {
+	if q.Wide {
+		return searchWide(ctx, ix, q)
+	}
 	t := time.Now()
 	res, err := ix.Search(ctx, q)
 	if err != nil {
@@ -342,6 +345,54 @@ func searchIndexer(ctx context.Context, ix usenet.Indexer, q usenet.Query) ([]us
 		}
 	}
 	return res, err
+}
+
+// searchWide looks for a film nothing was found for by its name alone, then
+// by its original one, keeping only posts clearly named for it.
+func searchWide(ctx context.Context, ix usenet.Indexer, q usenet.Query) ([]usenet.Result, error) {
+	names := []string{q.Title}
+	if len(titleWords(q.Original)) > 0 && !slices.Equal(titleWords(q.Original), titleWords(q.Title)) {
+		names = append(names, q.Original)
+	}
+	for _, name := range names {
+		ask := q
+		ask.Title = name
+		res, err := ix.Search(ctx, ask)
+		if err != nil {
+			slog.Warn("wider indexer search failed", "indexer", ix.Name, "err", err)
+			return nil, err
+		}
+		posts := len(res)
+		res = slices.DeleteFunc(res, func(r usenet.Result) bool { return !clearlyFor(r.Title, name, q.Year) })
+		slog.Info("wider indexer search", "indexer", ix.Name, "title", name, "posts", posts, "kept", len(res))
+		if len(res) > 0 {
+			return res, nil
+		}
+	}
+	return nil, nil
+}
+
+// broadcasterRE is a channel's name put before a special's.
+var broadcasterRE = regexp.MustCompile(`^(pbs|bbc|itv)$`)
+
+// releaseWordRE is a word that starts the technical part of a post's name.
+var releaseWordRE = regexp.MustCompile(`^(\d{3,4}[pi]|4k|uhd|web|webdl|webrip|hdtv|pdtv|dvd|dvdrip|dvd5|dvd9|ntsc|pal|bluray|bdrip|brrip|remux|xvid|[xh]26[45]|hevc)$`)
+
+// clearlyFor is namedFor for a film found by name alone. A post that gives no
+// year at all also counts when the title is long enough to be only this one.
+func clearlyFor(name, title string, year int) bool {
+	words, want := titleWords(name), titleWords(title)
+	if len(words) > 0 && len(want) > 0 && broadcasterRE.MatchString(words[0]) && words[0] != want[0] {
+		words = words[1:]
+	}
+	if namedFor(strings.Join(words, " "), title, year, 0) {
+		return true
+	}
+	if len(want) < 3 || len(words) <= len(want) || !hasWords(words, want) {
+		return false
+	}
+	rest := words[len(want):]
+	return releaseWordRE.MatchString(rest[0]) && !slices.ContainsFunc(rest, yearWordRE.MatchString)
 }
 
 // likelyFor drops posts an indexer returned that are named for another
@@ -471,7 +522,7 @@ func titleWords(s string) []string {
 
 // usenetQuery is what indexers are asked for an item.
 func (s *Service) usenetQuery(ctx context.Context, it *db.Item, imdb string, season, episode int) usenet.Query {
-	q := usenet.Query{IMDB: imdb, Title: it.Title, Year: it.Year, Season: season, Episode: episode}
+	q := usenet.Query{IMDB: imdb, Title: it.Title, Year: it.Year, Season: season, Episode: episode, Original: it.OriginalTitle}
 	if it.Kind == "episode" {
 		if show, err := s.DB.GetItem(ctx, it.ShowID); err == nil {
 			q.Title, q.Year = show.Title, show.Year

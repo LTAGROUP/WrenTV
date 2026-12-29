@@ -90,12 +90,14 @@ type movieDates struct {
 	Rating        float64 `json:"rating"`
 	Date          string  `json:"date"`
 	Release       string  `json:"release"` // "digital", "physical" or "theatrical"
+	Adult         bool    `json:"adult,omitempty"`
 }
 
 func (s *Server) movieRelease(ctx context.Context, id int) (movieDates, int64, bool) {
 	region := s.TMDB.Region()
-	return cachedLookup(s, ctx, "cal:movie:"+region+":"+strconv.Itoa(id), func(ctx context.Context) (movieDates, error) {
-		m, err := s.TMDB.Movie(ctx, id)
+	return cachedLookup(s, ctx, "cal:film:"+region+":"+strconv.Itoa(id), func(ctx context.Context) (movieDates, error) {
+		// Remembered whatever the setting is now, and left out by it later.
+		m, err := s.TMDB.Movie(tmdb.WithAdult(ctx, true), id)
 		if err != nil {
 			return movieDates{}, err
 		}
@@ -107,7 +109,7 @@ func (s *Server) movieRelease(ctx context.Context, id int) (movieDates, int64, b
 // the US), or says only its cinema date is known.
 func datesOf(m *tmdb.Movie, region string) movieDates {
 	out := movieDates{Title: m.Title, Overview: m.Overview, Poster: m.PosterPath, Backdrop: m.BackdropPath,
-		Runtime: m.Runtime, Rating: m.VoteAverage}
+		Runtime: m.Runtime, Rating: m.VoteAverage, Adult: m.Adult}
 	for _, want := range []string{region, "US"} {
 		first := map[int]string{}
 		for _, r := range m.ReleaseDates.Results {

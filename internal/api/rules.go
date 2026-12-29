@@ -112,12 +112,16 @@ func (s *Server) limitsInWords(ctx context.Context, userID string) string {
 	return limitsSummary(s.rulesOf(ctx, u))
 }
 
-// restrict carries a limited viewer's rating limit on the request, so every
-// item read for it leaves out what they may not see.
+// restrict carries what the viewer may not see on the request, so every item
+// read for it leaves that out: adult titles while they're off, for everyone,
+// and what's over a limited viewer's rating.
 func (s *Server) restrict(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if l, ok := ratingLimit(s.rulesFor(r.Context(), principal(r))); ok {
 			r = r.WithContext(db.WithRatingLimit(r.Context(), l))
+		}
+		if !s.Cfg.Snapshot().Metadata.AllowAdult {
+			r = r.WithContext(db.WithoutAdult(r.Context()))
 		}
 		next.ServeHTTP(w, r)
 	})

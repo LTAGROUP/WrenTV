@@ -249,7 +249,7 @@ func uniqueTitles(c *db.Collection) []titleView {
 	seen := map[string]bool{}
 	exclude := excludeOf(c)
 	for _, t := range c.Titles {
-		if !keepTitle(exclude, t) {
+		if !keepTitle(exclude, t) || (c.HideAdult && t.Adult) {
 			continue
 		}
 		// Lists can name a title twice; it's shown once.
@@ -327,7 +327,7 @@ func containsStr(list []string, v string) bool {
 // Admins see every one in the libraries they can reach, to manage them.
 func visibleCollection(r *http.Request, c *db.Collection) bool {
 	p := principal(r)
-	if c.LibraryID != "" && !p.CanAccess(c.LibraryID) {
+	if c.OnlyAdult() || (c.LibraryID != "" && !p.CanAccess(c.LibraryID)) {
 		return false
 	}
 	return p.IsAdmin() || (c.ActiveOn(time.Now()) && c.For(p.User.ID, p.User.AccountID))

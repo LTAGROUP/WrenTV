@@ -292,6 +292,9 @@ type MetadataConfig struct {
 	// (free key: https://www.omdbapi.com/apikey.aspx).
 	OMDbAPIKey string `yaml:"omdb_api_key"`
 	Language   string `yaml:"language"`
+	// AllowAdult shows adult titles. Off, they're left out of every list,
+	// search and page, for owners too.
+	AllowAdult bool `yaml:"allow_adult,omitempty"`
 	// Workers is the number of concurrent metadata lookups.
 	Workers int `yaml:"workers"`
 }

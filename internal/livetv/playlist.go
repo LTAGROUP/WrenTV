@@ -34,6 +34,8 @@ type Channel struct {
 	numbered bool
 	// stremio: URL is a Stremio addon's stream request, asked when played.
 	stremio bool
+	// adult: the provider marks it as adult.
+	adult bool
 }
 
 // Playlist is a parsed M3U file.
@@ -141,6 +143,8 @@ func parseExtinf(line string) *Channel {
 			c.Logo = v
 		case "group-title":
 			c.Group = v
+		case "adult", "is-adult", "is_adult", "tvg-adult", "censored":
+			c.adult = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
 		case "tvg-chno", "channel-number":
 			if v != "" {
 				c.Number = v

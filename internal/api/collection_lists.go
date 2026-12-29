@@ -135,6 +135,8 @@ func (s *Server) matchEntry(ctx context.Context, e listEntry) db.CollectionTitle
 			return t
 		}
 	}
+	// A name alone never stands for an adult title.
+	ctx = tmdb.WithAdult(ctx, false)
 	for _, name := range e.names {
 		var res []tmdb.SearchResult
 		var err error
@@ -608,7 +610,7 @@ func (s *Server) personTitles(ctx context.Context, id int, role, mediaType strin
 		}
 		seen[key] = true
 		out = append(out, db.CollectionTitle{TMDBID: v.TMDBID, MediaType: v.MediaType, Title: v.Title, Year: v.Year,
-			PosterPath: v.PosterPath, BackdropPath: v.BackdropPath, GenreIDs: c.GenreIDs})
+			PosterPath: v.PosterPath, BackdropPath: v.BackdropPath, GenreIDs: c.GenreIDs, Adult: c.Adult})
 	}
 	return name, out, nil
 }

@@ -35,7 +35,7 @@ func (c *Client) SearchCollections(ctx context.Context, query string) ([]Collect
 	var r struct {
 		Results []CollectionRef `json:"results"`
 	}
-	err := c.get(ctx, "/search/collection", url.Values{"query": {query}}, 24*time.Hour, &r)
+	err := c.get(ctx, "/search/collection", url.Values{"query": {query}, "include_adult": {c.includeAdult(ctx)}}, 24*time.Hour, &r)
 	return r.Results, err
 }
 

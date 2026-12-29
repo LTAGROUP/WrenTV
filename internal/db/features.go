@@ -194,6 +194,7 @@ type CollectionTitle struct {
 	// BackdropPath and GenreIDs come from TMDB lists and charts.
 	BackdropPath string `json:"backdropPath,omitempty"`
 	GenreIDs     []int  `json:"genreIds,omitempty"`
+	Adult        bool   `json:"adult,omitempty"`
 }
 
 type Collection struct {
@@ -217,10 +218,13 @@ type Collection struct {
 	VisibleFrom   string            `json:"visibleFrom"` // "MM-DD", empty = always
 	VisibleUntil  string            `json:"visibleUntil"`
 	Titles        []CollectionTitle `json:"-"`
-	SyncedAt      int64             `json:"syncedAt"`
-	SyncError     string            `json:"syncError,omitempty"`
-	CreatedAt     int64             `json:"createdAt"`
-	UpdatedAt     int64             `json:"updatedAt"`
+	// HideAdult is set where adult titles are turned off: they stay in Titles,
+	// marked, and are left out of what's shown.
+	HideAdult bool   `json:"-"`
+	SyncedAt  int64  `json:"syncedAt"`
+	SyncError string `json:"syncError,omitempty"`
+	CreatedAt int64  `json:"createdAt"`
+	UpdatedAt int64  `json:"updatedAt"`
 	// Options is nil when empty, and left out of viewers' responses.
 	Options *CollectionOptions `json:"options,omitempty"`
 
@@ -328,13 +332,23 @@ func (d *DB) ListCollections(ctx context.Context) ([]*Collection, error) {
 		if err != nil {
 			return nil, err
 		}
+		c.HideAdult = AdultHidden(ctx)
 		out = append(out, c)
 	}
 	return out, rows.Err()
 }
 
 func (d *DB) GetCollection(ctx context.Context, id string) (*Collection, error) {
-	return scanCollection(d.QueryRowContext(ctx, `SELECT `+collectionCols+` FROM collections WHERE id=?`, id))
+	c, err := scanCollection(d.QueryRowContext(ctx, `SELECT `+collectionCols+` FROM collections WHERE id=?`, id))
+	if err == nil {
+		c.HideAdult = AdultHidden(ctx)
+	}
+	return c, err
+}
+
+// OnlyAdult reports whether every title of a list is one it has to hide.
+func (c *Collection) OnlyAdult() bool {
+	return c.HideAdult && len(c.Titles) > 0 && !slices.ContainsFunc(c.Titles, func(t CollectionTitle) bool { return !t.Adult })
 }
 
 func (d *DB) CollectionByTMDB(ctx context.Context, source string, sourceID int) (*Collection, error) {
@@ -962,7 +976,7 @@ type LibraryRow struct {
 
 func (d *DB) LibraryStats(ctx context.Context) (*LibraryStats, error) {
 	s := &LibraryStats{}
-	if err := d.QueryRowContext(ctx, `SELECT SUM(kind='movie'), SUM(kind='show'), SUM(kind='episode') FROM items`).
+	if err := d.QueryRowContext(ctx, `SELECT SUM(kind='movie'), SUM(kind='show'), SUM(kind='episode') FROM items i WHERE TRUE`+andAdult(ctx, "i")).
 		Scan(nullInt(&s.Movies), nullInt(&s.Shows), nullInt(&s.Episodes)); err != nil {
 		return nil, err
 	}
@@ -991,8 +1005,8 @@ func (d *DB) LibraryStats(ctx context.Context) (*LibraryStats, error) {
 		COUNT(*) c FROM media_files GROUP BY h ORDER BY c DESC`)
 	s.VideoCodecs = counts(`SELECT CASE WHEN video_codec != '' THEN UPPER(video_codec) ELSE 'Not analyzed' END v, COUNT(*) c FROM media_files GROUP BY v ORDER BY c DESC`)
 	s.Containers = counts(`SELECT CASE WHEN container != '' THEN UPPER(container) ELSE 'Not analyzed' END v, COUNT(*) c FROM media_files GROUP BY v ORDER BY c DESC`)
-	rows, err := d.QueryContext(ctx, `SELECT l.id, l.name, l.type, l.paths, (SELECT COUNT(*) FROM items i WHERE i.library_id=l.id AND i.kind IN ('movie','show')),
-		(SELECT COUNT(*) FROM items i WHERE i.library_id=l.id AND i.kind='episode'),
+	rows, err := d.QueryContext(ctx, `SELECT l.id, l.name, l.type, l.paths, (SELECT COUNT(*) FROM items i WHERE i.library_id=l.id AND i.kind IN ('movie','show')`+andAdult(ctx, "i")+`),
+		(SELECT COUNT(*) FROM items i WHERE i.library_id=l.id AND i.kind='episode'`+andAdult(ctx, "i")+`),
 		(SELECT COALESCE(SUM(size),0) FROM media_files f WHERE f.library_id=l.id),
 		(SELECT COUNT(*) FROM play_history h WHERE h.library_id=l.id),
 		(SELECT COALESCE(SUM(played_seconds),0)/3600.0 FROM play_history h WHERE h.library_id=l.id)

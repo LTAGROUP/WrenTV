@@ -312,7 +312,7 @@ func TestCalendarSurvivesCrashAndCaches(t *testing.T) {
 	if !slices.Equal(entryTitles(got.Entries), []string{"Home"}) {
 		t.Fatalf("one bad title must only drop itself: %v", entryTitles(got.Entries))
 	}
-	if _, ok := f.d.CacheGet(f.ctx, "cal:movie:GB:10", 60); !ok {
+	if _, ok := f.d.CacheGet(f.ctx, "cal:film:GB:10", 60); !ok {
 		t.Error("release dates weren't remembered")
 	}
 }

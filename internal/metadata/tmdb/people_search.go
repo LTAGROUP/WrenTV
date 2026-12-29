@@ -18,6 +18,6 @@ func (c *Client) SearchPeople(ctx context.Context, query string) ([]PersonRef, e
 	var r struct {
 		Results []PersonRef `json:"results"`
 	}
-	err := c.get(ctx, "/search/person", url.Values{"query": {query}}, extrasTTL, &r)
+	err := c.get(ctx, "/search/person", url.Values{"query": {query}, "include_adult": {c.includeAdult(ctx)}}, extrasTTL, &r)
 	return r.Results, err
 }

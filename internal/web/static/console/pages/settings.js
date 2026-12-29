@@ -59,7 +59,7 @@ const LANGUAGES = [['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['es-ES
   ['fi-FI', 'Finnish'], ['pl-PL', 'Polish'], ['tr-TR', 'Turkish'], ['ru-RU', 'Russian'], ['ja-JP', 'Japanese'], ['ko-KR', 'Korean'], ['zh-CN', 'Chinese (Simplified)'],
   ['zh-TW', 'Chinese (Traditional)'], ['hi-IN', 'Hindi'], ['ar-SA', 'Arabic']];
 
-const GENERAL = ['serverName', 'metadataLanguage', 'tmdbApiKey', 'omdbApiKey', 'storage.imageMaxGB', 'storage.nzbMaxGB', 'storage.minFreeGB', 'storage.historyDays', 'storage.memoryMB', 'heartbeatUrl'];
+const GENERAL = ['serverName', 'metadataLanguage', 'allowAdult', 'tmdbApiKey', 'omdbApiKey', 'storage.imageMaxGB', 'storage.nzbMaxGB', 'storage.minFreeGB', 'storage.historyDays', 'storage.memoryMB', 'heartbeatUrl'];
 
 const ELSEWHERE = [
   ['/sources', 'sources', 'Streaming sources', 'Debrid services, Usenet, indexers and addons'],
@@ -86,6 +86,9 @@ function General({ section }) {
         <${Setting} form=${form} name="serverName" label="Server name" hint="What viewers see in their apps." />
         <${Field} row label="Language for titles" hint="Used for names and descriptions. Also sets the region. Needs a restart." error=${form.errors.metadataLanguage}>
           <${Select} ...${form.pick('metadataLanguage')} options=${languages} /></${Field}>
+      </${Panel}>
+      <${Panel} title="Content">
+        <${Switch} form=${form} name="allowAdult" label="Adult content" hint="Off, adult movies, shows, collections and live channels are left out of the library and every search, for everyone. No files are deleted." />
       </${Panel}>
       <${Panel} title="Artwork and ratings">
         <${Key} form=${form} name="tmdbApiKey" saved=${s.tmdbKeySet} label="TMDB key" hint=${html`Needed for posters, descriptions and streaming. <${Out} href="https://www.themoviedb.org/settings/api">Get a free key</${Out}>. Changing it needs a restart.`} />

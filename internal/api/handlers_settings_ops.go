@@ -68,6 +68,7 @@ type transcodeView struct {
 type opsSettings struct {
 	// MetadataLanguage is what titles and descriptions are fetched in.
 	MetadataLanguage string `json:"metadataLanguage"`
+	AllowAdult       bool   `json:"allowAdult"`
 
 	Storage     storageView     `json:"storage"`
 	Backup      backupView      `json:"backup"`
@@ -83,6 +84,7 @@ func opsSettingsFrom(c *config.Config) opsSettings {
 	st, m, p, t := c.Storage, c.Maintenance, c.Playback, c.Transcode
 	v := opsSettings{
 		MetadataLanguage: c.Metadata.Language,
+		AllowAdult:       c.Metadata.AllowAdult,
 
 		Storage:      storageView{st.NZBMaxGB, st.ImageMaxGB, st.ThumbMaxGB, st.MinFreeGB, st.HistoryDays, st.MemoryMB},
 		Backup:       backupView{c.Backup.Enabled, c.Backup.Keep, c.Backup.Dir},
@@ -132,6 +134,7 @@ type transcodePatch struct {
 
 type opsPatch struct {
 	MetadataLanguage *string `json:"metadataLanguage"`
+	AllowAdult       *bool   `json:"allowAdult"`
 
 	Storage      *storagePatch     `json:"storage"`
 	Backup       *backupPatch      `json:"backup"`
@@ -180,6 +183,9 @@ func (p *opsPatch) apply(c *config.Config) error {
 		} else {
 			check(&fieldError{"metadataLanguage", "Use a language such as en-US or fr-FR."})
 		}
+	}
+	if p.AllowAdult != nil {
+		c.Metadata.AllowAdult = *p.AllowAdult
 	}
 	if x := p.Storage; x != nil {
 		const size = "Sizes are in GB, from 0 (the default) to 100000."

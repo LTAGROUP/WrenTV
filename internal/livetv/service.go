@@ -254,7 +254,7 @@ func (s *Service) refresh(ctx context.Context, force bool) {
 // number leaves out hidden groups and numbers what's left: the playlist's
 // own numbers where it has them, the next free number otherwise.
 func (s *Service) number() {
-	lc := s.cfg.Snapshot().LiveTV
+	lc, noAdult := s.cfg.Snapshot().LiveTV, s.adultHidden()
 	hidden := map[string]bool{}
 	for _, g := range lc.HiddenGroups {
 		hidden[g] = true
@@ -262,7 +262,7 @@ func (s *Service) number() {
 	var vis []*Channel
 	taken := map[string]bool{}
 	for _, c := range s.all {
-		if hidden[groupName(c)] || slices.Contains(lc.HiddenChannels, c.ID) {
+		if hidden[groupName(c)] || slices.Contains(lc.HiddenChannels, c.ID) || (noAdult && c.isAdult()) {
 			continue
 		}
 		vis = append(vis, c)
@@ -394,7 +394,11 @@ func (s *Service) Groups() []Group {
 	defer s.mu.RUnlock()
 	idx := map[string]int{}
 	out := []Group{}
+	noAdult := s.adultHidden()
 	for _, c := range s.all {
+		if noAdult && c.isAdult() {
+			continue
+		}
 		g := groupName(c)
 		i, ok := idx[g]
 		if !ok {

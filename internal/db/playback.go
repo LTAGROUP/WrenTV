@@ -102,17 +102,18 @@ func ratingColumn(alias string) string {
 }
 
 // ratingCond is the SQL that keeps only allowed rows of the items table
-// named alias, or "" without a limit.
+// named alias: within the viewer's limit, and not adult while that's off. It's
+// "" when neither applies.
 func ratingCond(ctx context.Context, alias string) (string, []any) {
 	l := RatingLimitFrom(ctx)
 	if l == nil {
-		return "", nil
+		return adultCond(ctx, alias), nil
 	}
 	unrated := 0
 	if l.AllowUnrated {
 		unrated = 1
 	}
-	return `(CASE WHEN wren_rating_age(` + ratingColumn(alias) + `) < 0 THEN ? ELSE wren_rating_age(` + ratingColumn(alias) + `) <= ? END)`,
+	return `(TRUE` + andAdult(ctx, alias) + ` AND CASE WHEN wren_rating_age(` + ratingColumn(alias) + `) < 0 THEN ? ELSE wren_rating_age(` + ratingColumn(alias) + `) <= ? END)`,
 		[]any{unrated, l.MaxAge}
 }
 
@@ -125,8 +126,17 @@ func andRating(ctx context.Context, alias string) (string, []any) {
 	return " AND " + cond, args
 }
 
-// itemAllowed checks one item already read against the context's limit.
+// itemAllowed checks one item already read against what ctx may see.
 func (d *DB) itemAllowed(ctx context.Context, it *Item) bool {
+	if AdultHidden(ctx) {
+		adult := it.Adult
+		if it.ShowID != "" {
+			_ = d.QueryRowContext(ctx, `SELECT adult FROM items WHERE id=?`, it.ShowID).Scan(&adult)
+		}
+		if adult == AdultYes {
+			return false
+		}
+	}
 	l := RatingLimitFrom(ctx)
 	if l == nil {
 		return true

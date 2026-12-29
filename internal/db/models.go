@@ -227,7 +227,7 @@ type Library struct {
 
 func (d *DB) ListLibraries(ctx context.Context) ([]*Library, error) {
 	rows, err := d.QueryContext(ctx, `SELECT l.id, l.name, l.type, l.paths, l.source, l.created_at, COALESCE(l.last_scan_at,0),
-		(SELECT COUNT(*) FROM items i WHERE i.library_id=l.id AND i.kind IN ('movie','show'))
+		(SELECT COUNT(*) FROM items i WHERE i.library_id=l.id AND i.kind IN ('movie','show')`+andAdult(ctx, "i")+`)
 		FROM libraries l ORDER BY l.name`)
 	if err != nil {
 		return nil, err
@@ -316,6 +316,7 @@ type Item struct {
 	RuntimeMin    int      `json:"runtimeMin,omitempty"`
 	AirDate       string   `json:"airDate,omitempty"`
 	MatchState    string   `json:"matchState"`
+	Adult         int      `json:"-"` // AdultYes and so on
 	AddedAt       int64    `json:"addedAt"`
 	UpdatedAt     int64    `json:"updatedAt"`
 
@@ -331,7 +332,7 @@ type Item struct {
 const itemCols = `i.id, i.library_id, i.kind, COALESCE(i.parent_id,''), COALESCE(i.show_id,''), i.match_key, i.title, i.sort_title,
 	i.original_title, i.year, i.overview, i.tagline, i.tmdb_id, i.imdb_id, i.season_number, i.episode_number, i.poster_path,
 	i.backdrop_path, i.still_path, i.logo_path, i.rating, i.content_rating, i.genres, i.runtime_min, i.air_date, i.match_state,
-	i.added_at, i.updated_at`
+	i.added_at, i.updated_at, i.adult`
 
 func scanItem(r interface{ Scan(...any) error }, extra ...any) (*Item, error) {
 	it := &Item{}
@@ -339,7 +340,7 @@ func scanItem(r interface{ Scan(...any) error }, extra ...any) (*Item, error) {
 	dest := []any{&it.ID, &it.LibraryID, &it.Kind, &it.ParentID, &it.ShowID, &it.MatchKey, &it.Title, &it.SortTitle,
 		&it.OriginalTitle, &it.Year, &it.Overview, &it.Tagline, &it.TMDBID, &it.IMDBID, &it.SeasonNumber, &it.EpisodeNumber,
 		&it.PosterPath, &it.BackdropPath, &it.StillPath, &it.LogoPath, &it.Rating, &it.ContentRating, &genres, &it.RuntimeMin,
-		&it.AirDate, &it.MatchState, &it.AddedAt, &it.UpdatedAt}
+		&it.AirDate, &it.MatchState, &it.AddedAt, &it.UpdatedAt, &it.Adult}
 	err := r.Scan(append(dest, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -416,11 +417,11 @@ func insertItem(ctx context.Context, ex interface {
 	genres, _ := json.Marshal(it.Genres)
 	_, err := ex.ExecContext(ctx, `INSERT INTO items (id, library_id, kind, parent_id, show_id, match_key, title, sort_title, original_title,
 		year, overview, tagline, tmdb_id, imdb_id, season_number, episode_number, poster_path, backdrop_path, still_path, logo_path, rating,
-		content_rating, genres, runtime_min, air_date, match_state, added_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		content_rating, genres, runtime_min, air_date, match_state, added_at, updated_at, adult)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		it.ID, it.LibraryID, it.Kind, nullStr(it.ParentID), nullStr(it.ShowID), it.MatchKey, it.Title, it.SortTitle, it.OriginalTitle,
 		it.Year, it.Overview, it.Tagline, it.TMDBID, it.IMDBID, it.SeasonNumber, it.EpisodeNumber, it.PosterPath, it.BackdropPath,
-		it.StillPath, it.LogoPath, it.Rating, it.ContentRating, string(genres), it.RuntimeMin, it.AirDate, it.MatchState, it.AddedAt, it.UpdatedAt)
+		it.StillPath, it.LogoPath, it.Rating, it.ContentRating, string(genres), it.RuntimeMin, it.AirDate, it.MatchState, it.AddedAt, it.UpdatedAt, it.Adult)
 	return err
 }
 
@@ -432,9 +433,9 @@ func (d *DB) UpdateItemMetadata(ctx context.Context, it *Item) error {
 	genres, _ := json.Marshal(it.Genres)
 	_, err := d.ExecContext(ctx, `UPDATE items SET title=?, sort_title=?, original_title=?, year=?, overview=?, tagline=?, tmdb_id=?, imdb_id=?,
 		poster_path=?, backdrop_path=?, still_path=?, logo_path=?, rating=?, content_rating=?, genres=?, runtime_min=?, air_date=?,
-		match_state=?, updated_at=? WHERE id=?`,
+		match_state=?, adult=?, updated_at=? WHERE id=?`,
 		it.Title, it.SortTitle, it.OriginalTitle, it.Year, it.Overview, it.Tagline, it.TMDBID, it.IMDBID, it.PosterPath, it.BackdropPath,
-		it.StillPath, it.LogoPath, it.Rating, it.ContentRating, string(genres), it.RuntimeMin, it.AirDate, it.MatchState, Now(), it.ID)
+		it.StillPath, it.LogoPath, it.Rating, it.ContentRating, string(genres), it.RuntimeMin, it.AirDate, it.MatchState, it.Adult, Now(), it.ID)
 	return err
 }
 

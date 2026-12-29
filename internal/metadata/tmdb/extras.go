@@ -24,6 +24,7 @@ type Title struct {
 	VoteCount    int     `json:"vote_count"`
 	Popularity   float64 `json:"popularity"`
 	GenreIDs     []int   `json:"genre_ids"` // the title's main genre first
+	Adult        bool    `json:"adult"`
 }
 
 func (t Title) DisplayTitle() string {
@@ -205,7 +206,7 @@ func (c *Client) SearchMulti(ctx context.Context, query string) ([]Title, error)
 	var r struct {
 		Results []Title `json:"results"`
 	}
-	err := c.get(ctx, "/search/multi", url.Values{"query": {query}, "include_adult": {"false"}}, searchTTL, &r)
+	err := c.get(ctx, "/search/multi", url.Values{"query": {query}, "include_adult": {c.includeAdult(ctx)}}, searchTTL, &r)
 	out := r.Results[:0]
 	for _, t := range r.Results {
 		if t.MediaType == "movie" || t.MediaType == "tv" {

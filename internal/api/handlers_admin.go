@@ -14,6 +14,7 @@ import (
 	"github.com/LTAGROUP/wrentv/internal/config"
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/direct"
+	"github.com/LTAGROUP/wrentv/internal/library"
 	"github.com/LTAGROUP/wrentv/internal/netguard"
 	"github.com/LTAGROUP/wrentv/internal/safe"
 	"github.com/LTAGROUP/wrentv/internal/streaming"
@@ -585,7 +586,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	// The patch is made on a copy and takes effect all at once, or (when
 	// something in it is invalid) not at all.
-	var restart, kickMarkers, liveRefetch, liveRegroup bool
+	var restart, kickMarkers, liveRefetch, liveRegroup, adultChanged bool
 	err := s.Cfg.Update(func(c *config.Config) error {
 		if req.ServerName != nil && strings.TrimSpace(*req.ServerName) != "" {
 			c.ServerName = strings.TrimSpace(*req.ServerName)
@@ -606,10 +607,11 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 			c.Metadata.TMDBAPIKey = strings.TrimSpace(*req.TMDBAPIKey)
 			restart = true
 		}
-		memory, language := c.Storage.MemoryMB, c.Metadata.Language
+		memory, language, adult := c.Storage.MemoryMB, c.Metadata.Language, c.Metadata.AllowAdult
 		if err := req.opsPatch.apply(c); err != nil {
 			return err
 		}
+		adultChanged = c.Metadata.AllowAdult != adult
 		// Both are read once, at startup.
 		if c.Storage.MemoryMB != memory || c.Metadata.Language != language {
 			restart = true
@@ -734,8 +736,15 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if liveRefetch {
 		s.LiveTV.Refresh(true)
-	} else if liveRegroup {
+	} else if (liveRegroup || adultChanged) && s.LiveTV != nil {
 		s.LiveTV.Regroup()
+	}
+	if adultChanged && s.Hub != nil {
+		// Open apps reload what they're showing.
+		libs, _ := s.DB.ListLibraries(r.Context())
+		for _, l := range libs {
+			s.Hub.Publish(library.Event{Type: "library.updated", LibraryID: l.ID})
+		}
 	}
 	v := s.settingsFor(r)
 	v.RestartRequired = restart

@@ -592,6 +592,9 @@ func (s *Server) popularMovies(ctx context.Context, b *calendarBuild, movies *ca
 func (s *Server) movieCalendar(ctx context.Context, b *calendarBuild, t *calendarTitle, people []calendarPerson, q calendarQuery) []calendarEntry {
 	m, at, ok := s.movieRelease(ctx, t.tmdbID)
 	b.used(at, ok)
+	if m.Adult && db.AdultHidden(ctx) {
+		return nil
+	}
 	if !ok || m.Date < q.from.Format(time.DateOnly) || m.Date > q.to.Format(time.DateOnly) {
 		return nil
 	}
@@ -678,6 +681,11 @@ func (s *Server) addArrReleases(ctx context.Context, b *calendarBuild, people []
 		}
 		if found || !q.extended || !admin || date < q.from.Format(time.DateOnly) || date > q.to.Format(time.DateOnly) {
 			continue
+		}
+		if a.Kind == "movie" && a.TMDBID > 0 && db.AdultHidden(ctx) && s.TMDB.Enabled() {
+			if m, _, _ := s.movieRelease(ctx, a.TMDBID); m.Adult {
+				continue
+			}
 		}
 		e := calendarEntry{Kind: a.Kind, Date: date, AirAt: airAt, TMDBID: a.TMDBID, Source: a.Source, Overview: a.Overview,
 			Title: a.Title, SeasonNumber: a.SeasonNumber, EpisodeNumber: a.EpisodeNumber}
