@@ -518,8 +518,9 @@ private struct EpisodeShelf: View {
                                 .id(e.id)
                             }
                         }
-                        .padding(.horizontal, TV.gutter).padding(.vertical, 20)
+                        .padding(.vertical, 20)
                     }
+                    .contentMargins(.horizontal, TV.gutter, for: .scrollContent)
                     .scrollIndicators(.hidden).scrollClipDisabled()
                     .frame(height: 356)
                     .onAppear {
@@ -568,7 +569,7 @@ private struct NextCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Up next · \(next.episodeLabel)").font(.ui(26, .semibold)).foregroundStyle(Color.wrenEmberText)
                 Text(next.title).font(.heading(size: 36)).lineLimit(2)
-                HStack(spacing: 16) {
+                HStack(spacing: 24) {
                     PillButton(counts ? "Play in \(left)" : "Play", symbol: "play.fill", primary: true, first: takes, height: 76, action: play)
                     PillButton(counts ? "Not now" : "Watch credits", height: 76, action: stay)
                 }

@@ -1191,7 +1191,7 @@ final class PlayerModel {
         teardown()
         if let old { Task { await api.stopSession(old) } }
         itemId = next.id
-        subtitle = "\(next.episodeLabel) — \(next.title)"
+        subtitle = "\(next.episodeLabel) · \(next.title)"
         upNext = nil
         nextEpisode = nil
         dismissed = []

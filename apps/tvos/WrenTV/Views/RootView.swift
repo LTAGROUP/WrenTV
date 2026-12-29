@@ -26,6 +26,7 @@ struct RootView: View {
             ToastLayer()
         }
         .onChange(of: state.user?.id) { PageCache.clear() }
+        .onChange(of: state.playing != nil || state.playingLive != nil) { _, on in LastPress.playing = on }
         .onChange(of: phase) { _, now in
             if now == .active {
                 // Whoever picks the remote up hours later may be someone else.

@@ -313,8 +313,9 @@ private struct ChannelShelf: View {
                         .id(ch.id)
                     }
                 }
-                .padding(.horizontal, TV.gutter).padding(.vertical, 20)
+                .padding(.vertical, 20)
             }
+            .contentMargins(.horizontal, TV.gutter, for: .scrollContent)
             .scrollIndicators(.hidden).scrollClipDisabled()
             .frame(height: 288)
             .onAppear {

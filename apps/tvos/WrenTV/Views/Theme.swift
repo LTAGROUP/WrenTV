@@ -138,7 +138,7 @@ extension Item {
     /// What the player shows for this item.
     var playTarget: PlayTarget {
         PlayTarget(itemId: id, title: kind == "episode" ? (showTitle ?? title) : title,
-                   subtitle: kind == "episode" ? "\(episodeLabel) — \(title)" : nil)
+                   subtitle: kind == "episode" ? "\(episodeLabel) · \(title)" : nil)
     }
 
     /// "2019 · PG-13 · Drama · 2h 4m · ★ 7.9"

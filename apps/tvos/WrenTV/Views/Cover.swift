@@ -60,6 +60,22 @@ final class RemoteInput: NSObject, UIGestureRecognizerDelegate {
     nonisolated func gestureRecognizer(_ a: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool { true }
 }
 
+/// What was pressed last, outside menus and players: a player that closes gives
+/// the remote back there. Left alone, it lands on the menu.
+@MainActor enum LastPress {
+    private static var giveBack: (() -> Void)?
+    static var playing = false {
+        didSet {
+            guard oldValue, !playing else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(60))
+                if !playing { giveBack?() }
+            }
+        }
+    }
+    static func note(_ back: @escaping () -> Void) { if !playing { giveBack = back } }
+}
+
 private struct Presenter<Content: View>: UIViewControllerRepresentable {
     let shown: Bool
     let input: RemoteInput?
