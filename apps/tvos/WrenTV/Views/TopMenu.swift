@@ -203,11 +203,9 @@ private struct AccountMenu: View {
         .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 6)
         MenuDivider()
         if !state.profiles.list.isEmpty {
-            SwitchRow()
-            MenuDivider()
+            SwitchRow().padding(.bottom, 8)
             if let me, !me.kids {
                 MenuRow(me.main ? "Manage profiles" : "Edit my profile", symbol: "pencil") { state.profiles.page = me.main ? .manage : .edit(me.id) }
-                MenuDivider()
             }
         }
         MenuRow("Watchlist", symbol: "bookmark", first: state.profiles.list.isEmpty) { select(.watchlist) }
@@ -226,7 +224,6 @@ private struct AccountMenu: View {
             }
             .padding(.horizontal, 20).padding(.vertical, 10)
             if state.account != nil { MenuRow("Switch server", symbol: "server.rack") { state.switchServer() } }
-            MenuDivider()
             MenuRow("Sign out", symbol: "rectangle.portrait.and.arrow.right") { state.signOut() }
         }
     }

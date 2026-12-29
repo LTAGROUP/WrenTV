@@ -65,6 +65,7 @@ private struct MenuPanel: View {
     let menu: Menus.Open
     @State private var shown = false
     @State private var height: CGFloat = 0
+    @State private var open = false
 
     var body: some View {
         let center = menu.place == .center
@@ -75,7 +76,7 @@ private struct MenuPanel: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) { menu.content }
                         .padding(center ? 48 : 12)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in withTransaction(Transaction(animation: nil)) { height = h } }
                 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize)
@@ -85,6 +86,8 @@ private struct MenuPanel: View {
                 .overlay(shape.strokeBorder(.white.opacity(0.1), lineWidth: 2))
                 .clipShape(shape)
                 .shadow(color: .black.opacity(0.5), radius: 40, y: 20)
+                // The remote lands once the menu is its full height, or it opens scrolled.
+                .disabled(!open)
             }
             .ignoresSafeArea()
             .opacity(shown && height > 0 ? 1 : 0)
@@ -92,6 +95,11 @@ private struct MenuPanel: View {
             .animation(.wren(0.2), value: shown)
         }
         .onAppear { shown = true }
+        .task(id: height > 0) {
+            guard height > 0 else { return }
+            try? await Task.sleep(for: .milliseconds(50))
+            open = true
+        }
     }
 }
 
@@ -104,7 +112,7 @@ private struct MenuPlacing: Layout {
 
     func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let v = subviews.first else { return }
-        let edge: CGFloat = 48, gap: CGFloat = 18
+        let edge: CGFloat = 60, gap: CGFloat = 18
         let room: CGFloat = switch place {
         case .above: anchor.minY - gap - edge
         case .under: b.height - edge - anchor.maxY - gap
@@ -204,7 +212,7 @@ struct MenuRow: View {
                 if isNew { Text("New").font(.ui(22, .bold)).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 3).background(Color.wrenEmber, in: Capsule()) }
                 if let trailing { Text(trailing).font(.ui(26)).foregroundStyle(on ? Color.wrenInk.opacity(0.7) : .wrenMuted).lineLimit(1) }
             }
-            .padding(.horizontal, 20).padding(.vertical, 12)
+            .padding(.horizontal, 20).padding(.vertical, 10)
             .frame(minHeight: 78)
             .background(on ? Color.wrenCream : .clear, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
