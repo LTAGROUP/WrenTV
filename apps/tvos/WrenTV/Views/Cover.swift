@@ -71,8 +71,18 @@ final class RemoteInput: NSObject, UIGestureRecognizerDelegate {
         didSet {
             guard oldValue, !playing else { return }
             Task {
-                try? await Task.sleep(for: .milliseconds(60))
-                if !playing { (giveBack ?? nowhere)?() }
+                guard ApplePlayerChoice.on else {
+                    try? await Task.sleep(for: .milliseconds(60))
+                    if !playing { (giveBack ?? nowhere)?() }
+                    return
+                }
+                // Apple's takes its time sliding away, and until it has nothing under it can have the remote.
+                for _ in 0..<20 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    if playing || on != nil { return }
+                    giveBack?()
+                }
+                nowhere?()
             }
         }
     }
@@ -135,7 +145,8 @@ private struct Presenter<Content: View>: UIViewControllerRepresentable {
             guard let c = cover else { return }
             cover = nil
             c.leaving = true
-            DispatchQueue.main.async { if c.presentingViewController != nil { c.dismiss(animated: false) } }
+            // From underneath: asked itself, it only closes what it has on top (Apple's Skip Intro).
+            DispatchQueue.main.async { c.presentingViewController?.dismiss(animated: false) }
         }
 
         override func viewDidAppear(_ animated: Bool) {
