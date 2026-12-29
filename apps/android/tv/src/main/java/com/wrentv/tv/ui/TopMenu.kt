@@ -98,15 +98,16 @@ fun TopMenu(state: AppState, nav: Navigator, page: FocusRequester) {
     ) {
         Row(Modifier.fillMaxWidth().padding(start = PageGutter, end = PageGutter, top = 14.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
             Lockup(27.dp, Modifier.padding(end = 14.dp))
-            // Many libraries don't all fit: the row scrolls to the focused one.
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                tabs.forEach { (r, label) -> MenuTab(label, nav.tab == r, { nav.select(r) }, if (nav.tab == r) Modifier.focusRequester(current) else Modifier) }
-            }
+            // First, so it's one press from Home, where the app opens.
             Press({ nav.select(Route.Search) }, if (nav.tab == Route.Search) Modifier.focusRequester(current) else Modifier, label = "Search", ring = false, grow = 1.06f) { focused ->
                 val on = nav.tab == Route.Search
                 Box(Modifier.size(38.dp).background(if (focused) Wren.cream else if (on) Wren.ember.copy(alpha = 0.22f) else Color.Transparent, CircleShape), contentAlignment = Alignment.Center) {
                     Symbol(Icons.Rounded.Search, 23.dp, if (focused) Wren.ink else if (on) Wren.emberText else Wren.cream.copy(alpha = 0.85f))
                 }
+            }
+            // Many libraries don't all fit: the row scrolls to the focused one.
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                tabs.forEach { (r, label) -> MenuTab(label, nav.tab == r, { nav.select(r) }, if (nav.tab == r) Modifier.focusRequester(current) else Modifier) }
             }
             AccountButton(state, nav, Modifier.padding(start = 10.dp).then(if (account) Modifier.focusRequester(current) else Modifier))
         }
