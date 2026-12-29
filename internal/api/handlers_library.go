@@ -55,13 +55,14 @@ func (s *Server) handleLibraries(w http.ResponseWriter, r *http.Request) {
 }
 
 // hidePaths takes the server's folder paths out of libraries sent to anyone
-// but an admin.
+// but an admin. The list is empty rather than null: released Apple apps need
+// one, and drop a library without it.
 func hidePaths(p *auth.Principal, libs []*db.Library) {
 	if p.IsAdmin() {
 		return
 	}
 	for _, l := range libs {
-		l.Paths = nil
+		l.Paths = []string{}
 	}
 }
 

@@ -7,6 +7,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +26,66 @@ func TestPlaylistKeepsPlayersBehindTheNewestVideo(t *testing.T) {
 	}
 	if got := string(cushioned([]byte("half"))); got != "half" {
 		t.Errorf("not a playlist: %q", got)
+	}
+}
+
+func TestPlaylistDoesNotOpenWithDiscontinuities(t *testing.T) {
+	const brk = "#EXT-X-DISCONTINUITY\n"
+	head := func(seq string) string {
+		return "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:" + seq + "\n"
+	}
+	const ind = "#EXT-X-INDEPENDENT-SEGMENTS\n"
+	seg := func(n string) string { return "#EXTINF:2.000000,\nseg0000" + n + ".ts\n" }
+	for _, c := range []struct{ name, in, want string }{
+		// What ffmpeg writes for discont_start with append_list.
+		{"start", head("0") + brk + ind + brk + seg("0") + seg("1"), head("0") + ind + seg("0") + seg("1")},
+		{"restart between segments", head("0") + brk + ind + brk + seg("0") + brk + seg("1"), head("0") + ind + seg("0") + brk + seg("1")},
+		{"restart moved to the front", head("4") + ind + brk + seg("4"), head("4") + ind + brk + seg("4")},
+		{"two moved to the front", head("4") + brk + ind + brk + seg("4"), head("4") + ind + brk + seg("4")},
+		{"numbered", head("0") + "#EXT-X-DISCONTINUITY-SEQUENCE:0\n" + brk + ind + brk + seg("0"), head("0") + "#EXT-X-DISCONTINUITY-SEQUENCE:2\n" + ind + seg("0")},
+		{"none", head("0") + ind + seg("0"), head("0") + ind + seg("0")},
+		{"no segments", "#EXTM3U\n", "#EXTM3U\n"},
+	} {
+		if got := string(withoutLeadingBreaks([]byte(c.in))); got != c.want {
+			t.Errorf("%s:\n%s", c.name, got)
+		}
+	}
+}
+
+// A served channel, with a stand-in for ffmpeg that writes the playlist the
+// real one does.
+func TestServedPlaylistDoesNotOpenWithDiscontinuities(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell")
+	}
+	dir := t.TempDir()
+	ffmpeg := filepath.Join(dir, "ffmpeg")
+	script := `#!/bin/sh
+for last; do :; done
+printf '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-DISCONTINUITY\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-DISCONTINUITY\n#EXTINF:2.0,\nseg00000.ts\n' > "$last.new"
+mv "$last.new" "$last"
+cat >/dev/null
+`
+	if err := os.WriteFile(ffmpeg, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(packets(1, 4))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer up.Close()
+	s := testService(&Channel{ID: "c", Name: "One", URL: up.URL + "/one.ts", Source: "a"})
+	s.FFmpeg, s.dir = ffmpeg, dir
+	x, err := s.Play(context.Background(), "u", "c", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	w := httptest.NewRecorder()
+	x.ServeHTTP(w, httptest.NewRequest("GET", "/", nil), "hls/index.m3u8")
+	if got := w.Body.String(); w.Code != 200 || !strings.Contains(got, "seg00000.ts") || strings.Contains(got, discontinuity) {
+		t.Errorf("status %d:\n%s", w.Code, got)
 	}
 }
 

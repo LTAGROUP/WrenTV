@@ -59,6 +59,56 @@ func cushioned(playlist []byte) []byte {
 	return append(append(head, tags...), playlist[len(head):]...)
 }
 
+const discontinuity = "#EXT-X-DISCONTINUITY"
+
+var (
+	discontinuitySequence = regexp.MustCompile(`(?m)^` + discontinuity + `-SEQUENCE:(\d+)`)
+	channelStart          = regexp.MustCompile(`(?m)^#EXT-X-MEDIA-SEQUENCE:0\s*$`)
+)
+
+// withoutLeadingBreaks tidies the discontinuities before the first segment.
+// ffmpeg opens a channel with two, one for discont_start and one for
+// append_list, which Apple's players may refuse. At the start of the channel
+// there is nothing to break from, so none stay; later on, one that has moved up
+// to the front still tells a player that's behind about a restart.
+func withoutLeadingBreaks(playlist []byte) []byte {
+	var head []byte
+	breaks, rest := 0, playlist
+	for len(rest) > 0 {
+		line := rest
+		if i := bytes.IndexByte(rest, '\n'); i >= 0 {
+			line = rest[:i+1]
+		}
+		text := bytes.TrimSpace(line)
+		if bytes.HasPrefix(text, []byte("#EXTINF")) || (len(text) > 0 && text[0] != '#') {
+			break // the first segment
+		}
+		if string(text) == discontinuity {
+			breaks++
+		} else {
+			head = append(head, line...)
+		}
+		rest = rest[len(line):]
+	}
+	keep := 1
+	if channelStart.Match(head) {
+		keep = 0
+	}
+	if breaks <= keep {
+		return playlist
+	}
+	// An ffmpeg that numbers its discontinuities counted the dropped ones too.
+	if m := discontinuitySequence.FindSubmatchIndex(head); m != nil {
+		if n, err := strconv.Atoi(string(head[m[2]:m[3]])); err == nil {
+			head = append(strconv.AppendInt(head[:m[2]:m[2]], int64(n+breaks-keep), 10), head[m[3]:]...)
+		}
+	}
+	if keep == 1 {
+		head = append(head, discontinuity+"\n"...)
+	}
+	return append(head, rest...)
+}
+
 var segName = regexp.MustCompile(`^seg\d+\.ts$`)
 
 // start runs ffmpeg for the session's lifetime, starting it again if it
@@ -183,7 +233,7 @@ func (m *remuxer) serve(ctx context.Context, x *Session, w http.ResponseWriter, 
 		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(cushioned(body))
+		_, _ = w.Write(cushioned(withoutLeadingBreaks(body)))
 	case segName.MatchString(name):
 		w.Header().Set("Content-Type", "video/mp2t")
 		http.ServeFile(w, r, filepath.Join(m.dir, name))

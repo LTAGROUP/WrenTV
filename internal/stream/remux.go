@@ -535,12 +535,27 @@ func splitFragment(src, initPath, segPath string, fix func([]byte) error) error 
 	return writeAtomic(segPath, b[initEnd:])
 }
 
+// writeAtomic puts a whole file in place at once. Each call has a temporary
+// file of its own, since two segments can both be writing the init.
 func writeAtomic(path string, b []byte) error {
-	tmp := path + ".part"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.part")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, err = f.Write(b)
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o644) // CreateTemp's are private
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }
 
 func fmtTS(t float64) string { return strconv.FormatFloat(t, 'f', 3, 64) }
