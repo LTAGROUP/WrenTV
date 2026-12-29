@@ -252,7 +252,7 @@ struct ProfilePages: View {
         let mainProfile = state.profiles.main, manages = state.profiles.canManage
         return HStack(alignment: .center, spacing: 110) {
             VStack(spacing: 24) {
-                Press(name: draft.avatar == Monster.egg ? "Pick a monster" : "Change monster", first: draft.isNew, action: { go(.pick) }) { on in
+                Press(name: draft.avatar == Monster.egg ? "Pick a monster" : "Change monster", first: true, action: { go(.pick) }) { on in
                     VStack(spacing: 24) {
                         ProfileFace(avatar: draft.avatar, color: draft.color, name: draft.name, size: 340, blinks: true)
                             .overlay(Circle().strokeBorder(Color.wrenCream, lineWidth: 8).padding(-16).opacity(on ? 1 : 0))
@@ -290,7 +290,11 @@ struct ProfilePages: View {
                 HStack(spacing: 24) {
                     PillButton(draft.isNew ? "Create" : "Save", primary: true, busy: busy, action: save).disabled(busy || !draft.named)
                     PillButton("Cancel", action: back)
-                    if manages, !draft.main, !draft.isNew { PillButton("Delete profile", danger: true, action: askDelete) }
+                    if manages, !draft.main, !draft.isNew {
+                        // At the far end: Down from the list lands on what's nearest its middle.
+                        Spacer()
+                        PillButton("Delete profile", danger: true, action: askDelete)
+                    }
                 }
                 .padding(.top, 34).focusSection()
                 problem
