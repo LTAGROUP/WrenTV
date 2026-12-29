@@ -943,8 +943,9 @@ private fun Faces(
 private fun FaceCell(name: String, detail: String?, size: Dp, modifier: Modifier, onClick: () -> Unit, face: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
     Press(onClick, modifier, RoundedCornerShape(size / 2, size / 2, 16.dp, 16.dp), ring = false, grow = 1.08f) { focused ->
         Column(Modifier.width(size + if (tv) 14.dp else 0.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            // The ring goes round the face alone, not the name.
-            Box(Modifier.size(size + if (tv) 14.dp else 0.dp).then(if (focused) Modifier.border(3.dp, Wren.cream, CircleShape) else Modifier), contentAlignment = Alignment.Center) {
+            // The ring goes round the face alone, not the name, and behind the badge on its corner.
+            Box(Modifier.size(size + if (tv) 14.dp else 0.dp), contentAlignment = Alignment.Center) {
+                if (focused) Box(Modifier.matchParentSize().border(3.dp, Wren.cream, CircleShape))
                 Box(Modifier.size(size), content = face)
             }
             Words(name, body, Modifier.padding(top = if (tv) 6.dp else 11.dp), weight = FontWeight.SemiBold, color = if (focused || !tv) Wren.cream else Wren.cream.copy(alpha = 0.75f), lines = 1, align = TextAlign.Center)
