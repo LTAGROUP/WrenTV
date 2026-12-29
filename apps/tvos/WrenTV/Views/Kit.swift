@@ -19,6 +19,8 @@ struct Press<Label: View>: View {
     var name: String?
     /// Takes the remote as it appears.
     var first = false
+    /// Takes the remote each time this goes up. Asking from in here works on something only just switched on; from outside it doesn't.
+    var pull = 0
     var hold: ((CGRect) -> Void)?
     var onFocus: ((Bool) -> Void)?
     let action: () -> Void
@@ -56,6 +58,7 @@ struct Press<Label: View>: View {
             .onChange(of: first && enabled, initial: true) { _, now in
                 if now, !landed { landed = true; focused = true }
             }
+            .onChange(of: pull) { _, n in if n > 0 { focused = true } }
             .modifier(Named(name: name, action: action))
     }
 

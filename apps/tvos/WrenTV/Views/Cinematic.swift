@@ -102,7 +102,7 @@ struct CinematicPage<Rows: View, Pills: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 ZStack(alignment: .bottomLeading) {
                     if home {
-                        HomeHero(slides: slides).opacity(tall ? 1 : 0.011)
+                        HomeHero(slides: slides, shown: tall)
                     }
                     if !tall {
                         VStack(alignment: .leading, spacing: 22) {
@@ -260,6 +260,8 @@ private struct HomeHero: View {
     @Environment(AppState.self) private var state
     @Environment(Ambient.self) private var ambient
     let slides: [HeroEntry]
+    /// Not while a row has the remote. Its buttons stay, unseen, for the remote to come back up to.
+    let shown: Bool
     @State private var index = 0
     @State private var fill: CGFloat = 0
 
@@ -271,7 +273,8 @@ private struct HomeHero: View {
                     .id(entry.id)
                     .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 28)).animation(.wren(0.55)), removal: .opacity.animation(.easeOut(duration: 0.2))))
             }
-            HeroActions(entry: entry).padding(.top, 30)
+            .opacity(shown ? 1 : 0)
+            HeroActions(entry: entry).opacity(shown ? 1 : 0.011).padding(.top, 30)
             if slides.count > 1 {
                 HStack(spacing: 14) {
                     ForEach(slides.indices, id: \.self) { i in
@@ -280,6 +283,7 @@ private struct HomeHero: View {
                     }
                 }
                 .padding(.top, 34)
+                .opacity(shown ? 1 : 0)
                 .accessibilityHidden(true)
             }
         }

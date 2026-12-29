@@ -12,7 +12,7 @@ struct MainView: View {
 
     var body: some View {
         let root = router.path.isEmpty
-        let menu = root && chrome.atTop
+        let menu = root && (chrome.atTop || chrome.inMenu || chrome.calling)
         ZStack(alignment: .top) {
             NavigationStack(path: $router.path) {
                 PageRoot(tab: tab)
@@ -20,12 +20,15 @@ struct MainView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .focusSection()
                     // Back on a page goes up to the menu; from there, to Home, and then out.
-                    .onExitCommand { menuCalls += 1; chrome.toTop += 1; chrome.atTop = true }
+                    .onExitCommand { chrome.calling = true; menuCalls += 1 }
                     .destinations()
             }
+            // Nothing on the page can hold on to the remote while the menu takes it.
+            .disabled(chrome.calling)
             if root {
                 TopMenu(tab: $tab, select: select)
-                    .environment(\.menuCalls, menuCalls)
+                    // Back makes a new one: one that was switched off won't take the remote again.
+                    .id(menuCalls)
                     .opacity(menu ? 1 : 0)
                     .disabled(!menu || chrome.landing)
                     .animation(.wren(0.25), value: menu)

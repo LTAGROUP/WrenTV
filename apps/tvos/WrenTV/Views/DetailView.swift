@@ -96,7 +96,8 @@ struct DetailView: View {
         }
         .padding(.horizontal, TV.gutter).padding(.top, 80)
         .frame(maxWidth: .infinity, minHeight: 900, alignment: .bottomLeading)
-        .opacity(settled ? 1 : 0)
+        // Not quite nothing, so Play can take the remote already.
+        .opacity(settled ? 1 : 0.011)
         .animation(.easeOut(duration: 0.24), value: settled)
         .focusSection()
         .onFocusChange { if $0 { withAnimation(.wren(0.35)) { position.scrollTo(edge: .top) } } }

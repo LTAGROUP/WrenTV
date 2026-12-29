@@ -13,6 +13,8 @@ final class Chrome {
     var atTop = true
     /// The menu has the remote.
     var inMenu = false
+    /// Back was pressed on a page, wherever it was: the menu shows, to take the remote.
+    var calling = false
     /// The remote is meant to land on the page, not the menu: at the start.
     var landing = true
     /// Counts the times the menu took the remote, for pages to go back to their top.
@@ -46,6 +48,10 @@ struct TopMenu: View {
     @Binding var tab: Tab
     let select: (Tab) -> Void
     @FocusState private var focus: Spot?
+    /// Something here really has the remote, rather than having been asked to take it.
+    @State private var held = false
+    /// Counts the tries at taking the remote from a page.
+    @State private var pull = 0
 
     private enum Spot: Hashable { case tab(Tab), account }
 
@@ -109,20 +115,22 @@ struct TopMenu: View {
             // Coming up from the page lands on its own name, whichever is nearest.
             if new != current { focus = current }
         }
-        .onChange(of: menuCalls) { focus = current }
+        .task {
+            // Made by Back on a page, to take the remote from it.
+            guard chrome.calling else { return }
+            for _ in 0..<20 where !held {
+                try? await Task.sleep(for: .milliseconds(50))
+                pull += 1
+            }
+            chrome.calling = false
+        }
         .onExitCommand(perform: tab == .home ? nil : { select(.home); focus = .tab(.home) })
     }
 
-    /// Asked for by Back on a page.
-    @Environment(\.menuCalls) private var menuCalls
-
     private func item(_ s: Spot, name: String, @ViewBuilder label: @escaping (Bool) -> some View, action: @escaping () -> Void) -> some View {
-        Press(grow: s == .account || s == .tab(.search) ? 1.06 : 1, name: name, action: action, label: label).focused($focus, equals: s)
+        let here = s == (tab == .settings ? .account : .tab(tab))
+        return Press(grow: s == .account || s == .tab(.search) ? 1.06 : 1, name: name, first: here && chrome.calling, pull: here ? pull : 0, onFocus: { held = $0 }, action: action, label: label).focused($focus, equals: s)
     }
-}
-
-extension EnvironmentValues {
-    @Entry var menuCalls = 0
 }
 
 private struct MenuTab: View {
