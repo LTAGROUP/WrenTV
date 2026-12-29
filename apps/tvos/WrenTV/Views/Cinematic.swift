@@ -72,8 +72,6 @@ enum Cinematic {
     /// Short enough that a focused row of posters, captions and all, fits on screen.
     static var hero: CGFloat { min(1080 * 0.47, 1080 - 80 - poster * 1.5 - 112) }
     static let home: CGFloat = 1080 * 0.72
-    /// Large posters leave the hero less room, so it says less to stay clear of the menu.
-    static var short: Bool { hero < 430 }
     /// Posters across the screen.
     static var columns: Int { max(1, Int((1920 - TV.gutter * 2 + TV.gap) / (poster + TV.gap))) }
 }
@@ -115,7 +113,8 @@ struct CinematicPage<Rows: View, Pills: View>: View {
                         .animation(.easeOut(duration: 0.2), value: entry?.id)
                     }
                 }
-                .padding(.horizontal, TV.gutter).padding(.bottom, tall ? 36 : 20)
+                // Clear of the menu over it.
+                .padding(.horizontal, TV.gutter).padding(.top, tall ? 0 : 116).padding(.bottom, tall ? 36 : 20)
                 .frame(width: 1920, height: tall ? Cinematic.home : Cinematic.hero, alignment: .bottomLeading)
                 .focusSection()
                 ScrollViewReader { proxy in
@@ -207,25 +206,35 @@ struct HeroText: View {
     var label: String?
     var big = false
 
+    /// Large posters and filters leave it less room, so it says less.
     var body: some View {
         if let e = entry {
-            let short = !big && Cinematic.short
-            VStack(alignment: .leading, spacing: 0) {
-                if let s = e.studio { StudioLogo(studio: s, width: 300).clipShape(RoundedRectangle(cornerRadius: 24)).padding(.bottom, 24) }
-                if let label, !short { Text(label.uppercased()).font(.heading(size: 23)).foregroundStyle(.white.opacity(0.7)).padding(.bottom, big ? 20 : 14) }
-                if let logo = e.logo ?? e.tmdb.flatMap({ state.logos[$0] }) {
-                    RemoteImage(url: state.api?.imageURL(logo, size: "w500"), contentMode: .fit)
-                        .frame(width: big ? 640 : 528, height: big ? 196 : short ? 92 : 132, alignment: .bottomLeading)
-                        .accessibilityLabel(e.title)
-                } else {
-                    Text(e.title).font(.heading(size: big ? 84 : 64)).foregroundStyle(Color.wrenCream).lineLimit(big ? 2 : 1).minimumScaleFactor(0.7)
+            if big { words(e, short: false, label: label) } else {
+                ViewThatFits(in: .vertical) {
+                    words(e, short: false, label: label)
+                    words(e, short: true, label: label)
+                    words(e, short: true, label: nil)
                 }
-                if !e.meta.isEmpty { Text(e.meta).font(.ui(29)).foregroundStyle(Color.wrenCream.opacity(0.8)).lineLimit(1).padding(.top, big ? 20 : 16) }
-                if let o = e.overview, !o.isEmpty { Text(o).font(.ui(29)).foregroundStyle(Color.wrenCream.opacity(0.88)).lineLimit(short ? 1 : 2).padding(.top, 14) }
             }
-            .shadow(color: .black.opacity(0.35), radius: 14)
-            .frame(width: 1080, alignment: .leading)
         }
+    }
+
+    private func words(_ e: HeroEntry, short: Bool, label: String?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let s = e.studio { StudioLogo(studio: s, width: 300).clipShape(RoundedRectangle(cornerRadius: 24)).padding(.bottom, 24) }
+            if let label { Text(label.uppercased()).font(.heading(size: 23)).foregroundStyle(.white.opacity(0.7)).padding(.bottom, big ? 20 : 14) }
+            if let logo = e.logo ?? e.tmdb.flatMap({ state.logos[$0] }) {
+                RemoteImage(url: state.api?.imageURL(logo, size: "w500"), contentMode: .fit)
+                    .frame(width: big ? 640 : 528, height: big ? 196 : short ? 92 : 132, alignment: .bottomLeading)
+                    .accessibilityLabel(e.title)
+            } else {
+                Text(e.title).font(.heading(size: big ? 84 : 64)).foregroundStyle(Color.wrenCream).lineLimit(big ? 2 : 1).minimumScaleFactor(0.7)
+            }
+            if !e.meta.isEmpty { Text(e.meta).font(.ui(29)).foregroundStyle(Color.wrenCream.opacity(0.8)).lineLimit(1).padding(.top, big ? 20 : 16) }
+            if let o = e.overview, !o.isEmpty { Text(o).font(.ui(29)).foregroundStyle(Color.wrenCream.opacity(0.88)).lineLimit(short ? 1 : 2).padding(.top, 14) }
+        }
+        .shadow(color: .black.opacity(0.35), radius: 14)
+        .frame(width: 1080, alignment: .leading)
     }
 }
 
