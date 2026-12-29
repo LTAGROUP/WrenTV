@@ -285,6 +285,7 @@ h3.group { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 
 .src-facts { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; } .bad-text { color: var(--bad); }
 .src-acts { display: flex; align-items: center; gap: 6px; flex: none; }
 .src-add { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); } .src-add h3 { font-size: 15px; font-weight: 650; margin-bottom: 12px; }
+.src-rights { margin-top: 16px; font-size: 12.5px; line-height: 1.5; color: var(--muted); max-width: 76ch; }
 .src-form { display: grid; gap: 14px; } .src-form .field.row { border-top: 0; padding: 0; }
 .src-form .fields, .drawer .fields.two { align-items: end; }
 .src-ttl { display: flex; align-items: flex-end; gap: 10px; margin-top: 18px; } .src-ttl .field { flex: 1; min-width: 0; }

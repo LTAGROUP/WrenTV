@@ -78,7 +78,7 @@ func ParseAddon(name, raw string) (Addon, error) {
 	return Addon{Name: name, BaseURL: strings.TrimRight(u.String(), "/")}, nil
 }
 
-// addonGuard shares cooldowns per addon: one 429 from Torrentio pauses every
+// addonGuard shares cooldowns per addon: one 429 from an addon pauses every
 // search against it instead of each lookup repeating the request.
 var addonGuards = struct {
 	sync.Mutex
@@ -310,8 +310,8 @@ func releaseFrom(s addonStream, addon string) (Release, bool) {
 		}
 		hash = ""
 	}
-	// Torrentio's title starts with the torrent name; Comet's description
-	// starts with the file name behind an emoji.
+	// Some addons' titles start with the torrent name; others' descriptions
+	// start with the file name behind an emoji.
 	name := cleanName(firstLine(s.Title))
 	if name == "" {
 		name = cleanName(firstLine(s.Description))
@@ -351,8 +351,8 @@ func releaseFrom(s addonStream, addon string) (Release, bool) {
 }
 
 // uncachedRE matches how addons without streamData mark a link that would
-// start a debrid download: Torrentio's "[RD download]", Comet's "[RD⬇️]",
-// MediaFusion's "⏳" and plain "uncached".
+// start a debrid download: "[RD download]", "[RD⬇️]", "⏳" and plain
+// "uncached".
 var uncachedRE = regexp.MustCompile(`(?i)\[[a-z]{0,4}\s*(download|⬇)|⏳|\buncached\b`)
 
 var usenetRE = regexp.MustCompile(`(?i)\b(usenet|nzb|easynews)\b|📰`)

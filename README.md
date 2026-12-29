@@ -34,8 +34,8 @@ Wren TV accounts for Plex-style sharing and automatic remote access. Open source
   for a face. Add a PIN, or make a kids' profile with a highest rating. On the Mac now, with iPhone and iPad next.
 - **Live TV.** Add an M3U playlist, an Xtream login or a Stremio addon for a channel guide, favorites, and what's on now.
 - **Fast scans.** New episodes show up in seconds, and metadata fills in while you browse.
-- **Optional debrid streaming.** With TorBox, AllDebrid or Real-Debrid, search any movie or show and play it
-  Stremio-style, with per-user limits.
+- **Bring your own accounts.** Connect your own Usenet or debrid account (TorBox, AllDebrid or Real-Debrid) to play
+  files you have the rights to, with per-user limits. No sources are included.
 - **Playback that keeps going.** Films carry on through a server restart, a crashed converter or a dead source. Every
   play is recorded, so when something did go wrong you can see why.
 - **A console for the owner.** Who's watching, server health, sources, viewers, release rules, cache, a release
@@ -201,9 +201,7 @@ streaming:
   alldebrid_key: ""
   realdebrid_key: ""
   provider_order: [torbox, alldebrid, realdebrid]
-  addons:
-    - { name: torrentio, url: "https://torrentio.strem.fun/manifest.json", enabled: true }
-    - { name: comet, url: "https://comet.feels.legal/manifest.json", enabled: true }
+  addons: []                   # none included; add your own as { name: …, url: "https://…/manifest.json", enabled: true }
   qualities: [2160p, 1080p]    # a stream is saved for each
   max_size_gb: { 2160p: 0, 1080p: 0 } # per file; 0 = any size
   prefetch: true               # find the rest of the season in the background
@@ -244,7 +242,16 @@ Environment overrides: `WRENTV_DATA_DIR`, `WRENTV_LISTEN`, `WRENTV_SERVER_NAME`,
 
 ## Streaming
 
-Turn it on under **Sources** in the console, add a debrid API key, and keep at least one addon. You can add more than
+Streaming is off until you turn it on, and Wren TV comes with no sources: no addons, indexers or accounts are included
+or suggested. You connect your own, to play files you have the rights to.
+
+> [!IMPORTANT]
+> Search shows titles from [TMDB](https://www.themoviedb.org/), a public catalog of movies and shows. A title appearing
+> there doesn't mean it's available, or that you may stream or download it. Wren TV can't tell what your sources return
+> is licensed for. You're responsible for the sources you connect and for only using content you have the rights to.
+
+Turn it on under **Sources** in the console, then add a debrid API key and a Stremio addon, or a Usenet server and an
+indexer. A debrid service plays releases but doesn't look for them, so it needs an addon too. You can add more than
 one debrid account, news server, indexer or addon: the server watches how each one is doing and moves to the next when
 one fails. **Releases** decides which version plays (qualities, sizes, words to skip or prefer, profiles per viewer),
 and lets you pin or block a release.

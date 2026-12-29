@@ -986,7 +986,7 @@ func CheckUsenet(ctx context.Context, servers []config.NewsServerConfig, indexer
 		}
 	}
 	if n == 0 {
-		return errors.New("add an indexer, such as NZBGeek")
+		return errors.New("add a Newznab indexer")
 	}
 	return nil
 }

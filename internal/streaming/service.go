@@ -1,7 +1,7 @@
 // Package streaming lets a server act as a shared Stremio-style client.
 //
 // Any movie or show can be searched and played. When a title is played the
-// server asks its Stremio addons (Torrentio, Comet, …) for releases and its
+// server asks its Stremio addons for releases and its
 // Newznab indexers for Usenet posts, keeps the torrents already cached on the
 // owner's debrid accounts (TorBox, AllDebrid, Real-Debrid) and the posts
 // still complete on the owner's news servers, and stores the best few per

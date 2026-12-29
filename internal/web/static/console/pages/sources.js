@@ -105,7 +105,7 @@ function Fields({ kind, provider, v, set, card }) {
       ${kind === 'usenet' && html`<${Field} label="Server address" hint="For example news.provider.com"><${Input} ...${bind('host')} autocomplete="off" spellcheck="false" /></${Field}>
         <${Field} label="Username"><${Input} ...${bind('username')} autocomplete="off" /></${Field}>
         <${Field} label="Password"><${Secret} saved=${saved?.secretSet} ...${bind('password')} /></${Field}>`}
-      ${kind === 'indexer' && html`${link('Address', 'The API address from your indexer, such as NZBGeek', 'https://api.nzbgeek.info')}
+      ${kind === 'indexer' && html`${link('Address', 'The API address from your indexer\'s own page', 'https://api.indexer.example')}
         <${Field} label="API key"><${Secret} saved=${saved?.secretSet} ...${bind('key')} /></${Field}>`}
       ${kind === 'addon' && link('Addon link', 'The manifest link from the addon\'s own page', 'https://…/manifest.json')}
       ${kind === 'livetv' && html`<${Field} label="Kind"><${Segmented} label="Kind of playlist" value=${v.type} onChange=${(x) => set('type', x)} options=${[['m3u', 'M3U link'], ['xtream', 'Xtream login'], ['stremio', 'Stremio addon']]} /></${Field}>
@@ -160,7 +160,8 @@ function AddSource({ kinds, cards, onAdded }) {
     <${Tiles}>${tiles.map((t) => { const has = cards.filter((c) => (t.kind === 'debrid' ? c.id === 'debrid:' + t.id : c.kind === t.kind)).length;
       return html`<${Tile} key=${t.id} id=${t.id} name=${t.name} note=${has && t.kind !== 'debrid' ? `${has} added` : null} connected=${t.kind === 'debrid' && has > 0} on=${chosen === t.id} onClick=${() => setChosen(chosen === t.id ? '' : t.id)} />`; })}</${Tiles}>
     ${tile && html`<div class="src-add"><h3>${cards.some((c) => c.id === 'debrid:' + tile.id) ? `Replace the ${tile.name} key` : tile.connect || `Connect ${tile.name}`}</h3>
-      <${SourceForm} key=${tile.id} kind=${tile.kind} provider=${tile.kind === 'debrid' ? tile.id : null} label="Connect" onDone=${() => { setChosen(''); onAdded(); }} /></div>`}</${Panel}>`;
+      <${SourceForm} key=${tile.id} kind=${tile.kind} provider=${tile.kind === 'debrid' ? tile.id : null} label="Connect" onDone=${() => { setChosen(''); onAdded(); }} /></div>`}
+    <p class="src-rights">Wren TV comes with no sources. Search shows titles from TMDB, a public catalog, so finding one there doesn't mean you may stream or download it. Wren TV can't tell what your sources return is licensed for: you're responsible for only using content you have the rights to.</p></${Panel}>`;
 }
 
 // ---------- one source ----------
@@ -297,8 +298,9 @@ function Streaming({ settings, save, cards }) {
   const usenet = cards.some((c) => c.kind === 'usenet' && c.enabled) && cards.some((c) => c.kind === 'indexer' && c.enabled && c.configured);
   const trouble = !st.enabled ? null : !settings.tmdbKeySet ? ['Streaming needs a TMDB key to find titles.', html`<${Btn} small href="/settings">Add the key</${Btn}>`]
     : !usenet && keyless && cards.some((c) => c.kind === 'usenet') ? [`Usenet is off: ${keyless.name} needs its API key.`, null]
-    : !st.active ? ['Nothing can play yet. Add a debrid service, a Stremio addon, or a Usenet server with an indexer.', null] : null;
-  return html`<${Panel}><${Field} row label="Streaming" hint=${st.enabled ? 'Everyone allowed can search for and play any movie or show. Only the link is saved, not the video.' : 'Off. People only see the files in your libraries.'}><${Toggle} label="Streaming" value=${st.enabled} onChange=${flip} /></${Field}></${Panel}>
+    : !st.active ? ['Nothing can play yet. Add a debrid service, a Stremio addon, or a Usenet server with an indexer.', null]
+    : !usenet && !cards.some((c) => c.kind === 'addon' && c.enabled) ? ['Your debrid service plays releases but doesn\'t look for them. To find new ones, add a Stremio addon, or a Usenet server with an indexer.', null] : null;
+  return html`<${Panel}><${Field} row label="Streaming" hint=${st.enabled ? 'Everyone allowed can search the TMDB catalog and play what your sources have. Only the link is saved, not the video.' : 'Off. People only see the files in your libraries.'}><${Toggle} label="Streaming" value=${st.enabled} onChange=${flip} /></${Field}></${Panel}>
     ${trouble && html`<${Note} tone="warn" action=${trouble[1]}>${trouble[0]}</${Note}>`}`;
 }
 

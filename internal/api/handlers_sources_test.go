@@ -79,7 +79,7 @@ func TestSourcesAndReleases(t *testing.T) {
 	call("DELETE", "/api/admin/sources/indexer:uno", "", http.StatusNoContent)
 	var cards []sourceCard
 	_ = json.Unmarshal([]byte(call("GET", "/api/admin/sources", "", 200)), &cards)
-	if len(cards) != 8 { // three debrid services, the two default addons and three added
+	if len(cards) != 6 { // three debrid services and three added
 		t.Fatalf("%d cards: %+v", len(cards), cards)
 	}
 	call("GET", "/api/admin/sources/stats?days=7", "", 200)

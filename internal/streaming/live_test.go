@@ -4,15 +4,22 @@ package streaming
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
 
-// go test -tags live -run Live ./internal/streaming
+// Asks the addons in WRENTV_LIVE_ADDONS (manifest links, comma-separated):
+// WRENTV_LIVE_ADDONS=… go test -tags live -run Live ./internal/streaming
 func TestLiveAddons(t *testing.T) {
+	links := os.Getenv("WRENTV_LIVE_ADDONS")
+	if links == "" {
+		t.Skip("set WRENTV_LIVE_ADDONS to the manifest links to try")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	for _, raw := range []string{"https://torrentio.strem.fun/manifest.json", "https://comet.feels.legal/manifest.json"} {
+	for _, raw := range strings.Split(links, ",") {
 		a, _ := ParseAddon("", raw)
 		name, err := Manifest(ctx, a)
 		t.Logf("manifest %s: %q %v", a.BaseURL, name, err)

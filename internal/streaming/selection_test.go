@@ -124,12 +124,12 @@ func TestPickFile(t *testing.T) {
 	}
 }
 
-func TestReleaseFromTorrentio(t *testing.T) {
+func TestReleaseFromAddon(t *testing.T) {
 	var s addonStream
-	_ = json.Unmarshal([]byte(`{"name":"Torrentio\n4k DV","title":"Dune.Part.Two.2024.2160p.WEB-DL.DV\n👤 152 💾 21.4 GB ⚙️ ThePirateBay",
+	_ = json.Unmarshal([]byte(`{"name":"Addon\n4k DV","title":"Dune.Part.Two.2024.2160p.WEB-DL.DV\n👤 152 💾 21.4 GB ⚙️ Tracker",
 		"infoHash":"0123456789ABCDEF0123456789abcdef01234567","fileIdx":3,"behaviorHints":{"filename":"Dune.Part.Two.mkv"},
 		"sources":["tracker:udp://tracker.example:1337","dht:0123"]}`), &s)
-	r, ok := releaseFrom(s, "torrentio")
+	r, ok := releaseFrom(s, "addon")
 	if !ok || r.Seeders != 152 || r.FileIdx != 3 || r.Size < 21<<30 || r.Name != "Dune.Part.Two.2024.2160p.WEB-DL.DV" ||
 		r.InfoHash != "0123456789abcdef0123456789abcdef01234567" || QualityOf(r.Text) != "2160p" {
 		t.Fatalf("release = %+v", r)
@@ -137,10 +137,10 @@ func TestReleaseFromTorrentio(t *testing.T) {
 	if m := r.Magnet(); m == "" || !strings.Contains(m, "tracker.example") {
 		t.Fatalf("magnet = %s", m)
 	}
-	if a, err := ParseAddon("torrentio", "https://torrentio.strem.fun/manifest.json"); err != nil || a.BaseURL != "https://torrentio.strem.fun" {
+	if a, err := ParseAddon("addon", "https://addon.example/manifest.json"); err != nil || a.BaseURL != "https://addon.example" {
 		t.Fatalf("addon = %+v %v", a, err)
 	}
-	if a, err := ParseAddon("", "stremio://comet.feels.legal/abc/manifest.json"); err != nil || a.BaseURL != "https://comet.feels.legal/abc" {
+	if a, err := ParseAddon("", "stremio://other.example/abc/manifest.json"); err != nil || a.BaseURL != "https://other.example/abc" {
 		t.Fatalf("addon = %+v %v", a, err)
 	}
 }
@@ -227,12 +227,12 @@ func TestUncachedLinksSkipped(t *testing.T) {
 		name string
 		ok   bool
 	}{
-		{"[RD+] Torrentio\n4k", true},
-		{"[RD download] Torrentio\n4k", false},
-		{"[TB download] Torrentio\n1080p", false},
-		{"[RD⚡] Comet 2160p", true},
-		{"[RD⬇️] Comet 2160p", false},
-		{"⏳ MediaFusion 4k", false},
+		{"[RD+] Addon\n4k", true},
+		{"[RD download] Addon\n4k", false},
+		{"[TB download] Addon\n1080p", false},
+		{"[RD⚡] Other 2160p", true},
+		{"[RD⬇️] Other 2160p", false},
+		{"⏳ Third 4k", false},
 	} {
 		s := addonStream{Name: c.name, Title: "Dune.Part.Two.2024.2160p.WEB-DL\n💾 21.4 GB", URL: "https://addon.example/play/1"}
 		if _, ok := releaseFrom(s, "addon"); ok != c.ok {

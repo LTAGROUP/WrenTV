@@ -415,7 +415,8 @@ type StreamingConfig struct {
 	AllDebridKey  string   `yaml:"alldebrid_key"`
 	RealDebridKey string   `yaml:"realdebrid_key"`
 	ProviderOrder []string `yaml:"provider_order"`
-	// Addons are Stremio addon manifests queried for releases.
+	// Addons are Stremio addon manifests queried for releases. None come with
+	// the server: the owner adds their own.
 	Addons []AddonConfig `yaml:"addons"`
 	// Qualities resolved and stored for every title, best first.
 	Qualities []string `yaml:"qualities"`
@@ -546,14 +547,6 @@ type UserLimitsConfig struct {
 	MaxDownloads int `yaml:"max_downloads" json:"maxDownloads"`
 }
 
-// DefaultAddons are offered on new servers.
-func DefaultAddons() []AddonConfig {
-	return []AddonConfig{
-		{Name: "torrentio", URL: "https://torrentio.strem.fun/manifest.json", Enabled: true},
-		{Name: "comet", URL: "https://comet.feels.legal/manifest.json", Enabled: true},
-	}
-}
-
 // SimklConfig lets users link Simkl accounts for scrobbling and importing
 // watch history. ClientID is an AUTH V2 app registered at
 // simkl.com/settings/developer. Only apps of the type "Server apps &
@@ -604,7 +597,6 @@ func defaults() Config {
 		Transcode:    TranscodeConfig{FFmpegPath: "ffmpeg", FFprobePath: "ffprobe", HWAccel: "auto", VAAPIDevice: "/dev/dri/renderD128"},
 		Streaming: StreamingConfig{
 			ProviderOrder:   []string{"torbox", "alldebrid", "realdebrid"},
-			Addons:          DefaultAddons(),
 			Qualities:       []string{"2160p", "1080p"},
 			PerQuality:      3,
 			Usenet:          true,

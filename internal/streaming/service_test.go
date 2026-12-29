@@ -423,9 +423,9 @@ func TestStreamLookupPackAndPlayback(t *testing.T) {
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{"streams": []map[string]any{
-			{"name": "Torrentio\n1080p", "title": "Show.S01.1080p.WEB-DL\n👤 50 💾 3 GB", "infoHash": hashA},
-			{"name": "Torrentio\n4k", "title": "Show.S01E01.2160p.WEB-DL\n👤 90 💾 8 GB", "infoHash": hashB},
-			{"name": "Torrentio\n4k", "title": "Show.S01E01.2160p.REMUX\n👤 900 💾 9 GB", "infoHash": hashC},
+			{"name": "Addon\n1080p", "title": "Show.S01.1080p.WEB-DL\n👤 50 💾 3 GB", "infoHash": hashA},
+			{"name": "Addon\n4k", "title": "Show.S01E01.2160p.WEB-DL\n👤 90 💾 8 GB", "infoHash": hashB},
+			{"name": "Addon\n4k", "title": "Show.S01E01.2160p.REMUX\n👤 900 💾 9 GB", "infoHash": hashC},
 		}})
 	}))
 	defer addon.Close()

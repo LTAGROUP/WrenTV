@@ -34,7 +34,7 @@ func TestSourceStats(t *testing.T) {
 	}
 	play(3, "usenet", "usenet", "NZBGeek")
 	play(1, "usenet", "torbox", "DrunkenSlug")
-	play(2, "torrent", "realdebrid", "Torrentio")
+	play(2, "torrent", "realdebrid", "Addon One")
 	play(1, "", "", "") // a stream played before sources were recorded
 
 	today := time.Now().UTC().Format("2006-01-02")
@@ -61,7 +61,7 @@ func TestSourceStats(t *testing.T) {
 	if len(s.Indexers) != 2 || s.Indexers[0] != (SourceStat{"NZBGeek", 3, 1, 0}) || s.Indexers[1].Name != "DrunkenSlug" {
 		t.Fatalf("indexers = %+v", s.Indexers)
 	}
-	if len(s.Addons) != 1 || s.Addons[0].Name != "Torrentio" || s.Addons[0].Plays != 2 {
+	if len(s.Addons) != 1 || s.Addons[0].Name != "Addon One" || s.Addons[0].Plays != 2 {
 		t.Fatalf("addons = %+v", s.Addons)
 	}
 	if len(s.NewsServers) != 2 || s.NewsServers[0] != (NewsUsage{"news.primary.example", 2, 1000}) || s.NewsServers[1].Bytes != 50 {
