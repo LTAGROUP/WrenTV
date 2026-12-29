@@ -27,6 +27,7 @@ struct Press<Label: View>: View {
     @ViewBuilder let label: (Bool) -> Label
     @Environment(\.isEnabled) private var enabled
     @Environment(Chrome.self) private var chrome: Chrome?
+    @Environment(Menus.self) private var menus: Menus?
     @FocusState private var focused: Bool
     @State private var down = false
     @State private var landed = false
@@ -45,9 +46,9 @@ struct Press<Label: View>: View {
             .focusable(enabled)
             .focused($focused)
             .onLongPressGesture(minimumDuration: 0.5) {
-                if let hold { hold(place.frame) } else { action() }
+                run { if let hold { hold(place.frame) } else { action() } }
             } onPressingChanged: { down = $0 }
-            .onTapGesture(perform: action)
+            .onTapGesture { run(action) }
             .onChange(of: focused) { _, f in
                 // The page has something under the remote, so the menu above can take it too.
                 if f, chrome?.landing == true { chrome?.landing = false }
@@ -60,6 +61,12 @@ struct Press<Label: View>: View {
             }
             .onChange(of: pull) { _, n in if n > 0 { focused = true } }
             .modifier(Named(name: name, action: action))
+    }
+
+    /// A menu this opens gives the remote back here.
+    private func run(_ act: () -> Void) {
+        act()
+        if let menus, menus.open != nil, menus.giveBack == nil { menus.giveBack = { focused = true } }
     }
 
     private struct Named: ViewModifier {

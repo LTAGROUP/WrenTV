@@ -287,11 +287,14 @@ private struct BrowsingPart: View {
         let size = PosterSize.current, w = 148 * size.scale
         FormSection("Browsing", footer: "The poster size is saved to your account, so every app you sign in to uses it.") {
             PickRow(title: "Poster size", detail: "How big posters and tiles are", options: PosterSize.allCases.map { ($0, $0.label) }, selection: size) { state.setPosterSize($0) }
-            HStack(spacing: 20) {
-                ForEach(samples, id: \.self) { RemoteImage(url: state.api?.imageURL($0, size: "w185")).frame(width: w, height: w * 1.5).clipShape(RoundedRectangle(cornerRadius: 14)) }
+            // As many as fit, cut off at the card's edge without widening it.
+            Color.clear.frame(height: w * 1.5 + 32).overlay(alignment: .leading) {
+                HStack(spacing: 20) {
+                    ForEach(samples, id: \.self) { RemoteImage(url: state.api?.imageURL($0, size: "w185")).frame(width: w, height: w * 1.5).clipShape(RoundedRectangle(cornerRadius: 14)) }
+                }
+                .padding(.leading, 28).fixedSize()
             }
-            .padding(.horizontal, 28).padding(.vertical, 16)
-            .frame(maxWidth: .infinity, minHeight: w * 1.5 + 32, alignment: .leading).frame(width: 1300, alignment: .leading).clipped()
+            .clipped()
             .accessibilityHidden(true)
             ListRow(title: "Page layouts", detail: "Choose the rows on Home, Movies and TV Shows, and their order", leading: { EmptyView() }, trailing: { Chevron(focused: $0) }) { router.push(LayoutsRoute()) }
         }

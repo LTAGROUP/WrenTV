@@ -17,7 +17,9 @@ final class Menus {
         var content: AnyView
     }
 
-    var open: Open?
+    var open: Open? { didSet { back = nil } }
+    /// Where Back goes from a list inside the menu, rather than closing it.
+    var back: (() -> Void)?
 
     /// Opens under its button, `above` it as the player's are, or `beside` the card it's about.
     func show(_ anchor: CGRect, _ place: Place = .under, width: CGFloat = 560, @ViewBuilder _ content: () -> some View) {
@@ -33,7 +35,25 @@ final class Menus {
         panel(width: 1000) { Confirm(title: title, message: message, yes: yes, danger: danger, action: action) }
     }
 
-    func close() { open = nil }
+    /// Gives the remote back to whatever opened the menu.
+    var giveBack: (() -> Void)?
+
+    func close() {
+        open = nil
+        Task {
+            try? await Task.sleep(for: .milliseconds(60))
+            // One menu can lead straight to another.
+            guard open == nil else { return }
+            giveBack?()
+            giveBack = nil
+        }
+    }
+
+    func goBack() {
+        guard let back else { return close() }
+        self.back = nil
+        back()
+    }
 }
 
 /// Gives what's inside menus of its own. The players and the pages over the
@@ -45,15 +65,12 @@ struct MenuHost: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(menus)
-            .fullScreenCover(isPresented: Binding(get: { menus.open != nil }, set: { if !$0 { menus.open = nil } })) {
+            .remoteCover(menus.open != nil, back: { menus.goBack() }) {
                 ZStack {
                     if let m = menus.open { MenuPanel(menu: m).id(m.id) }
                 }
                 .environment(menus).environment(state)
-                .presentationBackground(.clear)
-                .onExitCommand { menus.close() }
             }
-            .transaction(value: menus.open == nil) { $0.disablesAnimations = true }
     }
 }
 
@@ -65,7 +82,6 @@ private struct MenuPanel: View {
     let menu: Menus.Open
     @State private var shown = false
     @State private var height: CGFloat = 0
-    @State private var open = false
 
     var body: some View {
         let center = menu.place == .center
@@ -86,8 +102,6 @@ private struct MenuPanel: View {
                 .overlay(shape.strokeBorder(.white.opacity(0.1), lineWidth: 2))
                 .clipShape(shape)
                 .shadow(color: .black.opacity(0.5), radius: 40, y: 20)
-                // The remote lands once the menu is its full height, or it opens scrolled.
-                .disabled(!open)
             }
             .ignoresSafeArea()
             .opacity(shown && height > 0 ? 1 : 0)
@@ -95,11 +109,6 @@ private struct MenuPanel: View {
             .animation(.wren(0.2), value: shown)
         }
         .onAppear { shown = true }
-        .task(id: height > 0) {
-            guard height > 0 else { return }
-            try? await Task.sleep(for: .milliseconds(50))
-            open = true
-        }
     }
 }
 

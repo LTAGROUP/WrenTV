@@ -50,6 +50,8 @@ struct TopMenu: View {
     @FocusState private var focus: Spot?
     /// Something here really has the remote, rather than having been asked to take it.
     @State private var held = false
+    /// A menu opened from here has the remote.
+    @State private var away = false
     /// Counts the tries at taking the remote from a page.
     @State private var pull = 0
 
@@ -110,7 +112,10 @@ struct TopMenu: View {
         .defaultFocus($focus, current, priority: .userInitiated)
         .onChange(of: focus) { old, new in
             chrome.inMenu = new != nil
+            if new == nil { away = menus.open != nil }
             guard new != nil, old == nil else { return }
+            // Back from the account menu, not up from the page.
+            if away { away = false; return }
             chrome.toTop += 1
             // Coming up from the page lands on its own name, whichever is nearest.
             if new != current { focus = current }
@@ -184,7 +189,7 @@ private struct AccountMenu: View {
             }
         }
         .id(part)
-        .onExitCommand { if part.isEmpty { menus.close() } else { part = "" } }
+        .onChange(of: part) { menus.back = part.isEmpty ? nil : { part = "" } }
         .task {
             prefs = try? await state.api?.prefs()
             await state.refreshProfiles()
