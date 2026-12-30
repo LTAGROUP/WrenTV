@@ -67,6 +67,10 @@ type feed struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	source string // the provider last read from; only run uses it
+	// How far the provider's stream has come, and where it goes: only run uses
+	// them. The viewers' clock is another one when a picture is added.
+	clock tsClock
+	in    *intake
 
 	// Guarded by s.feeds.mu.
 	subs    map[*subscriber]struct{}
@@ -197,6 +201,9 @@ func (f *feed) send(b []byte) {
 // another provider's copy, until none answer.
 func (f *feed) run() {
 	defer func() {
+		if f.in != nil {
+			f.in.close()
+		}
 		f.s.feeds.mu.Lock()
 		defer f.s.feeds.mu.Unlock()
 		if !f.closed {
@@ -351,10 +358,13 @@ func (f *feed) pull(c candidate) (healthy bool, err error) {
 	// has nothing to do with it.
 	join := &splice{state: spliceDone}
 	if f.source == c.source {
-		f.s.feeds.mu.Lock()
-		join = newSplice(f.backlog.clock)
-		f.s.feeds.mu.Unlock()
+		join = newSplice(f.clock)
 	}
+	if f.in == nil {
+		f.in = &intake{f: f}
+	}
+	f.in.reconnected()
+	defer f.in.flush()
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
@@ -380,7 +390,8 @@ func (f *feed) pull(c candidate) (healthy bool, err error) {
 				}
 				if len(fresh) > 0 {
 					f.source = c.source
-					f.send(fresh)
+					f.clock.read(fresh)
+					f.in.write(fresh)
 				}
 			}
 		}

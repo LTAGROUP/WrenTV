@@ -38,7 +38,7 @@ func TestRepackagedSoundIsEvenlyTimed(t *testing.T) {
 	}
 	// worst is how far the time between two packets is from what they hold.
 	worst := func(path string) float64 {
-		out, err := exec.Command(ffprobe, "-v", "error", "-show_entries", "packet=pts_time", "-of", "csv=p=0", path).Output()
+		out, err := exec.Command(ffprobe, "-v", "error", "-select_streams", "a", "-show_entries", "packet=pts_time", "-of", "csv=p=0", path).Output()
 		if err != nil {
 			t.Fatal(err)
 		}

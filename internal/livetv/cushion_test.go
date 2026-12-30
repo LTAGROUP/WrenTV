@@ -70,7 +70,7 @@ cat >/dev/null
 		t.Fatal(err)
 	}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write(packets(1, 4))
+		w.Write(append(tablePackets(0x1b, 0x0f), packets(1, 4)...))
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}))
