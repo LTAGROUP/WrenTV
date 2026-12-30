@@ -130,6 +130,10 @@ function People() {
   const users = useApi('/api/users', { every: 30000 }); const viewers = useApi('/api/admin/viewers', { every: 30000 });
   const libs = useApi('/api/libraries'); const sharing = useSharing();
   const [q, setQ] = useQuery('q'); const [adding, setAdding] = useState(null);
+  const [gone, setGone] = useQuery('gone'); // '1' lists people without access too
+  // Who has lost access is only known once the shares are in, so the list waits for them.
+  const all = users.data && !sharing.loading ? people(users.data, viewers.data, sharing) : null;
+  const without = (all || []).filter((p) => unshared(p, sharing)).length;
   const canInvite = sharing.on && isOwner(); const canAdd = state.server.localAccounts;
   const reload = () => { users.reload(); viewers.reload(); sharing.reload(); };
   const columns = [
@@ -139,13 +143,14 @@ function People() {
     { key: 'plays', label: 'Plays, 30 days', cell: (p) => (p.user ? html`${num(p.stats.plays30d)}${p.stats.hours30d > 0 && html`<small> ${hours(p.stats.hours30d * 3600)}</small>`}` : '–'), sort: (p) => p.stats.plays30d || 0, hide: 'phone', align: 'right' },
     { key: 'limits', label: 'Limits', cell: (p) => html`<small>${limitsAtAGlance(p, libs.data || [])}</small>`, hide: 'tablet' },
   ];
-  return html`<div class="toolbar"><${Search} value=${q} onInput=${setQ} placeholder="Search people" /><span class="push"></span>
-      ${canAdd && html`<${Btn} icon="plus" kind=${canInvite ? '' : 'primary'} onClick=${() => { setAdding('local'); }}>Add local account</${Btn}>`}
-      ${canInvite && html`<${Btn} icon="mail" kind="primary" onClick=${() => { setAdding('invite'); }}>Invite by email</${Btn}>`}</div>
+  return html`<div class="toolbar"><${Search} value=${q} onInput=${setQ} placeholder="Search people" />
+      ${without > 0 && html`<span class="switch"><${Toggle} label="Show people without access" value=${gone === '1'} onChange=${(v) => setGone(v ? '1' : '')} />Show people without access (${num(without)})</span>`}
+      <div class="push actions">${canAdd && html`<${Btn} icon="plus" kind=${canInvite ? '' : 'primary'} onClick=${() => { setAdding('local'); }}>Add local account</${Btn}>`}
+      ${canInvite && html`<${Btn} icon="mail" kind="primary" onClick=${() => { setAdding('invite'); }}>Invite by email</${Btn}>`}</div></div>
     ${sharing.error && html`<${Note} tone="warn" action=${html`<${Btn} small onClick=${sharing.reload}>Try again</${Btn}>`}>Sharing couldn't be loaded from the account service, so invites and people who haven't signed in are missing. ${sharing.error.message}</${Note}>`}
     ${!sharing.on && state.server.authMode === 'supabase' && html`<${Note}>Sign in with your Wren TV account to invite people and change what's shared with them.</${Note}>`}
-    <${Panel} flush><${Load} from=${users} rows=${5}>${(list) => { const all = people(list, viewers.data, sharing); const shown = all.filter((p) => `${p.name} ${p.sub || ''}`.toLowerCase().includes(q.toLowerCase()));
-      return html`<${Table} columns=${columns} rows=${shown} onRow=${(p) => go('/viewers/' + encodeURIComponent(p.id))} empty=${html`<${Empty} icon="viewers" title=${q ? 'Nobody matches' : 'Nobody here yet'} />`} />`; }}</${Load}></${Panel}>
+    <${Panel} flush><${Load} from=${{ ...users, data: all }} rows=${5}>${(list) => { const found = list.filter((p) => `${p.name} ${p.sub || ''}`.toLowerCase().includes(q.toLowerCase())); const shown = found.filter((p) => gone === '1' || !unshared(p, sharing)); const hidden = found.length - shown.length;
+      return html`<${Table} columns=${columns} rows=${shown} onRow=${(p) => go('/viewers/' + encodeURIComponent(p.id))} empty=${html`<${Empty} icon="viewers" title=${hidden ? 'Nobody with access matches' : q ? 'Nobody matches' : 'Nobody here yet'}>${hidden > 0 && `${plural(hidden, 'person', 'people')} without access ${hidden === 1 ? 'does' : 'do'}.`}</${Empty}>`} />`; }}</${Load}></${Panel}>
     ${sharing.invites.length > 0 && html`<${Panel} title="Invites waiting" flush>${sharing.invites.map((i) => html`<${Row} key=${i.id} title=${i.email}
         sub=${`${i.library_ids == null ? 'All libraries' : libNames(i.library_ids, libs.data || []).join(', ') || 'No libraries'} · sent ${new Date(i.created_at).toLocaleDateString()}`}>
         <${Btn} small onClick=${() => emailInvite(i.id, i.email)}>Resend</${Btn}>
