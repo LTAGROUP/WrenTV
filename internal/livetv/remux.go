@@ -158,6 +158,11 @@ func (m *remuxer) run(x *Session) (fed bool, err error) {
 		"-i", "pipe:0",
 		"-map", "0:v:0?", "-map", "0:a:0?",
 		"-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+		// Providers' audio times are often a millisecond out here and there.
+		// With no video to follow, AVPlayer trims the sound to match them,
+		// several times a second. This makes the times follow the sound, and
+		// still fills or cuts when they differ by more than a tenth of a second.
+		"-af", "aresample=async=1",
 		"-f", "hls", "-hls_time", "2", "-hls_list_size", strconv.Itoa(liveSegments),
 		// append_list: a restart carries the playlist on.
 		"-hls_flags", "delete_segments+omit_endlist+independent_segments+append_list+discont_start",
