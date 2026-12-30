@@ -42,6 +42,7 @@ type Session struct {
 	cancel    context.CancelFunc
 	last      atomic.Int64 // Unix seconds of the last request
 	open      atomic.Int32 // requests in flight
+	viewer    Viewer
 
 	svc   *Service
 	cands []candidate  // where the channel's TS stream can be had
@@ -54,6 +55,7 @@ type sessions struct {
 	// kinds remembers whether a channel's stream is HLS or TS, so tuning
 	// back to it needn't look again.
 	kinds map[string]string
+	bumps map[string]bump // sessions ended for a priority viewer, by id
 }
 
 var streamClient = &http.Client{
@@ -66,43 +68,49 @@ var streamClient = &http.Client{
 	}),
 }
 
-// Play starts a session on a channel for a user. The limit is on connections
-// to providers, so joining a channel someone is watching costs nothing; a
-// user's other sessions make room when it's reached (the same TV flipping).
+func busy(limit int) error { return fmt.Errorf("%w (%d at once)", ErrBusy, limit) }
+
+// Play starts a session on a channel for a viewer. The limit is on connections
+// to providers, so joining a channel someone is watching costs nothing. When
+// it's reached, roomLocked decides who makes room.
 // wantHLS asks for a TS channel to be repackaged as HLS (Apple's players).
-func (s *Service) Play(ctx context.Context, userID, channelID string, wantHLS bool) (*Session, error) {
+func (s *Service) Play(ctx context.Context, v Viewer, channelID string, wantHLS bool) (*Session, error) {
 	c := s.Channel(channelID)
 	if c == nil {
 		return nil, errors.New("channel not found")
 	}
+	sctx, cancel := context.WithCancel(context.Background())
+	// The place is held while the channel is looked up, by a session that is
+	// swapped for the real one once it's known what that needs.
+	hold := &Session{ID: randomHex(16), UserID: v.UserID, ChannelID: channelID, Started: time.Now(), viewer: v, ctx: sctx, cancel: cancel}
+	hold.last.Store(time.Now().Unix())
+	kind, err := s.claim(v, hold)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
 	ss := &s.sessions
-	limit := s.cfg.Snapshot().LiveTV.MaxStreams
-	ss.mu.Lock()
-	if ss.byID == nil {
-		ss.byID = map[string]*Session{}
-		ss.kinds = map[string]string{}
-	}
-	for limit > 0 && !ss.watchingLocked(channelID) && ss.channelsLocked() >= limit {
-		var oldest *Session
-		for _, x := range ss.byID {
-			if x.UserID == userID && (oldest == nil || x.last.Load() < oldest.last.Load()) {
-				oldest = x
-			}
-		}
-		if oldest == nil {
+	started := false
+	defer func() {
+		if !started {
+			ss.mu.Lock()
+			ss.stopLocked(hold.ID)
 			ss.mu.Unlock()
-			return nil, fmt.Errorf("%w (%d at once)", ErrBusy, limit)
+			cancel()
 		}
-		ss.stopLocked(oldest.ID)
-	}
-	kind := ss.kinds[channelID]
-	ss.mu.Unlock()
+	}()
+	// Losing the place ends the lookup too.
+	ctx, done := context.WithCancel(ctx)
+	defer done()
+	defer context.AfterFunc(sctx, done)()
 
 	listed, link, agent := c, "", ""
 	if c.stremio {
-		var err error
 		link, agent, err = s.resolveStremio(ctx, c)
 		if err != nil {
+			if s.WasBumped(hold.ID) {
+				err = errBumped{}
+			}
 			return nil, err
 		}
 		cc := *c
@@ -116,9 +124,8 @@ func (s *Service) Play(ctx context.Context, userID, channelID string, wantHLS bo
 	if kind == "" {
 		kind = s.probe(ctx, c)
 	}
-	sctx, cancel := context.WithCancel(context.Background())
 	sess := &Session{
-		ID: randomHex(16), UserID: userID, ChannelID: channelID, Kind: kind, Started: time.Now(),
+		ID: hold.ID, UserID: v.UserID, ChannelID: channelID, Kind: kind, Started: hold.Started, viewer: v,
 		upstream: c.URL, userAgent: c.UserAgent, key: []byte(randomHex(16)), ctx: sctx, cancel: cancel, svc: s,
 	}
 	if kind == "ts" {
@@ -129,9 +136,17 @@ func (s *Service) Play(ctx context.Context, userID, channelID string, wantHLS bo
 	}
 	sess.last.Store(time.Now().Unix())
 	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if ss.byID[hold.ID] != hold {
+		started = true // nothing left to give back
+		if _, ok := ss.bumps[hold.ID]; ok {
+			return nil, errBumped{}
+		}
+		return nil, errors.New("the channel was stopped")
+	}
+	started = true
 	ss.byID[sess.ID] = sess
 	ss.kinds[channelID] = kind
-	ss.mu.Unlock()
 	return sess, nil
 }
 
@@ -235,24 +250,6 @@ func (s *Service) Playing() int {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	return len(ss.byID)
-}
-
-func (ss *sessions) watchingLocked(channelID string) bool {
-	for _, x := range ss.byID {
-		if x.ChannelID == channelID {
-			return true
-		}
-	}
-	return false
-}
-
-// channelsLocked counts the channels being watched: what the providers see.
-func (ss *sessions) channelsLocked() int {
-	seen := map[string]bool{}
-	for _, x := range ss.byID {
-		seen[x.ChannelID] = true
-	}
-	return len(seen)
 }
 
 func (ss *sessions) stopLocked(id string) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"regexp"
@@ -208,7 +209,9 @@ func (s *Server) handleLivePlay(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, msg)
 		return
 	}
-	sess, err := s.LiveTV.Play(r.Context(), principal(r).User.ID, chi.URLParam(r, "id"), req.HLS)
+	sess, err := s.LiveTV.Play(r.Context(), livetv.Viewer{UserID: p.User.ID, Account: p.User.AccountKey(),
+		Device: clip(strings.TrimSpace(r.Header.Get("X-WrenTV-Device")), 128), Client: clientName(r) + " " + s.clientIP(r),
+		Preview: req.Preview}, chi.URLParam(r, "id"), req.HLS)
 	switch {
 	case errors.Is(err, livetv.ErrBusy):
 		writeErr(w, 429, err.Error())
@@ -233,6 +236,7 @@ type liveTVView struct {
 	Sources      []config.LiveTVSource `json:"sources"`
 	HiddenGroups []string              `json:"hiddenGroups"`
 	MaxStreams   int                   `json:"maxStreams"`
+	Priority     map[string]int        `json:"priority"`
 	Status       livetv.Status         `json:"status"`
 	Playing      int                   `json:"playing"`
 
@@ -243,8 +247,11 @@ type liveTVView struct {
 
 func (s *Server) liveTVView() liveTVView {
 	c := s.Cfg.Snapshot().LiveTV
+	if c.Priority == nil {
+		c.Priority = map[string]int{}
+	}
 	v := liveTVView{Enabled: c.Enabled, Active: s.LiveTV.Active(), Sources: []config.LiveTVSource{}, HiddenGroups: nonNil(c.HiddenGroups),
-		MaxStreams: c.MaxStreams, Status: s.LiveTV.Status(), Playing: s.LiveTV.Playing(),
+		MaxStreams: c.MaxStreams, Priority: c.Priority, Status: s.LiveTV.Status(), Playing: s.LiveTV.Playing(),
 		HiddenChannels: nonNil(c.HiddenChannels), TopChannels: nonNil(c.TopChannels), GuideMap: nonNilMap(c.GuideMap)}
 	for _, src := range c.Sources {
 		if src.Password != "" {
@@ -260,10 +267,31 @@ type liveTVPatch struct {
 	Sources      *[]config.LiveTVSource `json:"sources"`
 	HiddenGroups *[]string              `json:"hiddenGroups"`
 	MaxStreams   *int                   `json:"maxStreams"`
+	Priority     *map[string]int        `json:"priority"`
 
 	HiddenChannels *[]string          `json:"hiddenChannels"`
 	TopChannels    *[]string          `json:"topChannels"`
 	GuideMap       *map[string]string `json:"guideMap"`
+}
+
+// checkPriority refuses to promise more streams than the provider allows: that
+// is what lets a priority viewer always find a connection to take.
+func checkPriority(c *config.LiveTVConfig) error {
+	sum := 0
+	for _, n := range c.Priority {
+		if n > c.MaxStreams {
+			sum = n // enough to refuse, and can't overflow
+			break
+		}
+		sum += n
+	}
+	switch {
+	case sum == 0 || sum <= c.MaxStreams:
+		return nil
+	case c.MaxStreams == 0:
+		return errors.New("set how many channels can play at once before giving anyone priority")
+	}
+	return fmt.Errorf("priority streams can't add up to more than the %d channels that can play at once", c.MaxStreams)
 }
 
 // applyLiveTV validates and applies a live TV patch. It reports whether the
@@ -278,6 +306,22 @@ func applyLiveTV(c *config.LiveTVConfig, p *liveTVPatch) (refetch, regroup bool,
 			return false, false, errors.New("streams at once can't be negative")
 		}
 		c.MaxStreams = *p.MaxStreams
+	}
+	if p.Priority != nil {
+		c.Priority = map[string]int{}
+		for id, n := range *p.Priority {
+			if n < 0 {
+				return false, false, errors.New("priority streams can't be negative")
+			}
+			if n > 0 {
+				c.Priority[id] = n
+			}
+		}
+	}
+	if p.Priority != nil || p.MaxStreams != nil {
+		if err := checkPriority(c); err != nil {
+			return false, false, err
+		}
 	}
 	if p.HiddenGroups != nil && !slices.Equal(*p.HiddenGroups, c.HiddenGroups) {
 		c.HiddenGroups = *p.HiddenGroups
@@ -372,7 +416,20 @@ func cleanSource(src, old config.LiveTVSource) (config.LiveTVSource, error) {
 }
 
 func (s *Server) handleLiveTVAdmin(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"liveTv": s.liveTVView(), "groups": s.LiveTV.Groups()})
+	type person struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	users, err := s.DB.ListUsers(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	people := []person{} // who can be given priority streams
+	for _, u := range users {
+		people = append(people, person{u.ID, u.Label()})
+	}
+	writeJSON(w, 200, map[string]any{"liveTv": s.liveTVView(), "groups": s.LiveTV.Groups(), "people": people})
 }
 
 // handleLiveTVChannels lists every channel, hidden ones too, for arranging.

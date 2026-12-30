@@ -164,6 +164,8 @@ func (s *Server) Router() http.Handler {
 			msg := "session expired"
 			if k, ok := s.act().killed(chi.URLParam(r, "sid")); ok {
 				msg = k
+			} else if s.LiveTV.WasBumped(chi.URLParam(r, "sid")) {
+				msg = livetv.Bumped
 			}
 			http.Error(w, msg, http.StatusGone)
 			return

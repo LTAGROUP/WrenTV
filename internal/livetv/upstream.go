@@ -66,7 +66,8 @@ type feed struct {
 	cands  []candidate
 	ctx    context.Context
 	cancel context.CancelFunc
-	source string // the provider last read from; only run uses it
+	gone   chan struct{} // closed once the provider connection is
+	source string        // the provider last read from; only run uses it
 	// How far the provider's stream has come, and where it goes: only run uses
 	// them. The viewers' clock is another one when a picture is added.
 	clock tsClock
@@ -99,14 +100,16 @@ func (s *Service) subscribe(key string, cands []candidate) *subscriber {
 	}
 	f := s.feeds.m[key]
 	if f == nil || f.closed {
-		// A held channel mustn't cost the provider a second connection.
+		// A held channel mustn't cost the provider a second connection. With a
+		// limit set it has a place of its own, and its viewer keeps it.
+		limited := s.cfg.Snapshot().LiveTV.MaxStreams > 0
 		for _, x := range s.feeds.m {
-			if x.hold != nil && len(cands) > 0 && x.cands[0].source == cands[0].source {
+			if !limited && x.hold != nil && len(cands) > 0 && x.cands[0].source == cands[0].source {
 				x.closeLocked()
 			}
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		f = &feed{s: s, key: key, cands: cands, ctx: ctx, cancel: cancel, subs: map[*subscriber]struct{}{}}
+		f = &feed{s: s, key: key, cands: cands, ctx: ctx, cancel: cancel, gone: make(chan struct{}), subs: map[*subscriber]struct{}{}}
 		s.feeds.m[key] = f
 		safe.Go("live TV upstream", f.run)
 	}
@@ -201,6 +204,7 @@ func (f *feed) send(b []byte) {
 // another provider's copy, until none answer.
 func (f *feed) run() {
 	defer func() {
+		close(f.gone)
 		if f.in != nil {
 			f.in.close()
 		}

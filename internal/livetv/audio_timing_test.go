@@ -71,7 +71,7 @@ func TestRepackagedSoundIsEvenlyTimed(t *testing.T) {
 	defer up.Close()
 	s := testService(&Channel{ID: "c", Name: "Radio", URL: up.URL + "/radio.ts", Source: "a"})
 	s.FFmpeg, s.dir = ffmpeg, dir
-	x, err := s.Play(context.Background(), "u", "c", true)
+	x, err := s.Play(context.Background(), Viewer{UserID: "u"}, "c", true)
 	if err != nil {
 		t.Fatal(err)
 	}

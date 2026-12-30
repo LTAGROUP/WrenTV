@@ -57,15 +57,47 @@ function AddSource({ onAdd, onCancel }) {
     ${kind && html`<${SourceForm} key=${kind} source=${{ kind, name: '', url: '', username: '', password: '', epgUrl: '', userAgent: '', enabled: true }} saveLabel="Add source" onSave=${onAdd} />`}</${Panel}>`;
 }
 
-// ---------- groups and limits ----------
+// ---------- connections ----------
+
+// How many channels play at once, and how many of those are promised to whom.
+// Both are saved together, so the server can check one against the other.
+function Connections({ live, people, done }) {
+  const saved = useMemo(() => ({ maxStreams: live.maxStreams || '', priority: Object.fromEntries(people.filter((p) => live.priority?.[p.id]).map((p) => [p.id, live.priority[p.id]])) }), [live.maxStreams, JSON.stringify(live.priority), JSON.stringify(people)]);
+  const count = (v) => Math.max(0, Math.floor(Number(v) || 0));
+  const form = useForm(saved, async (changed, all) => {
+    await save({ maxStreams: count(all.maxStreams), priority: Object.fromEntries(people.map((p) => [p.id, count(all.priority[p.id])]).filter(([, n]) => n)) });
+    done();
+  });
+  const max = count(form.value.maxStreams), given = form.value.priority;
+  const total = people.reduce((n, p) => n + count(given[p.id]), 0);
+  // Only those given priority are listed. One whose number is being retyped
+  // stays, and is taken off when saved without one.
+  const listed = Object.keys(given).map((id) => people.find((p) => p.id === id)).filter(Boolean);
+  const others = people.filter((p) => !(p.id in given)).sort((a, b) => a.name.localeCompare(b.name));
+  const give = (id, v) => form.set('priority', { ...given, [id]: v });
+  const remove = (id) => form.set('priority', Object.fromEntries(Object.entries(given).filter(([k]) => k !== id)));
+  const over = total > max;
+  return html`<${Panel} title="Connections and priority" icon="viewers" sub=${max && total ? `${total} of ${plural(max, 'connection')} set aside for priority` : ''}>
+    <${Field} row label="Channels playing at once" hint="Set this to what your provider allows. Leave blank for no limit."><${Input} type="number" min="0" ...${form.bind('maxStreams')} placeholder="No limit" /></${Field}>
+    <p class="muted">Give someone priority streams and they can always watch that many channels at once. If every connection is in use, someone without priority is disconnected to make room. Anyone can use a priority connection while it’s free. A person’s profiles share their number.</p>
+    ${!max && !total ? html`<${Note}>Set how many channels can play at once to give people priority.</${Note}>`
+      : html`${listed.map((p) => html`<${Row} key=${p.id} title=${p.name}>
+        <span class="prio-count"><${Input} type="number" min="1" max=${Math.max(1, max - total + count(given[p.id]))} aria-label=${`Priority streams for ${p.name}`} value=${given[p.id]} onInput=${(v) => give(p.id, v)} /></span>
+        <${Btn} small kind="ghost" icon="close" title=${`Remove priority from ${p.name}`} onClick=${() => { remove(p.id); }} /></${Row}>`)}
+      ${others.length > 0 && html`<${Field} row label="Add someone" hint=${total >= max ? 'Every connection is set aside. Lower or remove someone’s number first.' : 'They start with one priority stream.'}>
+        <${Select} key=${listed.length} value="" disabled=${total >= max} onChange=${(id) => id && give(id, 1)} options=${[['', 'Choose a person'], ...others.map((p) => [p.id, p.name])]} /></${Field}>`}`}
+    ${over && html`<${Note} tone="bad">${max ? `That’s ${total} priority streams, but only ${plural(max, 'channel')} can play at once. Lower someone’s number.` : 'Priority needs a limit. Set how many channels can play at once, or clear everyone’s priority.'}</${Note}>`}
+    <${SaveBar} form=${form} blocked=${over} /></${Panel}>`;
+}
+
+// ---------- groups ----------
 
 function Groups({ live, groups, done }) {
   const [q, setQ] = useState('');
-  const saved = useMemo(() => ({ hidden: live.hiddenGroups || [], maxStreams: live.maxStreams || '' }), [JSON.stringify(live.hiddenGroups), live.maxStreams]);
+  const saved = useMemo(() => ({ hidden: live.hiddenGroups || [] }), [JSON.stringify(live.hiddenGroups)]);
   const form = useForm(saved, async (changed, all) => {
     const body = {};
     if ('hidden' in changed) body.hiddenGroups = all.hidden;
-    if ('maxStreams' in changed) body.maxStreams = Math.max(0, Math.floor(Number(all.maxStreams) || 0));
     await save(body);
     done();
   });
@@ -74,13 +106,12 @@ function Groups({ live, groups, done }) {
   const hidden = form.value.hidden;
   // Chips are the shown groups; choosing changes only the ones listed now.
   const setShown = (list) => form.set('hidden', [...hidden.filter((h) => !matching.includes(h)), ...matching.filter((n) => !list.includes(n))]);
-  return html`<${Panel} title="Groups and limits" icon="folder" sub=${groups.length ? `${names.filter((n) => !hidden.includes(n)).length} of ${groups.length} groups shown` : ''}>
+  return html`<${Panel} title="Groups" icon="folder" sub=${groups.length ? `${names.filter((n) => !hidden.includes(n)).length} of ${groups.length} groups shown` : ''}>
     ${groups.length ? html`<div class="toolbar"><${Search} value=${q} onInput=${setQ} placeholder="Filter groups" />
       <${Btn} small onClick=${() => { setShown(matching); }}>Show all</${Btn}><${Btn} small onClick=${() => { setShown([]); }}>Hide all</${Btn}></div>
       <div class="group-chips"><${Chips} value=${matching.filter((n) => !hidden.includes(n))} onChange=${setShown} options=${groups.filter((g) => matching.includes(g.name)).map((g) => [g.name, `${g.name} (${num(g.channels)})`])} /></div>
       <p class="muted">Highlighted groups are in the channel list. Choose one to hide or show it.</p>`
     : html`<p class="muted">Groups show here once a source has loaded.</p>`}
-    <${Field} row label="Channels playing at once" hint="Set this to what your provider allows. Leave blank for no limit."><${Input} type="number" min="0" ...${form.bind('maxStreams')} placeholder="No limit" /></${Field}>
     <${SaveBar} form=${form} /></${Panel}>`;
 }
 
@@ -164,7 +195,7 @@ export default function LiveTV() {
   const channels = useApi('/api/admin/livetv/channels', { every: 60000 });
   const [open, setOpen] = useState(null); // source id in the drawer
   const [adding, setAdding] = useState(false);
-  const live = from.data?.liveTv, groups = from.data?.groups || [];
+  const live = from.data?.liveTv, groups = from.data?.groups || [], people = from.data?.people || [];
   const sources = live?.sources || [], st = live?.status || {};
   useEffect(() => { channels.reload(); }, [st.refreshing, st.channels]);
   const done = () => from.reload();
@@ -208,6 +239,7 @@ export default function LiveTV() {
         const [state, label] = !s.enabled ? ['off', 'Off'] : err ? ['down', 'Problem'] : st.refreshing ? ['unknown', 'Loading'] : !live.enabled ? ['off', 'Live TV is off'] : ['ok', 'Working'];
         return html`<${Row} key=${s.id} lead=${html`<${Logo} id=${kindOf(s)} name=${s.name} size=${34} />`} title=${s.name} sub=${err || [KINDS[kindOf(s)].name, n ? `${plural(n, 'channel')} shown` : ''].filter(Boolean).join(' · ')} onClick=${() => setOpen(s.id)}><${Status} state=${state} label=${label} /></${Row}>`; })}</${Panel}>
       ${watching.length > 0 && html`<${Panel} title="Watching now" icon="playback" href="/activity" flush>${watching.map((s) => html`<${Row} key=${s.id} title=${s.title} sub=${[s.user, s.client].filter(Boolean).join(' · ')}><${Btn} small kind="ghost" icon="stop" title=${'Stop ' + s.title} onClick=${() => stopPlaying(s).then(activity.reload)} /></${Row}>`)}</${Panel}>`}
+      <${Connections} live=${live} people=${people} done=${done} />
       <${Channels} live=${live} sources=${sources} change=${change} />
       <${Groups} live=${live} groups=${groups} done=${done} />`)}</${Load}>
     ${current && html`<${Drawer} title=${current.name} sub=${KINDS[kindOf(current)].name} onClose=${() => setOpen(null)}>

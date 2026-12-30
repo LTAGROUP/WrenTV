@@ -306,3 +306,4 @@ a.under { text-decoration: underline; text-underline-offset: 3px; }
 .cache-split { margin-top: 20px; }
 .cache-line { gap: 18px; } .cache-line > .grow { flex: 1; min-width: 0; } .cache-size { width: 250px; flex: none; display: grid; gap: 3px; text-align: right; font-variant-numeric: tabular-nums; } .cache-size .progress { margin-top: 3px; } .cache-act { width: 86px; flex: none; display: flex; justify-content: flex-end; }
 @media (max-width: 640px) { .cache-line { flex-wrap: wrap; gap: 8px 12px; } .cache-line > .grow { flex-basis: 100%; } .cache-size { flex: 1; width: auto; text-align: left; } }
+.prio-count { width: 84px; flex: none; }

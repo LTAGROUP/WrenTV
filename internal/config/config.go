@@ -377,6 +377,10 @@ type LiveTVConfig struct {
 	// MaxStreams caps channels playing at once, as providers limit
 	// connections. 0 is no limit.
 	MaxStreams int `yaml:"max_streams,omitempty"`
+	// Priority is how many of those channels each account (by user id) is
+	// promised: others are disconnected when they're needed. Together no more
+	// than MaxStreams.
+	Priority map[string]int `yaml:"priority,omitempty"`
 	// HiddenChannels are single channels left out, by id.
 	HiddenChannels []string `yaml:"hidden_channels,omitempty"`
 	// TopChannels are listed before the others, in this order.

@@ -70,11 +70,11 @@ func TestStremioChannels(t *testing.T) {
 	if err != nil || link != "http://cdn.example/news.m3u8" || agent != "Addon/1" {
 		t.Fatalf("resolve = %q, %q, %v", link, agent, err)
 	}
-	sess, err := s.Play(ctx, "u", byName["News 24"].ID, false)
+	sess, err := s.Play(ctx, Viewer{UserID: "u"}, byName["News 24"].ID, false)
 	if err != nil || sess.upstream != "http://cdn.example/news.m3u8" || sess.Kind != "hls" {
 		t.Fatalf("play = %+v, %v", sess, err)
 	}
-	if _, err := s.Play(ctx, "u", byName["Kids"].ID, false); err == nil {
+	if _, err := s.Play(ctx, Viewer{UserID: "u"}, byName["Kids"].ID, false); err == nil {
 		t.Fatal("a channel with no stream played")
 	}
 }

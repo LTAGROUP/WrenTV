@@ -54,7 +54,7 @@ func watch(t *testing.T, x *Session) *http.Response {
 
 func play(t *testing.T, s *Service, user, channel string) *Session {
 	t.Helper()
-	x, err := s.Play(context.Background(), user, channel, false)
+	x, err := s.Play(context.Background(), Viewer{UserID: user}, channel, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestLimitCountsChannels(t *testing.T) {
 	s.cfg.LiveTV.MaxStreams = 1
 	play(t, s, "ann", "a")
 	play(t, s, "bob", "a")
-	if _, err := s.Play(context.Background(), "cat", "b", false); err == nil {
+	if _, err := s.Play(context.Background(), Viewer{UserID: "cat"}, "b", false); err == nil {
 		t.Fatal("a second connection was opened past the limit")
 	}
 }
@@ -168,7 +168,7 @@ func TestRemuxIsRestartedAfterItExits(t *testing.T) {
 	defer up.Close()
 	s := testService(&Channel{ID: "c", Name: "One", URL: up.URL + "/one.ts", Source: "a"})
 	s.FFmpeg, s.dir = ffmpeg, dir
-	x, err := s.Play(context.Background(), "u", "c", true)
+	x, err := s.Play(context.Background(), Viewer{UserID: "u"}, "c", true)
 	if err != nil {
 		t.Fatal(err)
 	}

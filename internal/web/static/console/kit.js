@@ -203,4 +203,4 @@ export function useForm(saved, save) {
     },
   };
 }
-export const SaveBar = ({ form }) => form.dirty ? html`<div class="savebar"><span>You have unsaved changes</span><${Btn} kind="ghost" onClick=${form.discard}>Discard</${Btn}><${Btn} kind="primary" busy=${form.busy} onClick=${form.submit}>Save</${Btn}></div>` : null;
+export const SaveBar = ({ form, blocked }) => form.dirty ? html`<div class="savebar"><span>You have unsaved changes</span><${Btn} kind="ghost" onClick=${form.discard}>Discard</${Btn}><${Btn} kind="primary" busy=${form.busy} disabled=${blocked} onClick=${form.submit}>Save</${Btn}></div>` : null;

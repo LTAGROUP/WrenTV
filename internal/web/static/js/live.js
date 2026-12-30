@@ -79,6 +79,8 @@ class Stream {
       hls.on(window.Hls.Events.FRAG_LOADED, () => { retries = 0; });
       hls.on(window.Hls.Events.ERROR, (_, d) => {
         if (!d.fatal || this.hls !== hls) return;
+        // Ended by the server, which says why: asking again won't help.
+        if (d.response?.code === 410) { this.ended(abs(r.url)); return; }
         // A few retries ride out a hiccup; a channel that stays down is
         // given up on rather than polled forever.
         if (retries++ >= 4) { this.stop(); this.onfail?.(); return; }
@@ -91,6 +93,13 @@ class Stream {
       v.src = abs(r.url);
     }
     await v.play().catch(() => {});
+  }
+
+  async ended(url) {
+    this.stop();
+    const why = await fetch(url).then((r) => (r.status === 410 ? r.text() : '')).catch(() => '');
+    // Another channel may have been picked meanwhile.
+    if (!this.want) this.onfail?.(why.startsWith('The server owner') ? why.trim() : '');
   }
 
   stop() {
@@ -655,11 +664,11 @@ export function openLive(start, listFn, { programs, onNow, onClose }) {
   const video = $('video', ov);
   const stream = new Stream(video);
   const pip = pictureInPicture(video, $('[data-a="pip"]', ov));
-  stream.onfail = () => {
+  stream.onfail = (why) => {
     ov.classList.remove('tuning');
     const msg = $('.lv-p-msg', ov);
     msg.hidden = false;
-    msg.textContent = `${ch.name} stopped playing. Pick it again to retry.`;
+    msg.textContent = why || `${ch.name} stopped playing. Pick it again to retry.`;
   };
   document.body.append(ov);
   ov.focus();
@@ -697,7 +706,7 @@ export function openLive(start, listFn, { programs, onNow, onClose }) {
       await stream.play(ch);
     } catch (e) {
       msg.hidden = false;
-      msg.textContent = e.status === 429 ? 'Every stream is in use right now. Try again in a moment.' : e.message;
+      msg.textContent = e.status === 429 && !e.message.startsWith('The server owner') ? 'Every stream is in use right now. Try again in a moment.' : e.message;
     }
   }
   video.addEventListener('playing', () => ov.classList.remove('tuning'));

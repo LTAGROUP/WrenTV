@@ -202,7 +202,7 @@ func TestAChannelWithoutVideoShowsItsLogo(t *testing.T) {
 	}
 
 	// Repackaged, as Apple's players ask for it.
-	x, err := s.Play(context.Background(), "u", "radio", true)
+	x, err := s.Play(context.Background(), Viewer{UserID: "u"}, "radio", true)
 	if err != nil {
 		t.Fatal(err)
 	}

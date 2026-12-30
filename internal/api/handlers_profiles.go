@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/LTAGROUP/wrentv/internal/auth"
+	"github.com/LTAGROUP/wrentv/internal/config"
 	"github.com/LTAGROUP/wrentv/internal/db"
 )
 
@@ -375,6 +376,15 @@ func (s *Server) removeUsers(ctx context.Context, id string, ids []string, why s
 		return err
 	}
 	s.stopUserStreams(ctx, ids, why)
+	// Their priority streams are free to give to someone else.
+	if s.Cfg.Snapshot().LiveTV.Priority[id] > 0 {
+		if err := s.Cfg.Update(func(c *config.Config) error {
+			delete(c.LiveTV.Priority, id)
+			return nil
+		}); err != nil {
+			slog.Warn("live TV priority of a removed user", "err", err)
+		}
+	}
 	return nil
 }
 
