@@ -68,9 +68,10 @@ type Service struct {
 
 	kick chan bool // true: refetch even if fresh
 
-	sessions sessions
-	feeds    feeds
-	teams    teams
+	sessions  sessions
+	feeds     feeds
+	downloads downloads // HLS files, shared by a channel\'s viewers
+	teams     teams
 
 	guideMap map[string]string // the hand matches the guide was read with
 

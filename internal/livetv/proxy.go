@@ -47,6 +47,8 @@ type Session struct {
 	svc   *Service
 	cands []candidate  // where the channel's TS stream can be had
 	fails atomic.Int32 // HLS playlists missed in a row
+	// The last HLS segment asked for didn't come.
+	segFailed atomic.Bool
 }
 
 type sessions struct {
@@ -106,7 +108,11 @@ func (s *Service) Play(ctx context.Context, v Viewer, channelID string, wantHLS 
 
 	listed, link, agent := c, "", ""
 	if c.stremio {
-		link, agent, err = s.resolveStremio(ctx, c)
+		var shared bool
+		link, agent, shared = s.sharedLink(channelID)
+		if !shared {
+			link, agent, err = s.resolveStremio(ctx, c)
+		}
 		if err != nil {
 			if s.WasBumped(hold.ID) {
 				err = errBumped{}
@@ -117,6 +123,9 @@ func (s *Service) Play(ctx context.Context, v Viewer, channelID string, wantHLS 
 		cc.URL, cc.UserAgent = link, agent
 		c = &cc
 		kind = "" // the addon may send another kind of stream next time
+		if shared {
+			kind = "hls"
+		}
 	}
 	if !webURL(c.URL) {
 		return nil, errors.New("this channel's address isn't a web address")
@@ -313,7 +322,7 @@ func (x *Session) ServeHTTP(w http.ResponseWriter, r *http.Request, file string)
 			http.Error(w, "bad link", http.StatusForbidden)
 			return
 		}
-		x.serveBytes(ctx, w, r, target)
+		x.serveBytes(ctx, w, target)
 	default:
 		http.NotFound(w, r)
 	}
@@ -322,30 +331,18 @@ func (x *Session) ServeHTTP(w http.ResponseWriter, r *http.Request, file string)
 // servePlaylist fetches an HLS playlist and points everything in it back
 // through this session, so the player only ever talks to the server.
 func (x *Session) servePlaylist(ctx context.Context, w http.ResponseWriter, target string) {
-	resp, err := get(ctx, target, x.userAgent)
+	dl := x.svc.downloads.open(x, target, true)
+	defer dl.close()
+	body, err := dl.all(ctx)
 	if err != nil {
-		x.playlistResult(ctx, false, netReason(err))
-		http.Error(w, "the channel didn't answer", http.StatusBadGateway)
+		x.playlistResult(ctx, false, reason(err))
+		http.Error(w, say(err), http.StatusBadGateway)
 		return
 	}
-	defer resp.Body.Close()
-	why := ""
-	if resp.StatusCode >= 400 {
-		why = refusal(resp, target)
-	}
-	x.playlistResult(ctx, resp.StatusCode < 400, why)
-	if resp.StatusCode >= 400 {
-		http.Error(w, "the provider answered "+resp.Status, http.StatusBadGateway)
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		http.Error(w, "the channel didn't answer", http.StatusBadGateway)
-		return
-	}
+	x.playlistResult(ctx, true, "")
+	x.svc.downloads.watched(x.ChannelID)
 	// Relative links are relative to where redirects ended up.
-	base := resp.Request.URL
-	out := x.rewrite(body, base)
+	out := x.rewrite(body, dl.d.base)
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(out)
@@ -434,25 +431,40 @@ func (x *Session) verify(enc, sig string) (string, bool) {
 	return s, hmac.Equal([]byte(x.sign(s)), []byte(sig))
 }
 
-// serveBytes passes one segment (or key) through.
-func (x *Session) serveBytes(ctx context.Context, w http.ResponseWriter, r *http.Request, target string) {
-	resp, err := get(ctx, target, x.userAgent)
-	if err != nil {
-		http.Error(w, "the channel didn't answer", http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		http.Error(w, "the provider answered "+resp.Status, http.StatusBadGateway)
+// serveBytes passes one segment (or key) through, as it arrives.
+func (x *Session) serveBytes(ctx context.Context, w http.ResponseWriter, target string) {
+	dl := x.svc.downloads.open(x, target, false)
+	defer dl.close()
+	if err := dl.answer(ctx); err != nil {
+		if ctx.Err() == nil {
+			x.segFailed.Store(true)
+		}
+		http.Error(w, say(err), http.StatusBadGateway)
 		return
 	}
 	for _, h := range []string{"Content-Type", "Content-Length"} {
-		if v := resp.Header.Get(h); v != "" {
+		if v := dl.d.header.Get(h); v != "" {
 			w.Header().Set(h, v)
 		}
 	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, resp.Body)
+	flusher, _ := w.(http.Flusher)
+	for {
+		b, err := dl.next(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				x.segFailed.Store(err != io.EOF)
+			}
+			return
+		}
+		if _, err := w.Write(b); err != nil {
+			return
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		dl.took(len(b))
+	}
 }
 
 func get(ctx context.Context, target, userAgent string) (*http.Response, error) {
