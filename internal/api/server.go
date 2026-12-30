@@ -148,6 +148,10 @@ func (s *Server) Router() http.Handler {
 				w.Header().Set("Retry-After", "3")
 				http.Error(w, "the server is restarting", http.StatusServiceUnavailable)
 				return
+			} else if s.restoreLater(sid) {
+				w.Header().Set("Retry-After", "2")
+				http.Error(w, "the stream is being picked up again", http.StatusServiceUnavailable)
+				return
 			}
 			http.Error(w, msg, http.StatusGone)
 			return
@@ -272,7 +276,7 @@ func (s *Server) Router() http.Handler {
 		s.routesContentUser(r)
 
 		r.Group(func(r chi.Router) {
-			r.Use(adminOnly, s.audit)
+			r.Use(adminOnly, s.audit, s.afterPickUp)
 			s.routesPlaybackAdmin(r)
 			s.routesSourcesAdmin(r)
 			s.routesOpsAdmin(r)

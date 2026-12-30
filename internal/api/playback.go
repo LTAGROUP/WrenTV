@@ -36,6 +36,8 @@ type playbackState struct {
 	broke    map[string]time.Time // when a session's source first failed
 
 	started  sync.Once
+	picking  atomic.Bool   // playbacks are being picked up after a restart
+	picked   chan struct{} // closed once they are
 	stopping atomic.Bool
 	stop     chan struct{} // closed when the server begins to stop
 	stopOnce sync.Once
@@ -43,7 +45,7 @@ type playbackState struct {
 
 func (s *Server) pb() *playbackState {
 	s.pbOnce.Do(func() {
-		s.pbState = &playbackState{stop: make(chan struct{}), attempts: newAttemptLog(), saved: newSavedLog(), nextDone: map[string]time.Time{},
+		s.pbState = &playbackState{stop: make(chan struct{}), picked: make(chan struct{}), attempts: newAttemptLog(), saved: newSavedLog(), nextDone: map[string]time.Time{},
 			backups: map[string]time.Time{}, replay: map[string]time.Time{}, swapped: map[string]map[string]bool{}, broke: map[string]time.Time{}, aside: map[string]time.Time{}}
 	})
 	return s.pbState
@@ -51,10 +53,9 @@ func (s *Server) pb() *playbackState {
 
 const playbackTick = 2 * time.Second
 
-// RunPlayback writes what playback has noted, and tidies it, until ctx ends.
-func (s *Server) RunPlayback(ctx context.Context) {
-	st := s.pb()
-	st.started.Do(func() {
+// openRecords tidies what the last run left, once.
+func (s *Server) openRecords(ctx context.Context) {
+	s.pb().started.Do(func() {
 		if err := s.DB.PruneSavedSessions(ctx, time.Now().Add(-resumeFor).Unix()); err != nil {
 			slog.Warn("saved sessions", "err", err)
 		}
@@ -62,6 +63,12 @@ func (s *Server) RunPlayback(ctx context.Context) {
 			slog.Warn("play attempts", "err", err)
 		}
 	})
+}
+
+// RunPlayback writes what playback has noted, and tidies it, until ctx ends.
+func (s *Server) RunPlayback(ctx context.Context) {
+	st := s.pb()
+	s.openRecords(ctx)
 	tick := time.NewTicker(playbackTick)
 	defer tick.Stop()
 	pruned := time.Now()

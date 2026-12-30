@@ -407,6 +407,25 @@ func (d *DB) SavedSession(ctx context.Context, id string) (*SavedSession, error)
 	return &s, err
 }
 
+// SavedSessionsSince lists those used since a time, the latest first.
+func (d *DB) SavedSessionsSince(ctx context.Context, since int64) ([]SavedSession, error) {
+	rows, err := d.QueryContext(ctx, `SELECT id, user_id, item_id, file_id, state, created_at, last_seen_at FROM saved_sessions
+		WHERE last_seen_at>=? ORDER BY last_seen_at DESC, created_at DESC`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SavedSession
+	for rows.Next() {
+		var s SavedSession
+		if err := rows.Scan(&s.ID, &s.UserID, &s.ItemID, &s.FileID, &s.State, &s.CreatedAt, &s.LastSeenAt); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 // TouchSession refreshes a saved session's last use and state.
 func (d *DB) TouchSession(ctx context.Context, id, fileID, state string, seen int64) error {
 	_, err := d.ExecContext(ctx, `UPDATE saved_sessions SET file_id=?, state=?, last_seen_at=? WHERE id=?`, fileID, state, seen, id)

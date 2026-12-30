@@ -305,8 +305,9 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 		Thumbs: thumbs.New(filepath.Join(cfg.DataDir, "cache", "thumbs"), cfg.Transcode.FFmpegPath),
 		Sys:    sysstat.Start(), Ops: events,
 	}
+	srv.ExpectPickUp() // background work waits for it
 	srv.Idle = &idle.Gate{
-		Watching: func() bool { return streams.Playing() > 0 || len(live.Sessions()) > 0 },
+		Watching: func() bool { return srv.PickingUp() || streams.Playing() > 0 || len(live.Sessions()) > 0 },
 		Enabled:  func() bool { return cfg.Snapshot().Maintenance.WaitForIdle },
 	}
 	scanner.SetIdle(srv.Idle)
@@ -357,6 +358,7 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 
 	// Startup scan of every library (incremental: unchanged files are skipped).
 	safe.Go("startup scan", func() {
+		srv.AwaitPickUp(ctx, time.Minute)
 		libs, _ := d.ListLibraries(ctx)
 		for _, l := range libs {
 			if _, err := scanner.ScanLibrary(ctx, l); err != nil {
@@ -381,6 +383,7 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 	}
 	ready <- nil
 	defer srv.StartOps(ctx)() // records the stop as a clean one
+	srv.PickUp(ctx)           // before the first request is answered
 	for _, u := range api.LocalURLs(cfg) {
 		slog.Info("listening", "url", u)
 	}

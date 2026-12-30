@@ -27,9 +27,13 @@ const (
 	seenEvery = time.Minute
 	// Sessions rebuilt at once, so a restart with many viewers doesn't open
 	// every source together.
-	restoreSlots = 3
+	restoreSlots = 4
 	// One that couldn't be rebuilt isn't tried again for this long.
 	restoreRetry = 15 * time.Second
+	// When that may pass, as a source is often slow just after a start, it's
+	// tried again this soon, and its player told to wait this long in all.
+	restoreAgain = 2 * time.Second
+	restoreGrace = 10 * time.Second
 )
 
 // savedState is what rebuilding a session needs.
@@ -52,16 +56,32 @@ type savedEntry struct {
 	seen, written          time.Time
 }
 
+// restoreFail is a session that couldn't be rebuilt.
+type restoreFail struct {
+	first, last time.Time
+	passing     bool // it may work in a moment
+}
+
+// waiting says whether its player should ask again rather than give up.
+func (f restoreFail) waiting() bool { return f.passing && time.Since(f.first) < restoreGrace }
+
+func (f restoreFail) recent() bool {
+	if f.waiting() {
+		return time.Since(f.last) < restoreAgain
+	}
+	return time.Since(f.last) < restoreRetry
+}
+
 type savedLog struct {
 	mu        sync.Mutex
 	m         map[string]*savedEntry
 	restoring map[string]chan struct{}
-	failed    map[string]time.Time
+	failed    map[string]restoreFail
 	slots     chan struct{}
 }
 
 func newSavedLog() *savedLog {
-	return &savedLog{m: map[string]*savedEntry{}, restoring: map[string]chan struct{}{}, failed: map[string]time.Time{},
+	return &savedLog{m: map[string]*savedEntry{}, restoring: map[string]chan struct{}{}, failed: map[string]restoreFail{},
 		slots: make(chan struct{}, restoreSlots)}
 }
 
@@ -192,36 +212,61 @@ func (s *Server) flushSaved(ctx context.Context, all bool) {
 // restoreSession rebuilds a saved session under its old id, once however
 // many requests ask. nil when it can't or mustn't be.
 func (s *Server) restoreSession(r *http.Request, sid string) *stream.Session {
+	done := s.startRestore(sid, s.clientIP(r))
+	if done == nil {
+		return s.Streams.Get(sid)
+	}
+	select {
+	case <-done:
+		return s.Streams.Get(sid)
+	case <-r.Context().Done():
+		return nil
+	}
+}
+
+// restoreLater says whether a session that couldn't be rebuilt just now may
+// still be, so its player should wait.
+func (s *Server) restoreLater(sid string) bool {
+	l := s.pb().saved
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f, ok := l.failed[sid]
+	return ok && f.waiting()
+}
+
+// startRestore begins rebuilding a session, unless that's already going on,
+// and returns what closes when it's over. nil when there is nothing to do.
+func (s *Server) startRestore(sid, ip string) chan struct{} {
 	if s.pb().stopping.Load() {
 		return nil
 	}
 	l := s.pb().saved
 	l.mu.Lock()
-	if sess := s.Streams.Get(sid); sess != nil {
-		l.mu.Unlock()
-		return sess
-	}
-	if time.Since(l.failed[sid]) < restoreRetry {
-		l.mu.Unlock()
+	defer l.mu.Unlock()
+	if s.Streams.Get(sid) != nil || l.failed[sid].recent() {
 		return nil
 	}
 	done := l.restoring[sid]
 	if done == nil {
 		done = make(chan struct{})
 		l.restoring[sid] = done
-		ip := s.clientIP(r)
 		safe.Go("session restore", func() {
-			ok := false
+			ok, passing := false, false
 			defer func() {
 				l.mu.Lock()
 				delete(l.restoring, sid)
-				for k, at := range l.failed {
-					if time.Since(at) > restoreRetry {
+				was, again := l.failed[sid]
+				for k, f := range l.failed {
+					if k == sid || time.Since(f.last) > restoreRetry {
 						delete(l.failed, k)
 					}
 				}
 				if !ok && len(l.failed) < 1000 {
-					l.failed[sid] = time.Now()
+					f := restoreFail{first: time.Now(), last: time.Now(), passing: passing}
+					if again && was.passing && time.Since(was.last) < restoreRetry {
+						f.first = was.first
+					}
+					l.failed[sid] = f
 				}
 				l.mu.Unlock()
 				close(done)
@@ -232,18 +277,14 @@ func (s *Server) restoreSession(r *http.Request, sid string) *stream.Session {
 			defer cancel()
 			err := s.rebuild(ctx, sid, ip)
 			ok = err == nil
+			var p passingError
+			passing = errors.As(err, &p)
 			if err != nil && !errors.Is(err, db.ErrNotFound) {
 				slog.Info("couldn't restore a session", "err", err)
 			}
 		})
 	}
-	l.mu.Unlock()
-	select {
-	case <-done:
-		return s.Streams.Get(sid)
-	case <-r.Context().Done():
-		return nil
-	}
+	return done
 }
 
 // principalOf is what a user may reach now, for a session without a sign-in.
@@ -274,6 +315,11 @@ func (s *Server) principalOf(ctx context.Context, u *db.User) (*auth.Principal, 
 	}
 	return s.withStreamingAccess(ctx, p), nil
 }
+
+// passingError is a failure that may be over in a moment.
+type passingError struct{ error }
+
+func (e passingError) Unwrap() error { return e.error }
 
 var errNotAllowed = errors.New("no longer allowed to watch this")
 
@@ -327,7 +373,7 @@ func (s *Server) rebuild(ctx context.Context, sid, ip string) error {
 	}
 	src, err := s.openSource(ctx, f)
 	if err != nil {
-		return err
+		return passingError{err}
 	}
 	opened := false
 	defer func() {
@@ -337,12 +383,12 @@ func (s *Server) rebuild(ctx context.Context, sid, ip string) error {
 	}()
 	info, err := s.ensureProbe(ctx, f, src)
 	if err != nil {
-		return err
+		return passingError{err}
 	}
 	var kf []float64
 	if st.Decision.Method == media.MethodRemux {
 		if kf, err = s.ensureKeyframes(ctx, f, src); err != nil {
-			return err
+			return passingError{err}
 		}
 	}
 	// Stopped while this was being done: it stays stopped.
