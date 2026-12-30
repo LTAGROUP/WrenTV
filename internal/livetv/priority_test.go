@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -177,15 +178,38 @@ func TestBumpedScreenLeavesTheOtherAlone(t *testing.T) {
 	wantWatching(t, s, "ann:c bob:a")
 }
 
-// The provider here cuts off anyone over its limit, as real ones do. The one
-// being taken is read all the while, and the new one must open first time.
+// countedConn is a provider connection that is counted while it's open.
+type countedConn struct {
+	net.Conn
+	once sync.Once
+	open *atomic.Int32
+}
+
+func (c *countedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { c.open.Add(-1) })
+	return err
+}
+
+// Providers refuse or cut connections over their limit, so the one being taken
+// is closed before the next is opened. That's counted where connections are
+// made: a provider itself notices a closed one a moment later.
 func TestTakenConnectionIsClosedBeforeTheNextOpens(t *testing.T) {
 	var open, over atomic.Int32
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	real := streamClient
+	t.Cleanup(func() { streamClient = real })
+	streamClient = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if open.Add(1) > 2 {
 			over.Add(1)
 		}
-		defer open.Add(-1)
+		c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			open.Add(-1)
+			return nil, err
+		}
+		return &countedConn{Conn: c, open: &open}, nil
+	}}}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for r.Context().Err() == nil {
 			if _, err := w.Write(packets(1, 20)); err != nil {
 				return
