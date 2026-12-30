@@ -134,22 +134,28 @@ function Stream({ s, ended, onClose, onStop }) {
   </${Drawer}>`;
 }
 
-function Now({ from }) {
-  useTick();
+// The stream whose details are open. Its last state stays up once it has ended.
+export function useStreamDetails(on, stop) {
   const [open, setOpen] = useQuery('stream');
   const last = useRef(null);
-  const on = sessionsOf(from.data);
   const found = on.find((s) => s.id === open);
   if (found) last.current = found;
   const shown = found || (last.current?.id === open ? last.current : null);
+  return [(s) => setOpen(s.id), shown && html`<${Stream} s=${shown} ended=${!found} onClose=${() => setOpen('')} onStop=${stop} />`];
+}
+
+function Now({ from }) {
+  useTick();
+  const on = sessionsOf(from.data);
   const t = from.data?.totals;
   const stop = (s) => stopPlaying(s).then(from.reload);
+  const [openStream, details] = useStreamDetails(on, stop);
   return html`<${Load} from=${from} rows=${3} h=${130}>${() => html`
     ${t && t.streams > 0 && html`<${Kpis}><${Kpi} label="Streams" value=${num(t.streams)} note=${[t.direct && `${t.direct} original`, t.remux && `${t.remux} repackaged`, t.transcode && `${t.transcode} converted`].filter(Boolean).join(', ')} />
       <${Kpi} label="Bandwidth" value=${kbps(t.kbps)} note=${`${kbps(t.lanKbps)} at home, ${kbps(t.wanKbps)} away`} /><${Kpi} label="Converting" value=${num(t.transcode)} note=${t.transcode ? 'Using the server\'s processor or graphics card' : 'None'} /></${Kpis}>`}
-    ${on.length ? html`<div class="now-list cards">${on.map((s) => html`<${NowCard} key=${s.id} s=${s} onOpen=${(x) => setOpen(x.id)} onStop=${stop} />`)}</div>`
+    ${on.length ? html`<div class="now-list cards">${on.map((s) => html`<${NowCard} key=${s.id} s=${s} onOpen=${openStream} onStop=${stop} />`)}</div>`
       : html`<${Panel}><${Empty} icon="playback" title="Nothing is playing" action=${html`<${Btn} href="/activity/history">See what played before</${Btn}>`}>When someone presses play, it shows up here.</${Empty}></${Panel}>`}`}</${Load}>
-    ${shown && html`<${Stream} s=${shown} ended=${!found} onClose=${() => setOpen('')} onStop=${stop} />`}`;
+    ${details}`;
 }
 
 // ---------- history ----------

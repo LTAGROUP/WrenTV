@@ -3,6 +3,7 @@
 import { html, useState, useEffect, useApi, post, act, del, img, ago, clock, hours, kbps, num, bytes, plural, cls } from '../lib.js';
 import { Page, Panel, Btn, Badge, Progress, Poster, Avatar, Kpi, Kpis, Empty, Load, Row, Status, Segmented, Icon, ask, Note, Logo } from '../kit.js';
 import { Bars, Lines } from '../charts.js';
+import { useStreamDetails } from './activity.js';
 
 const METHOD = { direct: ['ok', 'Original'], remux: ['info', 'Repackaged'], transcode: ['warn', 'Converting'] };
 export async function stopPlaying(s) {
@@ -16,7 +17,7 @@ export const positionOf = (s) => Math.min(s.duration || Infinity, (s.position ||
 
 export function NowCard({ s, onOpen, onStop }) {
   const [tone, how] = METHOD[s.method] || ['', s.method]; const pos = positionOf(s);
-  return html`<article class="now-card">${s.backdropPath && html`<img class="bg" src=${img(s.backdropPath, 'w780')} alt="" />`}<button type="button" class="open" onClick=${() => onOpen?.(s)} aria-label=${`Details of ${s.title}`}></button>
+  return html`<article class="now-card">${s.backdropPath && html`<img class="bg" src=${img(s.backdropPath, 'w780')} alt="" onError=${(e) => { e.target.hidden = true; }} />`}<button type="button" class="open" onClick=${() => onOpen?.(s)} aria-label=${`Details of ${s.title}`}></button>
     <${Poster} path=${s.posterPath} title=${s.title} w=${68} /><div class="grow"><b class="t">${s.title}</b><small>${s.subtitle || s.year || ''}</small>
       <span class="who"><${Avatar} name=${s.user || '?'} size=${22} />${s.user}<small>${s.client || ''}</small></span>
       ${s.live ? html`<${Status} state="live" />` : html`<div class="pos"><${Progress} value=${s.duration ? (pos / s.duration) * 100 : 0} buffered=${s.buffered ? (s.buffered / s.duration) * 100 : null} label="Position" /><small>${clock(pos)} / ${clock(s.duration)}</small></div>`}
@@ -61,13 +62,15 @@ export default function Overview() {
   const o = useApi('/api/admin/overview?tz=' + new Date().getTimezoneOffset() * -60, { every: 60000 }); const a = useApi('/api/admin/activity', { every: 5000 }); const h = useApi('/api/admin/health', { every: 30000 });
   const [unit, setUnit] = useState('plays');
   const on = sessionsOf(a.data); const out = on.reduce((n, s) => n + s.kbps, 0);
+  const stop = (s) => stopPlaying(s).then(a.reload);
+  const [openStream, details] = useStreamDetails(on, stop);
   const steps = o.data?.nextSteps || []; const problems = o.data?.problems?.top || [];
   return html`<${Page} title="Overview" wide stale=${o.stale || a.stale}>
     ${steps.length > 0 && html`<div class="steps">${steps.slice(0, 4).map((s) => html`<a class="step" href=${s.link}><span class="grow"><b>${s.title}</b>${s.detail && html`<small>${s.detail}</small>`}</span><${Icon} name="right" size=${16} /></a>`)}</div>`}
     ${problems.length > 0 && html`<${Panel} title=${plural(o.data.problems.open, 'problem')} icon="problems" href="/problems" flush>${problems.slice(0, 3).map((p) => html`<${Row} href=${p.link || '/problems'} title=${p.message} sub=${[p.fix, ago(p.lastSeen)].filter(Boolean).join(' · ')} state=${p.level === 'error' ? 'down' : 'degraded'} />`)}</${Panel}>`}
-    <div class="over"><div class="stack" style="gap:18px"><${Panel} title="Now playing" icon="playback" href="/activity" sub=${on.length ? `${plural(on.length, 'stream')} · ${kbps(out)}` : ''}><${Load} from=${a} rows=${2} h=${130}>${() => on.length ? html`<div class="now-list">${on.map((s) => html`<${NowCard} key=${s.id} s=${s} onStop=${(x) => stopPlaying(x).then(a.reload)} />`)}</div>` : html`<${Empty} icon="playback" title="Nothing is playing">When someone presses play, it shows up here.</${Empty}>`}</${Load}></${Panel}><${Machine} /></div>
+    <div class="over"><div class="stack" style="gap:18px"><${Panel} title="Now playing" icon="playback" href="/activity" sub=${on.length ? `${plural(on.length, 'stream')} · ${kbps(out)}` : ''}><${Load} from=${a} rows=${2} h=${130}>${() => on.length ? html`<div class="now-list">${on.map((s) => html`<${NowCard} key=${s.id} s=${s} onOpen=${openStream} onStop=${stop} />`)}</div>` : html`<${Empty} icon="playback" title="Nothing is playing">When someone presses play, it shows up here.</${Empty}>`}</${Load}></${Panel}><${Machine} /></div>
     <${Panel} title="Last 30 days" icon="activity" href="/activity/viewing" actions=${html`<${Segmented} label="Measure" value=${unit} onChange=${setUnit} options=${[['plays', 'Plays'], ['hours', 'Hours']]} />`}><${Load} from=${o} rows=${2} h=${90}>${(d) => { const x = d.activity || {}; const days = x.days || []; const was = x.previousPlays; const f = (s) => new Date(s + 'T12:00').toLocaleDateString([], { day: 'numeric', month: 'short' });
       return html`<${Kpis}><${Kpi} label="Plays" value=${num(x.plays)} delta=${was ? ((x.plays - was) / was) * 100 : null} note=${was ? 'on the month before' : ''} /><${Kpi} label="Watched" value=${hours((x.hours || 0) * 3600)} /><${Kpi} label="Busiest day" value=${x.busiestDay ? f(x.busiestDay.date) : '–'} note=${x.busiestDay ? plural(x.busiestDay.plays, 'play') : ''} /></${Kpis}>
         <div style="margin-top:18px"><${Bars} label=${`${unit} per day`} series=${[{ name: unit === 'plays' ? 'Plays' : 'Hours' }]} format=${(v) => (unit === 'plays' ? num(Math.round(v * 10) / 10) : `${Math.round(v * 10) / 10}`)} data=${days.map((p) => ({ label: f(p.date), values: [unit === 'plays' ? p.plays : p.hours] }))} /></div>`; }}</${Load}></${Panel}>
-    <${Panel} title="Health" icon="maintenance" flush class="health-list"><${Load} from=${h} rows=${7} h=${40}>${(d) => html`<${Checks} checks=${d.checks || []} />`}</${Load}></${Panel}></div></${Page}>`;
+    <${Panel} title="Health" icon="maintenance" flush class="health-list"><${Load} from=${h} rows=${7} h=${40}>${(d) => html`<${Checks} checks=${d.checks || []} />`}</${Load}></${Panel}></div>${details}</${Page}>`;
 }

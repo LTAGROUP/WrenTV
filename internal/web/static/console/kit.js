@@ -169,10 +169,26 @@ export function Asks() {
   return html`<${Dialog} title=${a.title} onClose=${() => end(null)} footer=${html`<${Btn} kind="ghost" onClick=${() => end(null)}>${a.cancel || 'Cancel'}</${Btn}><${Btn} kind=${a.danger ? 'danger' : 'primary'} onClick=${() => end(a.input ? t : true)}>${a.ok || 'OK'}</${Btn}>`}>
     ${a.text && html`<p class="muted">${a.text}</p>`}${a.input && html`<${Input} value=${t} onInput=${setT} placeholder=${a.input} autofocus onKeyDown=${(e) => e.key === 'Enter' && end(t)} />`}</${Dialog}>`;
 }
+// The list opens in the browser's top layer: a table or panel that scrolls
+// would cut it off.
+function placeMenu(box, list) {
+  const b = box.getBoundingClientRect(), h = list.offsetHeight, w = list.offsetWidth, gap = 4, edge = 8;
+  const below = b.bottom + gap + h <= innerHeight - edge || b.top - gap - h < edge;
+  list.style.top = Math.max(edge, below ? Math.min(b.bottom + gap, innerHeight - h - edge) : b.top - gap - h) + 'px';
+  list.style.left = Math.max(edge, Math.min(b.right - w, innerWidth - w - edge)) + 'px';
+}
 export function Menu({ items, title = 'More' }) {
-  const [open, setOpen] = useState(false); const box = useRef(null);
+  const [open, setOpen] = useState(false); const box = useRef(null), list = useRef(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    list.current.showPopover?.(); placeMenu(box.current, list.current);
+    // It would stay behind when what it belongs to moves.
+    const off = (e) => { if (!list.current?.contains(e.target)) setOpen(false); };
+    addEventListener('scroll', off, true); addEventListener('resize', off);
+    return () => { removeEventListener('scroll', off, true); removeEventListener('resize', off); };
+  }, [open]);
   useEffect(() => { if (!open) return; const off = (e) => { if (e.type === 'keydown' ? e.key === 'Escape' : !box.current?.contains(e.target)) { e.type === 'keydown' && e.stopPropagation(); setOpen(false); } }; document.addEventListener('mousedown', off); document.addEventListener('keydown', off, true); return () => { document.removeEventListener('mousedown', off); document.removeEventListener('keydown', off, true); }; }, [open]);
-  return html`<span class="menu" ref=${box}><${Btn} kind="ghost" small icon="more" title=${title} onClick=${() => { setOpen(!open); }} />${open && html`<div class="menu-list" role="menu">${items.filter(Boolean).map((i) => html`<button type="button" role="menuitem" class=${i.danger ? 'danger' : ''} onClick=${() => { setOpen(false); i.onClick(); }}>${i.icon && html`<${Icon} name=${i.icon} size=${15} />`}${i.label}</button>`)}</div>`}</span>`;
+  return html`<span class="menu" ref=${box}><${Btn} kind="ghost" small icon="more" title=${title} onClick=${() => { setOpen(!open); }} />${open && html`<div class="menu-list" role="menu" popover="manual" ref=${list}>${items.filter(Boolean).map((i) => html`<button type="button" role="menuitem" class=${i.danger ? 'danger' : ''} onClick=${() => { setOpen(false); i.onClick(); }}>${i.icon && html`<${Icon} name=${i.icon} size=${15} />`}${i.label}</button>`)}</div>`}</span>`;
 }
 export const Toasts = () => html`<div class="toasts" role="status">${toasts.use().map((t) => html`<div key=${t.id} class=${'toast ' + t.kind}><${Icon} name=${t.kind === 'bad' ? 'problems' : 'check'} size=${16} />${t.text}</div>`)}</div>`;
 
