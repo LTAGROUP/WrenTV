@@ -227,14 +227,24 @@ sealed class MainWindow : Window
     {
         if (on == IsFullScreen) return;
         AppWindow.SetPresenter(on ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
-        // Windows 11 draws a line and round corners on a window, full screen or not.
-        var window = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        uint line = on ? 0xFFFFFFFE : 0xFFFFFFFF, corners = on ? 1u : 0u;
-        DwmSetWindowAttribute(window, 34, ref line, 4);
-        DwmSetWindowAttribute(window, 33, ref corners, 4);
+        root.Margin = default;
+        if (on) App.OnUi(async () => { for (var i = 0; i < 4 && IsFullScreen; i++) { await Task.Delay(i == 0 ? 50 : 250); ToEdges(); } });
     }
 
-    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int what, ref uint value, int size);
+    /// WinUI keeps a line at the top and sides of a window whose title bar is
+    /// the app's own, and forgets to let go of it in full screen, where it shows
+    /// as a black edge. The page is made that much bigger.
+    void ToEdges()
+    {
+        if (!IsFullScreen || root.XamlRoot is not { } x) return;
+        var at = root.TransformToVisual(null).TransformPoint(default);
+        double right = x.Size.Width - at.X - root.ActualWidth, bottom = x.Size.Height - at.Y - root.ActualHeight;
+        var m = root.Margin;
+        var now = new Thickness(m.Left - at.X, m.Top - at.Y, m.Right - right, m.Bottom - bottom);
+        Log.Write($"full screen: page at {at.X:0.##},{at.Y:0.##}, {root.ActualWidth:0.##}x{root.ActualHeight:0.##} of {x.Size.Width:0.##}x{x.Size.Height:0.##}");
+        // Only ever the line: anything more is a window still changing size.
+        if (new[] { now.Left, now.Top, now.Right, now.Bottom }.All(v => v is > -3 and < 0.01) && now != m) root.Margin = now;
+    }
 
     /// What the window is dragged by just now.
     void Dragged() => SetTitleBar(Covered || menu.Visibility == Visibility.Collapsed ? strip : menu.DragArea);
