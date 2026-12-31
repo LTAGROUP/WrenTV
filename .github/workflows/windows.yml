@@ -118,6 +118,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
           Get-Item dist/WrenTV-Windows-Setup.exe | Format-List Name, Length
 
+      # As an update from inside the app does it: silently, and the app opens again.
+      - name: Try the installer
+        if: github.event_name == 'workflow_dispatch' && !inputs.release_tag
+        timeout-minutes: 3
+        run: |
+          $p = Start-Process dist/WrenTV-Windows-Setup.exe -ArgumentList '/SP- /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /REOPEN=1' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "the installer said $($p.ExitCode)" }
+          Start-Sleep 8
+          $app = Get-Process WrenTV -ErrorAction SilentlyContinue
+          if (-not $app) { throw 'the app did not open again' }
+          Write-Host "open: $($app.Path) $($app.MainModule.FileVersionInfo.ProductVersion) '$($app.MainWindowTitle)'"
+          $app | Stop-Process
+
       - uses: actions/upload-artifact@v4
         with:
           name: WrenTV-Windows-Setup
@@ -159,6 +172,13 @@ jobs:
         run: >
           msbuild WrenTV/WrenTV.csproj -restore -t:Publish -v:m -nologo
           -p:Configuration=Release -p:RuntimeIdentifier=win-x64 -p:Platform=x64 -p:PublishDir=$env:GITHUB_WORKSPACE\try\app\
+      # One that says it's older than the latest release, to try updating.
+      - name: Older app
+        if: contains(inputs.parts || 'update', 'update')
+        working-directory: apps/windows
+        run: >
+          msbuild WrenTV/WrenTV.csproj -restore -t:Publish -v:m -nologo -p:Version=1.0.0
+          -p:Configuration=Release -p:RuntimeIdentifier=win-x64 -p:Platform=x64 -p:PublishDir=$env:GITHUB_WORKSPACE\try\old\
       - name: Server
         run: |
           go build -o try/wrentv.exe ./cmd/wrentv
@@ -176,7 +196,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.parts || '["pages","rest","player","live"]') }}
+        part: ${{ fromJSON(inputs.parts || '["pages","rest","player","live","update"]') }}
     defaults:
       run:
         shell: pwsh
@@ -200,10 +220,9 @@ jobs:
           PYTHONUTF8: '1'
       - name: Try the app
         timeout-minutes: 8
-        run: python apps/windows/tests/drive.py try/app/WrenTV.exe pictures ${{ matrix.part }}
+        run: python apps/windows/tests/drive.py try/${{ matrix.part == 'update' && 'old' || 'app' }}/WrenTV.exe pictures ${{ matrix.part }}
         env:
           PYTHONUTF8: '1'
-          WRENTV_POINTER: ${{ matrix.part == 'live' && 'dispose' || '' }}
       - name: What went wrong
         if: always()
         run: |

@@ -268,7 +268,7 @@ abstract class Page : Grid
         if (State.Api?.ImageUrl(path, "w300") is not { } url) return g;
         var img = Ui.Image(url, 18);
         img.Opacity = 0;
-        img.ImageOpened += (_, _) => { Kit.Fades(img, 400); img.Opacity = 0.3; };
+        Ui.There(img, () => { Kit.Fades(img, 400); img.Opacity = 0.3; });
         g.Children.Add(img);
         g.Children.Add(new Border { Background = Kit.Gradient(Tokens.Background, false, (0, 0), (0.4, 0.35), (1, 1)) });
         return g;

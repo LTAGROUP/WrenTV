@@ -145,6 +145,26 @@ static class Ui
         return img;
     }
 
+    /// Runs once a picture is there to show. The control's own word for it is
+    /// lost when its page is left while it loads, and the picture would never
+    /// fade in; so the bitmap is listened to as well, and asked on coming back.
+    public static void There(Image img, Action f)
+    {
+        var done = false;
+        void Now() { if (done) return; done = true; f(); }
+        img.ImageOpened += (_, _) => Now();
+        if (img.Source is not BitmapImage bmp) return;
+        bmp.ImageOpened += (_, _) => Now();
+        var before = false;
+        img.Loaded += (_, _) =>
+        {
+            if (done) return;
+            if (bmp.PixelWidth > 0) Now();
+            else if (before) { img.Source = null; img.Source = bmp; }
+            before = true;
+        };
+    }
+
     public static Image Asset(string name, double height)
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Assets", name);

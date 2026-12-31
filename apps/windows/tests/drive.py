@@ -137,6 +137,22 @@ def line(f):
     raise LookupError('timeline')
 def hover_line(f): x, y = line(f); mouse.move((x - 4, y)); time.sleep(.1); mouse.move((x, y))
 
+def update():
+    step('offer', lambda: find('Install and Reopen'), .5)
+    step('downloading', lambda: click('Install and Reopen'), 1.5)
+    for _ in range(60):
+        if proc.poll() is not None: break
+        time.sleep(1)
+    print('the old app closed' if proc.poll() is not None else 'the old app is still open')
+    exe = os.path.join(os.environ['LOCALAPPDATA'], 'Programs', 'Wren TV', 'WrenTV.exe')
+    for _ in range(60):
+        if os.path.exists(exe): break
+        time.sleep(1)
+    time.sleep(12)
+    import win32api
+    v = win32api.GetFileVersionInfo(exe, '\\'); print('installed', v['FileVersionMS'] >> 16, v['FileVersionMS'] & 65535, v['FileVersionLS'] >> 16)
+    ImageGrab.grab().save(os.path.join(OUT, 'update-after.png'))
+
 def live():
     step('overview', lambda: click('Live TV'), 6)
     step('overview-down', lambda: wheel(-6))
@@ -152,9 +168,11 @@ def live():
     step('left', lambda: key('{ESC}'), 4)
 
 try:
-    time.sleep(6); shot('start')
-    try: click('Robin'); time.sleep(5)
-    except LookupError: pass
+    time.sleep(6)
+    for _ in range(20):
+        if any(n == 'Account' or n == 'Install and Reopen' for n, _ in seen()): break
+        time.sleep(1)
+    shot('start')
     globals()[PART]()
 except BaseException as e:
     traceback.print_exc(); failed.append(repr(e))

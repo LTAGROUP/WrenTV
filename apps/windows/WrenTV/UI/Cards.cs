@@ -49,12 +49,12 @@ static class Cards
         var img = Ui.Image(State.Api?.ImageUrl(path, size), decode, stretch);
         if (path == null) return img;
         img.Opacity = 0;
-        img.ImageOpened += (_, _) =>
+        Ui.There(img, () =>
         {
             // A fade for each as it lands costs frames in the middle of a scroll.
             if (Kit.Moves && Environment.TickCount64 - Kit.Scrolled > 250) Kit.Fades(img, 200);
             img.Opacity = 1;
-        };
+        });
         return img;
     }
 

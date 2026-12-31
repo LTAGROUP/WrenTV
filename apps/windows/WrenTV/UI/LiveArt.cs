@@ -29,7 +29,7 @@ static class LiveArt
         var g = new Grid { Children = { under } };
         if (url == null) return g;
         var img = Ui.Image(url, decode, stretch);
-        img.ImageOpened += (_, _) => { if (!keep) under.Visibility = Visibility.Collapsed; };
+        Ui.There(img, () => { if (!keep) under.Visibility = Visibility.Collapsed; });
         g.Children.Add(img);
         return g;
     }

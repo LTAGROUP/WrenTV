@@ -39,7 +39,7 @@ sealed class Ambient : Grid
         var image = Ui.Image(url, 1280);
         image.Opacity = 0;
         image.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(650) };
-        image.ImageOpened += (_, _) => image.Opacity = 1;
+        Ui.There(image, () => image.Opacity = 1);
         foreach (var old in art.Children.OfType<Image>().ToList())
         {
             old.OpacityTransition ??= new ScalarTransition { Duration = TimeSpan.FromMilliseconds(650) };

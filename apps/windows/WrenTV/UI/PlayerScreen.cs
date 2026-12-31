@@ -69,7 +69,6 @@ abstract class PlayerScreen : Cover
         {
             // Things appearing under a resting pointer count as moves too.
             var at = e.GetCurrentPoint(this).Position;
-            if (!Up) Log.Write($"moved {at.X:0},{at.Y:0}");
             if (Math.Abs(at.X - pointer.X) + Math.Abs(at.Y - pointer.Y) < 2) return;
             pointer = at;
             Poke();
@@ -80,8 +79,9 @@ abstract class PlayerScreen : Cover
         hide.Tick += (_, _) => { hide.Stop(); if (!Held) Show(false); };
         keys = (_, e) =>
         {
-            // A menu's keys are its own.
-            if (Overlay.Busy || Down(VirtualKey.Menu) || Down(VirtualKey.Control)) return;
+            // A menu's keys are its own, the Esc that just closed it too: the window
+            // hears it first, and marking it handled doesn't keep it from here.
+            if (e.Handled || Overlay.Busy || Down(VirtualKey.Menu) || Down(VirtualKey.Control)) return;
             if (e.KeyStatus.WasKeyDown && e.Key is not (VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down or VirtualKey.J or VirtualKey.L)) { e.Handled = Key(e.Key, true); return; }
             if (!Key(e.Key, false)) return;
             e.Handled = true;
@@ -171,7 +171,6 @@ abstract class PlayerScreen : Cover
         Shown(up);
     }
 
-    [DllImport("user32.dll")] static extern int ShowCursor(bool show);
     bool pointerHidden;
 
     /// The pointer goes with the controls; moving it brings both back.
@@ -179,7 +178,6 @@ abstract class PlayerScreen : Cover
     {
         if (pointerHidden == !show) return;
         pointerHidden = !show;
-        if (Environment.GetEnvironmentVariable("WRENTV_POINTER") != "dispose") { ShowCursor(show); return; }
         try
         {
             var arrow = InputSystemCursor.Create(InputSystemCursorShape.Arrow);

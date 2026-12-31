@@ -117,7 +117,7 @@ sealed class HeroArt : Grid
             var img = Ui.Image(url, 1600);
             img.VerticalAlignment = VerticalAlignment.Center;
             var hold = Kit.Fades(new Grid { Opacity = 0, Children = { img } }, 700);
-            img.ImageOpened += (_, _) => { hold.Opacity = 1; Kit.Drift(img, to, seconds); };
+            Ui.There(img, () => { hold.Opacity = 1; Kit.Drift(img, to, seconds); });
             art.Children.Add(hold);
         }
         await Task.Delay(120);
@@ -338,7 +338,7 @@ sealed class Hero : Grid
         var n = ++h.pointed;
         // Skimming along a row shouldn't flash every title past.
         await Task.Delay(220);
-        if (n == h.pointed) h.Show(e);
+        if (n == h.pointed && h.IsLoaded) h.Show(e);
     }
 }
 
