@@ -7,13 +7,12 @@ using WrenTV.Core;
 
 namespace WrenTV.UI;
 
-/// The hovered title's artwork behind a page, like the Mac app's cinematic
+/// A person's or studio's artwork behind their page, like the Mac app's cinematic
 /// backdrop: the art at its own colours in the top right, fading into a
 /// background tinted from it so rows and titles stay readable.
 sealed class Ambient : Grid
 {
     static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(10) };
-    static CancellationTokenSource? pending;
 
     readonly Grid art = new() { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
     readonly Border fadeLeft = new(), fadeBottom = new();
@@ -33,26 +32,9 @@ sealed class Ambient : Grid
         Paint();
     }
 
-    /// Called as the pointer moves over a card: the page shows that title's
-    /// art once the pointer settles, so skimming a row doesn't flash every poster.
-    /// entry is what the page's banner then says.
-    public static void Hover(string? backdrop, Func<HeroEntry>? entry = null)
+    public async void Show(string? path)
     {
-        if (string.IsNullOrEmpty(backdrop) && entry == null) return;
-        pending?.Cancel();
-        var cts = pending = new CancellationTokenSource();
-        App.OnUi(async () =>
-        {
-            try { await Task.Delay(260, cts.Token); } catch { return; }
-            var page = App.Shell?.TopPage;
-            if (!string.IsNullOrEmpty(backdrop)) page?.Backdrop?.Show(backdrop);
-            if (entry != null) page?.Banner?.Show(entry());
-        });
-    }
-
-    public async void Show(string path)
-    {
-        if (path == shown || App.State.Api?.ImageUrl(path, "w1280") is not { } url) return;
+        if (path == null || path == shown || App.State.Api?.ImageUrl(path, "w1280") is not { } url) return;
         shown = path;
         var image = Ui.Image(url, 1280);
         image.Opacity = 0;

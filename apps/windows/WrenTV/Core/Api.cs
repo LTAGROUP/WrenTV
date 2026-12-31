@@ -9,6 +9,13 @@ namespace WrenTV.Core;
 
 public sealed class WrenTVException(string message, int status = 0, bool unreachable = false) : Exception(message)
 {
+    /// The profile in use was deleted: only listing and opening others works.
+    public bool ProfileGone { get; init; }
+    /// The profile opens with its PIN, or with another than the one sent.
+    public bool PinRequired { get; init; }
+    /// Too many tries: seconds until the next.
+    public int? RetryAfter { get; init; }
+
     public int Status { get; } = status;
     /// The server didn't answer (restarting, say), as opposed to this PC being offline.
     public bool Unreachable { get; } = unreachable;
@@ -60,6 +67,18 @@ public sealed class WrenTVApi
         return id;
     });
 
+    /// What the server says with an error.
+    sealed class Refusal
+    {
+        public string? Error { get; set; }
+        public bool? ProfileGone { get; set; }
+        public bool? PinRequired { get; set; }
+        public int? RetryAfter { get; set; }
+    }
+
+    /// The server says the open profile was deleted.
+    public static event Action? ProfileGone;
+
     public WrenTVApi(Uri baseUrl, TokenSource? auth = null)
     {
         BaseUrl = baseUrl;
@@ -103,9 +122,13 @@ public sealed class WrenTVApi
             var status = (int)resp.StatusCode;
             if (status >= 400)
             {
-                string? msg = null;
-                try { msg = JsonDocument.Parse(text).RootElement.GetProperty("error").GetString(); } catch { }
-                throw new WrenTVException(msg ?? resp.ReasonPhrase ?? $"Error {status}", status);
+                Refusal? r = null;
+                try { r = Json.Parse<Refusal>(text); } catch { }
+                if (r?.ProfileGone == true) ProfileGone?.Invoke();
+                throw new WrenTVException(r?.Error ?? resp.ReasonPhrase ?? $"Error {status}", status)
+                {
+                    ProfileGone = r?.ProfileGone == true, PinRequired = r?.PinRequired == true, RetryAfter = r?.RetryAfter,
+                };
             }
             return (text, status);
         }
@@ -150,10 +173,20 @@ public sealed class WrenTVApi
     public Task<List<GenreCount>> Genres(string? library = null) =>
         Get<List<GenreCount>>("/api/genres", library == null ? null : [("libraryId", library)]);
 
-    public Task<ItemPage> GenreItems(string genre, string? library = null, string sort = "title")
+    /// Collections the owner shows as rows on a library's page, in order.
+    /// Older servers don't have them.
+    public async Task<List<CollectionShelf>> LibraryRows(string library)
+    {
+        try { return await Get<List<CollectionShelf>>($"/api/libraries/{library}/rows"); }
+        catch (WrenTVException e) when (e.Status == 404) { return []; }
+    }
+
+    public Task<ItemPage> GenreItems(string genre, string? library = null, string sort = "title", string? kind = null, bool unwatched = false)
     {
         var q = new List<(string, string)> { ("genre", genre), ("sort", sort) };
         if (library != null) q.Add(("libraryId", library));
+        if (kind != null) q.Add(("kind", kind));
+        if (unwatched) q.Add(("unwatched", "1"));
         return Get<ItemPage>("/api/genres/items", q);
     }
 
@@ -183,21 +216,18 @@ public sealed class WrenTVApi
         return Get<CollectionPageData>($"/api/collections/{id}", q.ToArray());
     }
 
+    public Task AddToCollection(string id, string item) => Send(HttpMethod.Post, $"/api/collections/{id}/items", body: new { itemIds = new[] { item } });
+    public Task RemoveFromCollection(string id, string item) => Send(HttpMethod.Delete, $"/api/collections/{id}/items/{item}");
+    /// The collections an item is in.
+    public Task<List<string>> ItemCollections(string id) => Get<List<string>>($"/api/items/{id}/collections");
+
     public Task<UserPrefs> Prefs() => Get<UserPrefs>("/api/me/prefs");
     public async Task<UserPrefs> SetPrefs(UserPrefs p) => Json.Parse<UserPrefs>((await Send(HttpMethod.Patch, "/api/me/prefs", body: p)).Body);
-    /// Just the poster size, so changing it doesn't resend the rest.
     /// Changes only whether the watchlist leaves out what's been watched.
     public async Task SetHideWatched(bool on) => await Send(HttpMethod.Patch, "/api/me/prefs", body: new HideWatchedPref { HideWatched = on });
+    /// Just the poster size, so changing it doesn't resend the rest.
     public async Task SetPosterSize(string size) => await Send(HttpMethod.Patch, "/api/me/prefs", body: new PosterPref { PosterSize = size });
     public async Task<string?> PosterSize() => (await Get<PosterPref>("/api/me/prefs")).PosterSize;
-
-    // Simkl and Trakt: what's watched here is sent there, and its history imported.
-    public Task<TrackerStatus> TrackerState(Tracker t) => Get<TrackerStatus>($"/api/me/{t.Id()}");
-    public Task TrackerLink(Tracker t) => Send(HttpMethod.Post, $"/api/me/{t.Id()}/link");
-    public Task TrackerCancelLink(Tracker t) => Send(HttpMethod.Delete, $"/api/me/{t.Id()}/link");
-    public Task TrackerUnlink(Tracker t) => Send(HttpMethod.Delete, $"/api/me/{t.Id()}");
-    public Task TrackerImport(Tracker t) => Send(HttpMethod.Post, $"/api/me/{t.Id()}/import");
-    public Task TrackerScrobble(Tracker t, bool on) => Send(HttpMethod.Patch, $"/api/me/{t.Id()}", body: new { scrobble = on });
 
     /// A TV waiting to be signed in with a code, and signing it in as the caller.
     public Task<PairInfo> PairInfo(string code) => Get<PairInfo>($"/api/pair/{code}");
@@ -222,6 +252,18 @@ public sealed class WrenTVApi
 
     public Task<VersionsResponse> Versions(string id) => Get<VersionsResponse>($"/api/items/{id}/versions");
 
+    /// Looks for new versions of a streamed movie or episode (a show means
+    /// its next episode). Versions says when it's over.
+    public Task<VersionsResponse> FindVersions(string id) => Post<VersionsResponse>($"/api/items/{id}/find-versions");
+
+    /// Has the server find subtitles in a language that fit what's playing.
+    /// track is the file's own one to try first; wrong asks for another.
+    public Task<AutoSubtitles> StartAutoSubtitles(string id, string sessionId, string language, int? track, bool wrong) =>
+        Post<AutoSubtitles>($"/api/items/{id}/subtitles/auto", new { sessionId, language, track, wrong = wrong ? true : (bool?)null });
+
+    public Task<AutoSubtitles> AutoSubtitles(string id, string sessionId, string language) =>
+        Get<AutoSubtitles>($"/api/items/{id}/subtitles/auto", [("sid", sessionId), ("lang", language)]);
+
     /// Searches the subtitle sites for the item.
     public async Task<OnlineSubtitleSearch> SearchOnlineSubtitles(string id) =>
         Json.Parse<OnlineSubtitleSearch>((await Send(HttpMethod.Get, $"/api/items/{id}/subtitles/online", timeout: TimeSpan.FromSeconds(40))).Body);
@@ -237,6 +279,7 @@ public sealed class WrenTVApi
         using var req = new HttpRequestMessage(HttpMethod.Get, Absolute(path));
         req.Headers.Add("X-WrenTV-Client", ClientName);
         req.Headers.Add("X-WrenTV-Device", deviceId.Value);
+        if (Auth != null) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await Auth.Token());
         using var resp = await Http.SendAsync(req, ct);
         resp.EnsureSuccessStatusCode();
         var final = !resp.Headers.TryGetValues("X-Subtitle-Complete", out var v) || v.FirstOrDefault() != "false";
@@ -306,6 +349,10 @@ public sealed class WrenTVApi
 
     public Task SetWatched(string id, bool watched) => Send(HttpMethod.Post, $"/api/items/{id}/watched", body: new { watched });
 
+    /// Takes a movie, or an episode's show, off Continue Watching until it's
+    /// watched again. Where it was left is kept.
+    public Task HideFromContinue(string id) => Send(HttpMethod.Delete, $"/api/items/{id}/continue");
+
     public Task<List<Item>> Watchlist() => Get<List<Item>>("/api/watchlist");
     public Task SetWatchlist(string id, bool on) => Send(on ? HttpMethod.Put : HttpMethod.Delete, $"/api/items/{id}/watchlist");
 
@@ -320,7 +367,7 @@ public sealed class WrenTVApi
         if (from is { } f) q.Add(("from", f.ToString()));
         return (await Get<LiveGuideResponse>("/api/livetv/guide", q)).Channels;
     }
-    public Task<LiveSearchResult> LiveSearch(string q) => Get<LiveSearchResult>("/api/livetv/search", [("q", q)]);
+    public Task<LiveSearchResult> LiveSearch(string q) => Get<LiveSearchResult>("/api/livetv/search", [("q", q), ("limit", "40")]);
     public Task SetLiveFavorite(string id, bool on) => Send(on ? HttpMethod.Put : HttpMethod.Delete, $"/api/livetv/favorites/{Uri.EscapeDataString(id)}");
     /// Follows a show, by title, so its airings gather under Your shows; or stops.
     public Task SetLiveShow(string title, bool on) => Send(HttpMethod.Post, "/api/livetv/shows", body: new { title, on });
@@ -381,6 +428,9 @@ public sealed class WrenTVApi
         Send(HttpMethod.Delete, $"/api/layouts/{scope}", [("target", everyone ? "default" : "me")]);
 
     // Admin
+    /// Saves a streamed title on the server; answers how many files that is.
+    public async Task<int> ServerDownload(string id) =>
+        (await Post<Dictionary<string, int>>($"/api/items/{id}/server-download")).GetValueOrDefault("queued");
     public Task<List<ServerDownload>> ServerDownloads() => Get<List<ServerDownload>>("/api/admin/downloads");
     public Task CancelServerDownload(string id) => Send(HttpMethod.Delete, $"/api/admin/downloads/{id}");
     public Task RetryServerDownload(string id) => Send(HttpMethod.Post, $"/api/admin/downloads/{id}/retry");

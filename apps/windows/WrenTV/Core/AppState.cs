@@ -4,7 +4,7 @@ namespace WrenTV.Core;
 
 /// Who's signed in, to which server, and what they may do. Lives on the UI
 /// thread; Changed fires whenever the screen should be rebuilt.
-public sealed class AppState
+public sealed partial class AppState
 {
     public Uri? ServerUrl { get; private set; }
     public WrenTVApi? Api { get; private set; }
@@ -32,14 +32,26 @@ public sealed class AppState
     public event Action? Refreshed;
 
     public bool CanStream => (Server?.Streaming ?? false) && (Limits?.CanStream ?? true);
-    public bool HasLiveTv => Server?.LiveTv ?? false;
+    public bool HasLiveTv => (Server?.LiveTv ?? false) && !IsKids;
     public bool IsAdmin => User is { } u && (u.IsAdmin || u.Role is "owner" or "admin");
+
+    /// Movies and episodes saved on this PC.
+    public DownloadManager Downloads { get; } = new();
+
+    /// A few words at the bottom of the window, gone again shortly.
+    public event Action<string>? Said;
+    public void Say(string text) => Said?.Invoke(text);
 
     CancellationTokenSource? events;
     CancellationTokenSource? picking;
 
     public AppState()
     {
+        WrenTVApi.ProfileGone += () => App.OnUi(async () =>
+        {
+            // Asks again: it may be a late answer about whoever was here before.
+            if (User != null) await RefreshStatus();
+        });
         NetworkChange.NetworkAddressChanged += (_, _) => App.OnUi(async () =>
         {
             await Task.Delay(2000); // let the new network settle
@@ -83,7 +95,7 @@ public sealed class AppState
             // Account servers can also have local accounts, so a saved local token comes first.
             if (Store.GetSecret(url.AbsoluteUri) is { } token)
             {
-                await FinishSignIn(url, new TokenSource(token), null);
+                await FinishSignIn(baseUrl, new TokenSource(token), null, url.AbsoluteUri);
             }
             else if (info.UsesAccounts)
             {
@@ -108,6 +120,8 @@ public sealed class AppState
         Account = session;
         AccountEmail = session.Email;
         await LoadAccountServers();
+        if (AccountInvites.Count == 0 && AccountServers is [var only])
+            try { await Open(only); } catch { }
     }
 
     /// Signs in to a Wren TV account. Returns false when a new account must confirm its email first.
@@ -202,12 +216,13 @@ public sealed class AppState
     /// Leaves this server but stays signed in to the account.
     public void SwitchServer()
     {
-        events?.Cancel();
+        ForgetViewer();
         Api = null;
         User = null;
         Limits = null;
-        Libraries = [];
+        Profiles.Clear();
         AccessIssue = null;
+        Downloads.Disconnect();
         ForgetServer();
         if (Account == null && Store.Session(accountClient.StoreKey) is { } s)
         {
@@ -256,10 +271,12 @@ public sealed class AppState
         if (ServerUrl is not { } url) return;
         var anon = new WrenTVApi(url);
         var resp = createOwner ? await anon.SetupOwner(username, password) : await anon.Login(username, password);
-        Store.SetSecret(url.AbsoluteUri, resp.Token);
-        var api = new WrenTVApi(url, new TokenSource(resp.Token));
-        try { Limits = (await api.Me()).Limits; } catch { }
-        SignedIn(api, resp.User);
+        await FinishSignIn(url, new TokenSource(resp.Token), null, url.AbsoluteUri, fresh: true);
+        if (AccessIssue is { } issue)
+        {
+            AccessIssue = null;
+            throw new WrenTVException(issue);
+        }
         Notify();
     }
 
@@ -321,7 +338,7 @@ public sealed class AppState
             {
                 var ticket = await accountClient.ServerTicket(serverId, await auth.AccountToken());
                 var r = await new WrenTVApi(url).Exchange(ticket);
-                Store.SetSecret(key, r.Token);
+                // Saved once someone has said who's watching.
                 auth.SetServerToken(r.Token);
             }
             catch (WrenTVException e) when (e.Status is 404 or 405)
@@ -350,7 +367,7 @@ public sealed class AppState
                 return;
             }
         }
-        var rejected = await FinishSignIn(url, auth, session.Email, keepAccountOn401: !retried);
+        var rejected = await FinishSignIn(url, auth, session.Email, key, fresh: saved == null, keepAccountOn401: !retried);
         if (rejected && !retried)
         {
             // The server no longer takes its old token (signed out there, or
@@ -362,7 +379,7 @@ public sealed class AppState
 
     /// Returns true when the server turned the token down and
     /// keepAccountOn401 left the sign-in alone for the caller to retry.
-    async Task<bool> FinishSignIn(Uri url, TokenSource auth, string? email, bool keepAccountOn401 = false)
+    async Task<bool> FinishSignIn(Uri url, TokenSource auth, string? email, string key, bool fresh = false, bool keepAccountOn401 = false)
     {
         var api = new WrenTVApi(url, auth);
         AccountEmail = email;
@@ -370,10 +387,9 @@ public sealed class AppState
         {
             var me = await api.Me();
             AccessIssue = null;
-            Limits = me.Limits;
-            SignedIn(api, me.User);
-            PickAddress();
+            await Arrive(api, me, key, fresh);
         }
+        catch (WrenTVException e) when (e.ProfileGone) { await ProfileWasDeleted(api); }
         catch (WrenTVException e) when (e.Status == 401)
         {
             if (keepAccountOn401) return true;
@@ -395,18 +411,24 @@ public sealed class AppState
     {
         Api = api;
         User = user;
+        Downloads.Connect(api, Limits);
         _ = ReloadLibraries();
-        _ = LoadPosterSize(api);
+        _ = LoadPosterSize(api, user.Id);
         Listen();
     }
 
     /// Poster size is saved to the account; the copy here is so the first page opens at the right size.
-    async Task LoadPosterSize(WrenTVApi api)
+    async Task LoadPosterSize(WrenTVApi api, string who)
     {
         try
         {
             var size = await api.PosterSize();
+            if (User?.Id != who) return;
+            var was = Store.GetString("posterSize");
             if (size is "small" or "medium" or "large") Store.Set("posterSize", size == "medium" ? null : size);
+            // Not the last person's.
+            else if (Profiles.List.Count > 1) Store.Set<string>("posterSize", null);
+            if (Store.GetString("posterSize") != was) Bump();
         }
         catch { }
     }
@@ -414,6 +436,8 @@ public sealed class AppState
     void ClearCredentials()
     {
         if (ServerUrl is { } url) Store.SetSecret(url.AbsoluteUri, null);
+        // The address may have changed since signing in.
+        if (Profiles.Key.Length > 0) Store.SetSecret(Profiles.Key, null);
         foreach (var id in new[] { Server?.ServerId, Store.GetString("serverId") })
             if (!string.IsNullOrEmpty(id)) Store.SetSecret(ServerTokenKey(id), null);
         if (Store.Session(accountClient.StoreKey) is { } session) _ = accountClient.SignOut(session);
@@ -428,11 +452,13 @@ public sealed class AppState
     public void SignOut()
     {
         ClearCredentials();
-        events?.Cancel();
+        ForgetViewer();
         Api = null;
         User = null;
         Limits = null;
-        Libraries = [];
+        var hide = Profiles.List.Any(p => p.Kids || p.HasPin);
+        Profiles.Clear();
+        Downloads.SignedOut(hide);
         ForgetServer();
         Notify();
     }
@@ -473,6 +499,7 @@ public sealed class AppState
             if (best == null || cts.IsCancellationRequested || Api is not { } current) return;
             if (AddressPicker.Key(best) == AddressPicker.Key(current.BaseUrl)) return;
             Api = new WrenTVApi(best, current.Auth);
+            Downloads.Connect(Api, Limits);
             Listen();
         });
     }
@@ -480,7 +507,14 @@ public sealed class AppState
     public async Task ReloadLibraries()
     {
         if (Api is not { } api) return;
-        try { Libraries = await api.Libraries(); } catch { }
+        try
+        {
+            var libs = await api.Libraries();
+            // Someone else may have come in meanwhile.
+            if (Api?.Auth != api.Auth) return;
+            Libraries = libs;
+        }
+        catch { }
         await RefreshStatus();
         Notify();
     }
@@ -500,7 +534,20 @@ public sealed class AppState
             }
         }
         catch { }
-        try { Limits = (await api.Me()).Limits; } catch { }
+        try
+        {
+            var me = await api.Me();
+            // Someone else may have come in meanwhile.
+            if (me.User.Id != User?.Id) return;
+            Limits = me.Limits;
+            Downloads.Connect(Api ?? api, Limits);
+            await RefreshProfiles();
+        }
+        catch (WrenTVException e) when (e.ProfileGone)
+        {
+            if (User != null) await ProfileWasDeleted(api);
+        }
+        catch { }
     }
 
     void Listen()
@@ -540,8 +587,7 @@ public sealed class AppState
         {
             try { await Task.Delay(800, cts.Token); } catch { return; }
             Refreshed?.Invoke();
-            if (Api is { } api)
-                try { Libraries = await api.Libraries(); } catch { }
+            await ReloadLibraries();
         });
     }
 }

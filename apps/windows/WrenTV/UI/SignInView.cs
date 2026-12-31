@@ -1,9 +1,7 @@
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Windows.System;
 using WrenTV.Core;
 
 namespace WrenTV.UI;
@@ -14,340 +12,277 @@ sealed class SignInView : Grid
 {
     static AppState State => App.State;
 
-    enum Mode { Account, CreateAccount, Address }
-    Mode mode = Mode.Account;
-    // Signing in to an account server with a local username instead.
+    /// Connecting by typing a server's address instead of through an account.
+    bool byAddress;
+    /// Signing in to an account server with a local username instead.
     bool useUsername;
-    readonly Grid card = new();
-    bool busy;
+    bool creating, busy;
+    string address = "", username = "", email = "", name = "";
+    string? error, notice, opening;
+    readonly StackPanel middle = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(0, 60, 0, 60) };
 
     public SignInView()
     {
-        Background = new SolidColorBrush(Theme.Base);
-        var glow = new Border
+        // The mark's own warmth, low in the window.
+        Children.Add(new Border
         {
+            IsHitTestVisible = false,
             Background = new RadialGradientBrush
             {
-                Center = new Windows.Foundation.Point(0.5, 0),
-                GradientOrigin = new Windows.Foundation.Point(0.5, 0),
-                RadiusX = 0.9,
-                RadiusY = 0.7,
-                GradientStops =
-                {
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x40, 0xE0, 0x4A, 0x2A), Offset = 0 },
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0, 0xE0, 0x4A, 0x2A), Offset = 1 },
-                },
+                Center = new(0.5, 1.15), GradientOrigin = new(0.5, 1.15), RadiusX = 0.6, RadiusY = 0.9,
+                GradientStops = { new GradientStop { Color = Kit.Alpha(Tokens.Ember, 0.22), Offset = 0 }, new GradientStop { Color = Kit.Alpha(Tokens.Ember, 0), Offset = 1 } },
             },
-        };
-        Children.Add(glow);
-        var scroll = new ScrollViewer { Content = card, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        card.HorizontalAlignment = HorizontalAlignment.Center;
-        card.VerticalAlignment = VerticalAlignment.Center;
-        card.Margin = new Thickness(24, 40, 24, 40);
-        Children.Add(scroll);
+        });
+        Children.Add(new ScrollViewer { Content = middle, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        if (State.ServerUrl is { } url && State.Account == null) { byAddress = true; address = url.AbsoluteUri; }
         Render();
+        if (byAddress && State.Server == null) Loaded += (_, _) => Connect();
     }
+
+    /// A server typed in by address has answered.
+    bool Connected => byAddress && State.ServerUrl != null && State.Server != null;
 
     public void Render()
     {
-        card.Children.Clear();
-        UIElement content;
-        if (State.AccessIssue is { } issue) content = AccessIssue(issue);
-        else if (State.ServerUrl != null && State.Server is { } info) content = ServerSignIn(info);
-        else if (State.Account != null && mode != Mode.Address) content = ServerList();
-        else content = mode switch
+        // An account server reached before the app knew of an account.
+        if (State.ServerUrl != null && State.AccessIssue != null && State.AccountServers == null) byAddress = true;
+        middle.Children.Clear();
+        var brand = Ui.Asset("lockup.png", 46);
+        brand.HorizontalAlignment = HorizontalAlignment.Center;
+        brand.Margin = new Thickness(0, 0, 0, 34);
+        middle.Children.Add(Kit.Named(brand, "Wren TV"));
+        var form = Ui.Column(14);
+        if (State.Account != null && !byAddress) Servers(form);
+        else if (!byAddress) AccountForm(form);
+        else if (!Connected) AddressForm(form);
+        else ServerForm(form, State.Server!);
+        if (error != null) form.Children.Add(Bad(error));
+        middle.Children.Add(new Border
         {
-            Mode.Address => AddressForm(),
-            Mode.CreateAccount => AccountForm(create: true),
-            _ => AccountForm(create: false),
-        };
-        var logo = Ui.Asset("lockup.png", 44);
-        logo.HorizontalAlignment = HorizontalAlignment.Center;
-        var col = Ui.Column(28, logo, Ui.Card(content, 32));
-        col.Width = 440;
-        card.Children.Add(col);
+            Child = form, Width = 440, Padding = new Thickness(30), CornerRadius = new CornerRadius(20), Background = Kit.Cream(0.05), BorderBrush = Kit.White(0.08), BorderThickness = new Thickness(1),
+        });
+        var links = Ui.Column(8);
+        links.HorizontalAlignment = HorizontalAlignment.Center;
+        links.Margin = new Thickness(0, 18, 0, 0);
+        void Link(string text, Action f)
+        {
+            var b = Kit.Quiet(text, () => { error = null; notice = null; f(); Render(); });
+            b.HorizontalAlignment = HorizontalAlignment.Center;
+            links.Children.Add(b);
+        }
+        if (!byAddress) Link(State.Account != null ? "Connect by address instead" : "Connect to a server by address", () => byAddress = true);
+        else if (!Connected) Link(State.Account != null ? "Back to your servers" : "Sign in with a Wren TV account instead", () => byAddress = false);
+        else if (State.Server is { UsesAccounts: true } s && State.AccessIssue == null)
+        {
+            if (useUsername) Link("Sign in with a Wren TV account instead", () => useUsername = false);
+            else if (s.LocalAccounts == true) Link("Have a username for this server? Sign in with it", () => useUsername = true);
+        }
+        // Downloads play offline, so they're reachable before connecting.
+        if (State.Downloads.Items.Count > 0)
+        {
+            var n = State.Downloads.Items.Count(x => x.Status == DownloadStatus.Done);
+            var b = Kit.Quiet("Watch downloads" + (n > 0 ? $" ({n})" : ""), () => App.Shell?.ShowDownloads(), Glyph.Download);
+            b.HorizontalAlignment = HorizontalAlignment.Center;
+            links.Children.Add(b);
+        }
+        middle.Children.Add(links);
     }
 
-    static TextBox Field(string header, string placeholder = "") => new() { Header = header, PlaceholderText = placeholder };
-    static PasswordBox Password(string header = "Password") => new() { Header = header };
-
-    static StackPanel Heading(string title, string message)
+    static StackPanel Heading(string title, string? detail = null)
     {
-        var p = Ui.Column(6, Ui.Text(title, 22, FontWeights.Bold), Ui.Secondary(message, 14, 4));
+        var p = Ui.Column(4, Ui.Title(title, 26));
+        if (!string.IsNullOrEmpty(detail)) p.Children.Add(Ui.Secondary(detail, 14, 3));
         p.Margin = new Thickness(0, 0, 0, 6);
         return p;
     }
 
-    static Button Wide(Button b)
+    static TextBlock Note(string text) => Ui.Secondary(text, 13.5, 8);
+    static TextBlock Bad(string text) => Ui.Text(text, 13.5, color: new SolidColorBrush(Theme.Bad), maxLines: 6);
+
+    /// The step's one main action, across the card.
+    Button Wide(string title, Action f, Func<bool> ready, params Control[] fields)
     {
-        b.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var label = Kit.Label(null, title);
+        if (busy) label.Children.Insert(0, new ProgressRing { IsActive = true, Width = 16, Height = 16, MinWidth = 0, MinHeight = 0, Foreground = new SolidColorBrush(Tokens.Ink) });
+        var b = Kit.Wide(Kit.Button(label, f, Look.Primary));
+        b.Margin = new Thickness(0, 4, 0, 0);
+        void Check() => b.IsEnabled = !busy && ready();
+        foreach (var c in fields)
+        {
+            if (c is TextBox t) t.TextChanged += (_, _) => Check();
+            if (c is PasswordBox p) p.PasswordChanged += (_, _) => Check();
+            Kit.OnEnter(c, () => { if (b.IsEnabled) f(); });
+        }
+        Check();
         return b;
     }
 
-    static HyperlinkButton Link(string text, Action onClick)
-    {
-        var l = new HyperlinkButton { Content = text, HorizontalAlignment = HorizontalAlignment.Center };
-        l.Click += (_, _) => onClick();
-        return l;
-    }
-
-    /// Runs a sign-in step with the form disabled and its error shown in place.
-    async void Run(StackPanel form, InfoBar err, Func<Task> work)
+    /// Runs a step, with its error shown in the card.
+    async void Run(Func<Task> work)
     {
         if (busy) return;
         busy = true;
-        err.IsOpen = false;
-        form.IsHitTestVisible = false;
-        form.Opacity = 0.6;
-        try { await work(); }
-        catch (Exception e)
+        error = null;
+        notice = null;
+        middle.IsHitTestVisible = false;
+        // Not drawn again until it's over: what was typed stays put.
+        foreach (var b in Everything<Button>(middle)) b.IsEnabled = false;
+        try { await work(); } catch (Exception e) { error = e.Message; }
+        busy = false;
+        opening = null;
+        middle.IsHitTestVisible = true;
+        if (IsLoaded) Render();
+    }
+
+    static IEnumerable<T> Everything<T>(DependencyObject e) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(e); i++)
         {
-            err.Message = e.Message;
-            err.IsOpen = true;
-        }
-        finally
-        {
-            busy = false;
-            form.IsHitTestVisible = true;
-            form.Opacity = 1;
+            var c = VisualTreeHelper.GetChild(e, i);
+            if (c is T t) yield return t;
+            foreach (var x in Everything<T>(c)) yield return x;
         }
     }
 
-    static void SubmitOnEnter(Control c, Action submit) =>
-        c.KeyDown += (_, e) =>
-        {
-            if (e.Key == VirtualKey.Enter) { submit(); e.Handled = true; }
-        };
-
     // Wren TV account
 
-    UIElement AccountForm(bool create)
+    void AccountForm(StackPanel form)
     {
-        var name = Field("Your name");
-        var email = Field("Email", "you@example.com");
-        email.InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.EmailSmtpAddress) } };
-        var pass = Password();
-        var err = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false };
-        var done = new InfoBar { Severity = InfoBarSeverity.Success, IsClosable = false, IsOpen = false };
-        var form = Ui.Column(14);
-        void Submit() => Run(form, err, async () =>
+        form.Children.Add(Heading(creating ? "Create your account" : "Sign in", creating ? "One Wren TV account works on every device." : "With your Wren TV account."));
+        var fields = new List<Control>();
+        if (creating)
         {
-            if (email.Text.Trim().Length == 0 || pass.Password.Length == 0) throw new WrenTVException("Enter your email and password.");
-            var ok = await State.SignInToAccount(email.Text.Trim(), pass.Password, create ? (name.Text.Trim() is { Length: > 0 } n ? n : email.Text.Trim()) : null);
-            if (!ok)
-            {
-                done.Title = "Check your email";
-                done.Message = $"We sent a confirmation link to {email.Text.Trim()}. Open it, then sign in here.";
-                done.IsOpen = true;
-                mode = Mode.Account;
-            }
-        });
-        form.Children.Add(Heading(create ? "Create your account" : "Sign in",
-            create ? "One Wren TV account for every server you own or are shared." : "Sign in with your Wren TV account to see your servers."));
-        if (create) form.Children.Add(name);
-        form.Children.Add(email);
-        form.Children.Add(pass);
-        form.Children.Add(err);
-        form.Children.Add(done);
-        form.Children.Add(Wide(Ui.Button(create ? "Create Account" : "Sign In", Submit, accent: true)));
-        SubmitOnEnter(pass, Submit);
-        form.Children.Add(Link(create ? "Have an account? Sign in" : "New here? Create an account", () =>
+            var n = Kit.Field("Name", name);
+            n.TextChanged += (_, _) => name = n.Text;
+            fields.Add(n);
+        }
+        var mail = Kit.Field("Email", email);
+        mail.InputScope = new Microsoft.UI.Xaml.Input.InputScope { Names = { new Microsoft.UI.Xaml.Input.InputScopeName(Microsoft.UI.Xaml.Input.InputScopeNameValue.EmailSmtpAddress) } };
+        mail.TextChanged += (_, _) => email = mail.Text;
+        var pass = Kit.Secret("Password");
+        fields.Add(mail);
+        fields.Add(pass);
+        foreach (var f in fields) form.Children.Add(f);
+        form.Children.Add(Wide(creating ? "Create account" : "Sign in", () => Run(async () =>
         {
-            mode = create ? Mode.Account : Mode.CreateAccount;
-            Render();
-        }));
-        form.Children.Add(Link("Connect to a server by address", () => { mode = Mode.Address; Render(); }));
-        return form;
+            var e = email.Trim();
+            var n = creating ? name.Trim() : null;
+            // Signed in through a server typed in by address, or straight to the account.
+            var ok = Connected ? await State.AccountSignIn(e, pass.Password, n) : await State.SignInToAccount(e, pass.Password, n);
+            if (ok) return;
+            notice = "Check your email to confirm your account, then sign in.";
+            creating = false;
+        }), () => email.Trim().Length > 0 && pass.Password.Length > 0 && (!creating || name.Trim().Length > 0), [.. fields]));
+        if (notice != null) form.Children.Add(Note(notice));
+        var other = Kit.Quiet(creating ? "Already have an account? Sign in" : "New to Wren TV? Create an account", () => { creating = !creating; error = null; notice = null; Render(); });
+        other.HorizontalAlignment = HorizontalAlignment.Center;
+        form.Children.Add(other);
     }
 
     // The account's servers
 
-    UIElement ServerList()
+    void Servers(StackPanel form)
     {
-        var form = Ui.Column(12);
-        var err = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false };
-        form.Children.Add(Heading("Choose a server", $"Signed in as {State.AccountEmail}."));
-        AddInvites(form, err);
-        if (State.AccountServers is not { } servers)
+        form.Children.Add(Kit.Columns(8, (Heading("Your servers", State.AccountEmail), true), (Kit.Round(Glyph.Refresh, "Refresh", () => _ = State.LoadAccountServers(), 34), false)));
+        Invites(form);
+        if (State.AccountServers is { } servers)
         {
-            form.Children.Add(State.AccountServersError is { } e
-                ? Ui.Error(e)
-                : new ProgressRing { IsActive = true, Width = 32, Height = 32, HorizontalAlignment = HorizontalAlignment.Center });
-        }
-        else if (servers.Count == 0)
-        {
-            if (State.AccountInvites.Count == 0) form.Children.Add(Ui.Secondary("No servers yet. Install Wren TV Server and sign in to it with this account, or ask a friend to share theirs with this email address.", 14, 6));
-        }
-        else
-        {
+            if (servers.Count == 0 && State.AccountInvites.Count == 0)
+                form.Children.Add(Note($"No servers yet. Install Wren TV on a computer and claim it with this account, or ask a server’s owner to share it with {State.AccountEmail ?? "this email"}."));
             foreach (var s in servers)
             {
-                var seen = s.LastSeenAt is { } at
-                    ? DateTimeOffset.UtcNow - at < TimeSpan.FromMinutes(10) ? "Online" : $"Last seen {at.LocalDateTime:g}"
-                    : "Not seen yet";
-                var row = new Grid { ColumnSpacing = 14 };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var icon = new Border
-                {
-                    Width = 40, Height = 40, CornerRadius = new CornerRadius(10),
-                    Background = Theme.Brush(Theme.Ember, 0.18),
-                    Child = Ui.Icon("", 18, Theme.EmberBrush),
-                };
-                row.Children.Add(icon);
-                var text = Ui.Column(2, Ui.Text(s.Name, 15, FontWeights.SemiBold), Ui.Secondary(seen));
-                text.VerticalAlignment = VerticalAlignment.Center;
-                Grid.SetColumn(text, 1);
-                row.Children.Add(text);
-                var chevron = Ui.Icon("", 12, Theme.TertiaryText);
-                Grid.SetColumn(chevron, 2);
-                row.Children.Add(chevron);
-                var b = new Button
-                {
-                    Content = row,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                    Padding = new Thickness(12),
-                    CornerRadius = new CornerRadius(10),
-                };
-                b.Click += (_, _) => Run(form, err, () => State.Open(s));
+                var words = Ui.Column(2, Ui.Text(s.Name, 15, FontWeights.SemiBold), Ui.Secondary(Detail(s), 12.5));
+                words.VerticalAlignment = VerticalAlignment.Center;
+                var g = Kit.Columns(14, (Ui.Icon(Glyph.Server, 18, new SolidColorBrush(Tokens.EmberText)), false), (words, true),
+                    (opening == s.Id ? Kit.Spinner(18) : Ui.Icon(Glyph.Right, 12, Theme.SecondaryText), false));
+                g.Height = 64;
+                g.Padding = new Thickness(16, 0, 16, 0);
+                var box = new Border { Child = g, Background = Kit.Cream(0.06), CornerRadius = new CornerRadius(14) };
+                var b = Kit.Named(Kit.Wide(Kit.Button(box, () => { opening = s.Id; Render(); Run(() => State.Open(s)); }, Look.Plain)), s.Name);
+                b.CornerRadius = new CornerRadius(14);
+                b.OnHover(h => box.Background = Kit.Cream(h ? 0.12 : 0.06));
                 form.Children.Add(b);
             }
         }
-        form.Children.Add(err);
-        var actions = Ui.Row(8,
-            Ui.Button("Refresh", () => _ = State.LoadAccountServers(), ""),
-            Ui.Button("Sign Out", State.SignOut, ""));
-        actions.HorizontalAlignment = HorizontalAlignment.Center;
-        actions.Margin = new Thickness(0, 8, 0, 0);
-        form.Children.Add(actions);
-        form.Children.Add(Link("Connect to a server by address", () => { mode = Mode.Address; Render(); }));
-        return form;
+        else if (State.AccountServersError is { } e) form.Children.Add(Bad(e));
+        else { var s = Kit.Spinner(30); s.Margin = new Thickness(0, 18, 0, 18); form.Children.Add(s); }
+        if (State.AccessIssue is { } issue) form.Children.Add(Note(issue));
+        var leave = Kit.Soft("Sign out", State.SignOut);
+        leave.HorizontalAlignment = HorizontalAlignment.Left;
+        form.Children.Add(leave);
     }
 
-    // Servers other people want to share with the account. Nothing is added
-    // until an invite is accepted.
-    void AddInvites(StackPanel form, InfoBar err)
+    static string Detail(AccountServer s)
+    {
+        var whose = s.OwnerId == State.Account?.UserId ? "Yours" : "Shared with you";
+        if (s.LastSeenAt is not { } seen) return whose + " · never online";
+        var ago = DateTimeOffset.UtcNow - seen;
+        if (ago < TimeSpan.FromMinutes(10)) return whose + " · online";
+        var said = ago.TotalHours < 1 ? Core.Say.Count((int)ago.TotalMinutes, "minute") : ago.TotalDays < 1 ? Core.Say.Count((int)ago.TotalHours, "hour") : Core.Say.Count((int)ago.TotalDays, "day");
+        return $"{whose} · seen {said} ago";
+    }
+
+    /// Servers other people want to share with the account. Nothing is added
+    /// until an invite is accepted.
+    void Invites(StackPanel form)
     {
         if (State.AccountInvites.Count == 0) return;
-        form.Children.Add(Ui.Text("Invites", 15, FontWeights.SemiBold));
-        form.Children.Add(Ui.Secondary("Only accept servers from people you know."));
+        form.Children.Add(Ui.Title("Invites", 17));
+        form.Children.Add(Note("Only accept servers from people you know."));
         foreach (var i in State.AccountInvites)
         {
-            var buttons = Ui.Row(8,
-                Ui.Button("Accept", () => Run(form, err, () => State.Answer(i, true)), accent: true),
-                Ui.Button("Decline", () => Run(form, err, () => State.Answer(i, false))));
-            var card = Ui.Column(8, Ui.Text(i.ServerName, 15, FontWeights.SemiBold), Ui.Secondary($"From {i.From}"), buttons);
-            card.Margin = new Thickness(0, 0, 0, 8);
-            form.Children.Add(card);
+            var from = Ui.Column(2, Ui.Text(i.ServerName, 15, FontWeights.SemiBold), Ui.Secondary($"From {i.From}", 12.5, 2));
+            var answer = Ui.Row(8, Kit.Button(Kit.Label(null, "Accept"), () => Run(() => State.Answer(i, true)), Look.PrimarySoft), Kit.Soft("Decline", () => Run(() => State.Answer(i, false))));
+            form.Children.Add(new Border { Child = Ui.Column(12, from, answer), Padding = new Thickness(16), CornerRadius = new CornerRadius(14), Background = Kit.Cream(0.06) });
         }
     }
 
     // A server by address
 
-    UIElement AddressForm()
+    void AddressForm(StackPanel form)
     {
-        var address = Field("Server address", "192.168.1.20:32500");
-        var err = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false };
-        var form = Ui.Column(14);
-        void Submit() => Run(form, err, async () =>
-        {
-            if (address.Text.Trim().Length == 0) throw new WrenTVException("Enter the server's address.");
-            await State.Connect(address.Text);
-            Render();
-        });
-        form.Children.Add(Heading("Connect to a server", "Enter the address of a Wren TV server on your network or the internet."));
-        form.Children.Add(address);
-        form.Children.Add(err);
-        form.Children.Add(Wide(Ui.Button("Connect", Submit, accent: true)));
-        SubmitOnEnter(address, Submit);
-        form.Children.Add(Link(State.Account != null ? "Back to your servers" : "Sign in with a Wren TV account instead", () =>
-        {
-            mode = Mode.Account;
-            Render();
-        }));
-        return form;
+        form.Children.Add(Heading("Connect to a server", "Type its address on your network, or the one its owner gave you."));
+        var field = Kit.Field("192.168.1.10:32500", address);
+        field.TextChanged += (_, _) => address = field.Text;
+        form.Children.Add(field);
+        form.Children.Add(Wide("Connect", Connect, () => address.Trim().Length > 0, field));
     }
 
-    UIElement ServerSignIn(ServerInfo info)
+    void Connect() => Run(async () =>
     {
-        if (info.UsesAccounts && !useUsername) return ServerAccountForm(info);
-        var setup = info.NeedsOwner;
-        var user = Field("Username");
-        var pass = Password();
-        var confirm = Password("Confirm password");
-        var err = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false };
-        var form = Ui.Column(14);
-        void Submit() => Run(form, err, async () =>
-        {
-            if (user.Text.Trim().Length == 0 || pass.Password.Length == 0) throw new WrenTVException("Enter a username and password.");
-            if (setup && pass.Password != confirm.Password) throw new WrenTVException("The passwords don't match.");
-            await State.Login(user.Text.Trim(), pass.Password, setup);
-        });
-        form.Children.Add(Heading(setup ? $"Set up {info.Name}" : $"Sign in to {info.Name}",
-            setup ? "Create the owner account for this server." : info.UsesAccounts ? "Use the username the server's admin gave you." : "Use your account on this server."));
-        form.Children.Add(user);
-        form.Children.Add(pass);
-        if (setup) form.Children.Add(confirm);
-        form.Children.Add(err);
-        form.Children.Add(Wide(Ui.Button(setup ? "Create Owner Account" : "Sign In", Submit, accent: true)));
-        SubmitOnEnter(setup ? confirm : pass, Submit);
-        if (info.UsesAccounts) form.Children.Add(Link("Sign in with a Wren TV account instead", () => { useUsername = false; Render(); }));
-        form.Children.Add(Link("Use a different server", State.ForgetUnreachable));
-        return form;
-    }
+        try { await State.Connect(address); }
+        catch (Exception e) { throw new WrenTVException("Couldn’t reach server: " + e.Message); }
+    });
 
-    UIElement ServerAccountForm(ServerInfo info)
+    void ServerForm(StackPanel form, ServerInfo server)
     {
-        var create = mode == Mode.CreateAccount;
-        var name = Field("Your name");
-        var email = Field("Email", "you@example.com");
-        var pass = Password();
-        var err = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false };
-        var done = new InfoBar { Severity = InfoBarSeverity.Success, IsClosable = false, IsOpen = false };
-        var form = Ui.Column(14);
-        void Submit() => Run(form, err, async () =>
+        var name = Ui.Text(server.Name, 14, FontWeights.SemiBold);
+        name.VerticalAlignment = VerticalAlignment.Center;
+        var g = Kit.Columns(10, (Ui.Icon(Glyph.Server, 15, new SolidColorBrush(Tokens.EmberText)), false), (name, true), (Kit.Soft("Change", () => { error = null; useUsername = false; State.ForgetUnreachable(); }), false));
+        form.Children.Add(new Border { Child = g, Height = 50, Padding = new Thickness(14, 0, 8, 0), CornerRadius = new CornerRadius(12), Background = Kit.Cream(0.06), Margin = new Thickness(0, 0, 0, 4) });
+        if (State.AccessIssue is { } issue)
         {
-            if (email.Text.Trim().Length == 0 || pass.Password.Length == 0) throw new WrenTVException("Enter your email and password.");
-            var ok = await State.AccountSignIn(email.Text.Trim(), pass.Password, create ? (name.Text.Trim() is { Length: > 0 } n ? n : email.Text.Trim()) : null);
-            if (!ok)
-            {
-                done.Title = "Check your email";
-                done.Message = $"We sent a confirmation link to {email.Text.Trim()}. Open it, then sign in here.";
-                done.IsOpen = true;
-            }
-        });
-        form.Children.Add(Heading(create ? "Create your account" : $"Sign in to {info.Name}",
-            "This server uses Wren TV accounts. Sign in with the email the owner shared it with."));
-        if (create) form.Children.Add(name);
-        form.Children.Add(email);
-        form.Children.Add(pass);
-        form.Children.Add(err);
-        form.Children.Add(done);
-        form.Children.Add(Wide(Ui.Button(create ? "Create Account" : "Sign In", Submit, accent: true)));
-        SubmitOnEnter(pass, Submit);
-        form.Children.Add(Link(create ? "Have an account? Sign in" : "New here? Create an account", () =>
+            form.Children.Add(Heading("Not quite there", State.AccountEmail));
+            form.Children.Add(Note(issue));
+            Invites(form);
+            form.Children.Add(Wide("Check again", () => Run(State.RetryAccess), () => true));
+            var row = Ui.Row(8);
+            if (server.SetupRequired && State.ServerUrl is { } url) row.Children.Add(Kit.Soft("Open in browser", () => Ui.Open(url)));
+            if (State.Account != null) row.Children.Add(Kit.Soft("Other servers", () => { byAddress = false; State.SwitchServer(); }));
+            row.Children.Add(Kit.Soft("Sign out", () => { byAddress = false; State.SignOut(); }));
+            form.Children.Add(row);
+        }
+        else if (server.UsesAccounts && !useUsername) AccountForm(form);
+        else
         {
-            mode = create ? Mode.Account : Mode.CreateAccount;
-            Render();
-        }));
-        if (info.LocalAccounts == true) form.Children.Add(Link("Have a username for this server? Sign in with it", () => { useUsername = true; Render(); }));
-        form.Children.Add(Link("Use a different server", State.ForgetUnreachable));
-        return form;
-    }
-
-    UIElement AccessIssue(string issue)
-    {
-        var err = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false };
-        var form = Ui.Column(14);
-        form.Children.Add(Heading("No access yet", issue));
-        AddInvites(form, err);
-        form.Children.Add(err);
-        form.Children.Add(Wide(Ui.Button("Try Again", () => Run(form, err, State.RetryAccess), accent: true)));
-        var row = Ui.Row(8, Ui.Button("Other Servers", State.SwitchServer), Ui.Button("Sign Out", State.SignOut));
-        row.HorizontalAlignment = HorizontalAlignment.Center;
-        form.Children.Add(row);
-        return form;
+            var owner = server.NeedsOwner;
+            form.Children.Add(owner ? Heading("Create the owner account", "Whoever has it runs this server.") : Heading("Sign in", server.UsesAccounts ? "With the username the server’s admin gave you." : null));
+            var user = Kit.Field("Username", username);
+            user.TextChanged += (_, _) => username = user.Text;
+            var pass = Kit.Secret("Password");
+            form.Children.Add(user);
+            form.Children.Add(pass);
+            form.Children.Add(Wide(owner ? "Create account" : "Sign in", () => Run(() => State.Login(username.Trim(), pass.Password, owner)), () => username.Trim().Length > 0 && pass.Password.Length > 0, user, pass));
+        }
     }
 }

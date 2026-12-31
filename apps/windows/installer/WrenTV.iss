@@ -63,6 +63,14 @@ Name: "{autodesktop}\Wren TV"; Filename: "{app}\WrenTV.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\WrenTV.exe"; Description: "{cm:LaunchProgram,Wren TV}"; Flags: nowait postinstall skipifsilent
+; An update from inside the app (Core/Updates.cs) runs silently, then opens it again.
+Filename: "{app}\WrenTV.exe"; Flags: nowait skipifnotsilent runasoriginaluser; Check: Reopen
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+
+[Code]
+function Reopen: Boolean;
+begin
+  Result := ExpandConstant('{param:REOPEN|0}') = '1';
+end;

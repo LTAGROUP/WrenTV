@@ -1,4 +1,3 @@
-using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -9,34 +8,34 @@ using WrenTV.Core;
 
 namespace WrenTV.UI;
 
-/// The library window: sign-in until there's a server, then a sidebar like
-/// the Mac app's with a page stack on the right. A streaming server shows
-/// Movies and TV Shows from TMDB's catalog; otherwise each library is listed.
+/// The app's one window: sign-in until there's a server, then every page under
+/// the menu. Profiles, players, sheets and menus lie over all of it.
 sealed class MainWindow : Window
 {
     static AppState State => App.State;
 
-    readonly Grid root = new() { Background = new SolidColorBrush(Theme.Base) };
+    readonly Grid root = new() { Background = new SolidColorBrush(Tokens.Background) };
+    /// The pages, or sign-in.
     readonly Grid body = new();
-    readonly InfoBar update = new() { Severity = InfoBarSeverity.Informational, IsClosable = true, IsOpen = false };
-    readonly InfoBar error = new() { Severity = InfoBarSeverity.Error, IsClosable = true, IsOpen = false };
-    NavigationView? nav;
-    readonly Grid pageHost = new();
-    /// Search, floating over the top right of every page, clear of the window's buttons.
-    readonly Grid searchHost = new()
-    {
-        HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-        Margin = new Thickness(0, 20, 150, 0), Visibility = Visibility.Collapsed,
-    };
-    readonly List<Page> stack = [];
+    readonly Grid pages = new();
+    readonly ProfileLayer people = new();
+    readonly Grid players = new();
+    /// What drags the window where there's no menu to do it.
+    readonly Grid strip = new() { Height = 12, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 0, 150, 0), Background = Kit.Clear };
+    readonly Button back;
+    readonly TopMenu menu;
+
+    /// The page chosen in the menu, what search found, and what was opened from either.
+    Page? first;
+    SearchPage? results;
+    readonly List<Page> over = [];
     string? section;
-    string shape = "";
-    CancellationTokenSource? errorTimer;
+    string shape = "", viewer = "";
 
     public MainWindow()
     {
         Title = "Wren TV";
-        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "WrenTV.ico"));
+        AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "WrenTV.ico"));
         var size = Store.Get<int[]>("windowSize") is [var w, var h] && w > 600 && h > 400 ? (w, h) : (1400, 880);
         AppWindow.Resize(new Windows.Graphics.SizeInt32(size.Item1, size.Item2));
         AppWindow.Changed += (_, a) =>
@@ -48,242 +47,262 @@ sealed class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         if (AppWindow.TitleBar is { } tb)
         {
-            var clear = Windows.UI.Color.FromArgb(0, 0, 0, 0);
             tb.PreferredHeightOption = TitleBarHeightOption.Tall;
-            tb.ButtonBackgroundColor = clear;
-            tb.ButtonInactiveBackgroundColor = clear;
+            tb.ButtonBackgroundColor = tb.ButtonInactiveBackgroundColor = Kit.ClearColor;
             tb.ButtonForegroundColor = Theme.Cream;
         }
 
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        var bars = Ui.Column(0, update, error);
-        root.Children.Add(bars);
-        Grid.SetRow(body, 1);
-        root.Children.Add(body);
-        Grid.SetRow(searchHost, 1);
-        root.Children.Add(searchHost);
-        // Dragged by the strip between the menu and the search box: anything
-        // under a drag area can't be clicked.
-        var drag = new Grid
-        {
-            Height = 14, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(270, 0, 150, 0),
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-        };
-        Grid.SetRow(drag, 1);
-        root.Children.Add(drag);
-        SetTitleBar(drag);
+        menu = new TopMenu(tag => Select(tag, force: true)) { Visibility = Visibility.Collapsed };
+        back = Kit.Named(Kit.Button(Glyph.Left, () => Back(), Look.Round, size: 40), "Back");
+        back.Margin = new Thickness(28, 72, 0, 0);
+        back.HorizontalAlignment = HorizontalAlignment.Left;
+        back.VerticalAlignment = VerticalAlignment.Top;
+        back.Visibility = Visibility.Collapsed;
+        // The window can only be dragged by one thing: under it nothing can be clicked.
+        foreach (var e in new UIElement[] { body, menu, back, people, players, Overlay.Root, strip }) root.Children.Add(e);
         root.RequestedTheme = ElementTheme.Dark;
         Content = root;
+        SetTitleBar(strip);
 
-        // Back with the mouse's back button or Alt+Left.
-        root.PointerPressed += (_, e) =>
+        root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
         {
-            if (e.GetCurrentPoint(root).Properties.IsXButton1Pressed && Back()) e.Handled = true;
-        };
-        var backKey = new KeyboardAccelerator { Key = VirtualKey.Left, Modifiers = VirtualKeyModifiers.Menu };
-        backKey.Invoked += (_, a) => a.Handled = Back();
-        root.KeyboardAccelerators.Add(backKey);
-        var find = new KeyboardAccelerator { Key = VirtualKey.F, Modifiers = VirtualKeyModifiers.Control };
-        find.Invoked += (_, a) => { FocusSearch(); a.Handled = true; };
-        root.KeyboardAccelerators.Add(find);
-
-        update.ActionButton = new Button { Content = "Download" };
-        ((Button)update.ActionButton).Click += (_, _) =>
+            if (e.GetCurrentPoint(root).Properties.IsXButton1Pressed && (Overlay.Close() || Back())) e.Handled = true;
+        }), true);
+        // Accelerators show their names as tips, which the app does itself.
+        root.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+        void Key(VirtualKey key, VirtualKeyModifiers with, Func<bool> f)
         {
-            if (Updates.Available is { } u) Ui.Open(u.Download);
-        };
-        Updates.Found += ShowUpdate;
-
-        State.Changed += Rebuild;
-        State.Refreshed += () =>
+            var k = new KeyboardAccelerator { Key = key, Modifiers = with };
+            k.Invoked += (_, a) => a.Handled = f();
+            root.KeyboardAccelerators.Add(k);
+        }
+        Key(VirtualKey.Left, VirtualKeyModifiers.Menu, () => !Overlay.Busy && Back());
+        Key(VirtualKey.F, VirtualKeyModifiers.Control, () =>
         {
-            for (var i = 0; i < stack.Count; i++)
-            {
-                if (!stack[i].ReloadsOnRefresh) continue;
-                if (i == stack.Count - 1) stack[i].Reload(quiet: true); else stack[i].Stale = true;
-            }
-        };
-        Closed += (_, _) => PlayerWindow.CloseAll();
-        Rebuild();
-    }
-
-    void ShowUpdate()
-    {
-        if (Updates.Available is not { } u) return;
-        update.Title = $"Wren TV {u.Version} is available";
-        update.Message = $"You have {Updates.CurrentLabel}.";
-        update.IsOpen = true;
-    }
-
-    /// A short-lived error banner.
-    public void ShowError(string message)
-    {
-        error.Message = message;
-        error.IsOpen = true;
-        errorTimer?.Cancel();
-        var cts = errorTimer = new CancellationTokenSource();
-        App.OnUi(async () =>
-        {
-            try { await Task.Delay(8000, cts.Token); } catch { return; }
-            error.IsOpen = false;
+            if (menu.Visibility == Visibility.Collapsed || Covered || Overlay.Busy) return false;
+            menu.Search.Focus(FocusState.Keyboard);
+            menu.Search.SelectAll();
+            return true;
         });
-    }
-
-    /// Rebuilds the window for the sign-in state. The shell survives
-    /// changes that only touch the sidebar (libraries, streaming, live TV).
-    void Rebuild()
-    {
-        if (State.Restoring)
+        // Escape closes what's open over the page, then goes back.
+        root.PreviewKeyDown += (_, e) =>
         {
-            SetShape("restoring", () => Ui.Spinner());
-            return;
-        }
-        if (State.Api == null || State.AccessIssue != null)
-        {
-            nav = null;
-            stack.Clear();
-            if (shape == "signin" && body.Children.FirstOrDefault() is SignInView v) v.Render();
-            else SetShape("signin", () => new SignInView());
-            return;
-        }
-        if (nav == null || shape != "shell")
-        {
-            nav = BuildNav();
-            stack.Clear();
-            section = null;
-            SetShape("shell", () => nav, force: true);
-            Select("home");
-        }
-        else
-        {
-            RefreshMenu();
-        }
-    }
-
-    void SetShape(string s, Func<UIElement> make, bool force = false)
-    {
-        if (shape == s && !force) return;
-        shape = s;
-        body.Children.Clear();
-        body.Children.Add(make());
-        searchHost.Visibility = s == "shell" ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    // Sidebar
-
-    TextBox? search;
-
-    NavigationView BuildNav()
-    {
-        var n = new NavigationView
-        {
-            PaneDisplayMode = NavigationViewPaneDisplayMode.Left,
-            IsSettingsVisible = false,
-            IsBackButtonVisible = NavigationViewBackButtonVisible.Visible,
-            IsBackEnabled = false,
-            OpenPaneLength = 260,
-            IsTitleBarAutoPaddingEnabled = false,
-            Content = pageHost,
-            AlwaysShowHeader = false,
+            if (e.Key != VirtualKey.Escape) return;
+            if (Overlay.Close()) { e.Handled = true; return; }
+            if (player != null) return;
+            if (people.Open) { e.Handled = people.Escape(); return; }
+            if (ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), menu.Search) && menu.Search.Text.Length > 0) { menu.Search.Text = ""; e.Handled = true; return; }
+            e.Handled = Back();
         };
-        var brand = Ui.Asset("lockup.png", 30);
-        brand.Margin = new Thickness(16, 10, 0, 6);
-        n.PaneHeader = brand;
-        search = new TextBox
-        {
-            PlaceholderText = "Search movies and shows",
-            Width = 280,
-            CornerRadius = new CornerRadius(16),
-            Background = Theme.Brush(Theme.Base, 0.75),
-        };
+
         var typing = 0;
-        search.TextChanged += async (_, _) =>
+        menu.Search.TextChanged += async (_, _) =>
         {
             // Results follow the typing, once it pauses.
             var gen = ++typing;
-            await Task.Delay(300);
-            if (gen == typing) Search(search?.Text.Trim() ?? "");
+            if (menu.Search.Text.Length > 0) await Task.Delay(300);
+            if (gen == typing) Find(menu.Search.Text.Trim());
         };
-        search.KeyDown += (_, e) => { if (e.Key == VirtualKey.Escape) search.Text = ""; };
-        searchHost.Children.Clear();
-        searchHost.Children.Add(search);
-        n.ItemInvoked += (_, a) =>
+
+        // A new version is offered at every start, and once a day while the app stays open.
+        Updates.Found += () => App.OnUi(() => OfferUpdate());
+        root.Loaded += (_, _) => OfferUpdate();
+        daily.Tick += (_, _) => { _ = Updates.Check(); };
+        daily.Start();
+
+        State.Said += Overlay.Say;
+        State.Changed += Rebuild;
+        State.ViewerLeft += () =>
         {
-            if (a.InvokedItemContainer?.Tag is string tag) Select(tag, force: true);
+            player?.Close();
+            Overlay.Close();
         };
-        n.BackRequested += (_, _) => Back();
-        nav = n;
-        RefreshMenu();
-        return n;
+        State.Profiles.Changed += () =>
+        {
+            people.Update();
+            menu.ShowFace();
+            Dragged();
+        };
+        State.Downloads.Changed += Downloading;
+        State.Refreshed += () =>
+        {
+            // Players say this as they close: an update may have waited for it.
+            App.OnUi(() => OfferUpdate());
+            foreach (var p in Everything())
+            {
+                if (!p.ReloadsOnRefresh) continue;
+                if (p == TopPage) p.Reload(quiet: true); else p.Stale = true;
+            }
+        };
+        // Limits, live TV and the profiles may have changed while it was away.
+        Activated += (_, a) =>
+        {
+            if (a.WindowActivationState == WindowActivationState.Deactivated || State.User == null || Environment.TickCount64 - checkedAt < 30_000) return;
+            checkedAt = Environment.TickCount64;
+            App.OnUi(async () => { await State.RefreshStatus(); if (State.User != null) RefreshMenu(); });
+        };
+        Closed += (_, _) => { daily.Stop(); player?.Close(); };
+        Rebuild();
     }
 
-    /// Shows what matches over the page you were on; clearing the box, or Back, returns to it.
-    void Search(string q)
+    long checkedAt = Environment.TickCount64;
+    readonly DispatcherTimer daily = new() { Interval = TimeSpan.FromHours(24) };
+    bool offering;
+    string? offered;
+
+    /// Offers the new version, if there is one: never while something plays,
+    /// and once per version unless someone asks.
+    public async void OfferUpdate(bool asked = false)
     {
-        if (TopPage is SearchPage p)
+        if (Updates.Available is not { } u || offering || root.XamlRoot == null) return;
+        if (player != null || people.Open && !asked) return;
+        if (!asked && (offered == u.Version || Updates.Skipped == u.Version)) return;
+        offering = true;
+        try
         {
-            if (q.Length >= 2) p.Search(q);
-            else if (q.Length == 0) Back();
+            await UpdateDialog.Show(root.XamlRoot, u);
+            offered = u.Version;
         }
-        else if (q.Length >= 2) Push(new SearchPage(q));
+        // Another dialog is open: it's offered again later.
+        catch (Exception e) { Log.Write("update offer: " + e.Message); }
+        finally { offering = false; }
     }
 
-    void FocusSearch() => search?.Focus(FocusState.Keyboard);
+    bool downloading;
 
-    static NavigationViewItem Item(string text, string glyph, string tag) => new()
+    void Downloading()
     {
-        Content = text,
-        Icon = new FontIcon { Glyph = glyph },
-        Tag = tag,
-    };
+        var on = State.Downloads.Items.Any(x => x.Active);
+        if (on == downloading) return;
+        downloading = on;
+        menu.ShowFace();
+    }
 
-    string menuShape = "";
+    // The player, over the whole window
+
+    Cover? player;
+    /// Something plays over the pages.
+    public bool Watching => player != null;
+    bool Covered => player != null || people.Open;
+
+    public void Play(PlayTarget t)
+    {
+        // Downloads play without a connection; the spot still goes to the server when there is one.
+        if (State.Api == null && t.LocalFile == null) return;
+        ShowPlayer(new PlayerView(t, State.Api ?? new WrenTVApi(new Uri("http://localhost:32500"))));
+    }
+
+    public void Watch(LiveChannel c, List<LiveChannel> channels)
+    {
+        if (State.Api is { } api) ShowPlayer(new LivePlayerView(c, channels, api));
+    }
+
+    public void ShowPlayer(Cover p)
+    {
+        player?.Close();
+        Overlay.Close();
+        player = p;
+        // The pages stay as they were, but take no keys or drawing time.
+        body.Visibility = Visibility.Collapsed;
+        menu.Visibility = back.Visibility = Visibility.Collapsed;
+        players.Children.Add(p);
+        Dragged();
+        p.Closed += () =>
+        {
+            players.Children.Remove(p);
+            if (player != p) return;
+            player = null;
+            FullScreen(false);
+            body.Visibility = Visibility.Visible;
+            Chrome();
+            // The server hears where it stopped before the pages ask.
+            App.OnUi(async () => { await Task.Delay(600); State.Bump(); });
+        };
+    }
+
+    public bool IsFullScreen => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
+
+    public void FullScreen(bool on)
+    {
+        if (on != IsFullScreen) AppWindow.SetPresenter(on ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
+    }
+
+    /// What the window is dragged by just now.
+    void Dragged() => SetTitleBar(Covered || menu.Visibility == Visibility.Collapsed ? strip : menu.DragArea);
+
+    // Pages
+
+    /// Rebuilds the window for the sign-in state. The pages survive changes
+    /// that only touch the menu (libraries, streaming, live TV).
+    void Rebuild()
+    {
+        if (State.Restoring) { Shape("restoring", () => Kit.Spinner(40)); return; }
+        if (State.Profiles.Waiting != null) { Shape("waiting", () => new Grid()); return; }
+        if (State.User == null || State.Api == null || State.AccessIssue != null)
+        {
+            if (shape == "downloads") return;
+            if (shape == "signin" && body.Children.FirstOrDefault() is SignInView v) v.Render();
+            else Shape("signin", () => new SignInView());
+            return;
+        }
+        // Everything starts over for each person.
+        if (shape != "pages" || viewer != State.User.Id)
+        {
+            Shape("pages", () => pages, force: true);
+            viewer = State.User.Id;
+            Select("home", force: true);
+        }
+        RefreshMenu();
+    }
+
+    void Shape(string s, Func<UIElement> make, bool force = false)
+    {
+        if (shape == s && !force) return;
+        shape = s;
+        viewer = "";
+        pages.Children.Clear();
+        over.Clear();
+        (first, results, section) = (null, null, null);
+        menu.Search.Text = "";
+        body.Children.Clear();
+        body.Children.Add(make());
+        Chrome();
+    }
+
+    /// The menu and Back, as the page on show has them.
+    void Chrome()
+    {
+        if (player != null) return;
+        menu.Visibility = shape == "pages" ? Visibility.Visible : Visibility.Collapsed;
+        back.Visibility = over.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        menu.Solid = TopPage?.Solid == true;
+        Dragged();
+    }
+
+    public void PageMoved(Page p) { if (p == TopPage) menu.Solid = p.Solid; }
 
     void RefreshMenu()
     {
-        if (nav == null) return;
-        var libs = State.Libraries;
-        var key = string.Join("|", libs.Select(l => l.Id + l.Name)) + $"|{State.CanStream}|{State.HasLiveTv}";
-        if (key == menuShape) return;
-        menuShape = key;
-        nav.MenuItems.Clear();
-        // The same pages in the same order as every Wren TV app.
-        nav.MenuItems.Add(Item("Home", "\uE80F", "home"));
-        if (State.CanStream)
-        {
-            nav.MenuItems.Add(Item("Movies", "\uE8B2", "movies"));
-            nav.MenuItems.Add(Item("TV Shows", "\uE7F4", "shows"));
-        }
-        else
-        {
-            foreach (var l in libs) nav.MenuItems.Add(Item(l.Name, l.Glyph, "lib:" + l.Id));
-        }
-        if (State.HasLiveTv) nav.MenuItems.Add(Item("Live TV", "\uE93E", "live"));
-        nav.MenuItems.Add(Item("Collections", "\uE8F1", "collections"));
-        if (State.CanStream || libs.Any(l => l.Type == "shows")) nav.MenuItems.Add(Item("Calendar", "\uE787", "calendar"));
-        nav.MenuItems.Add(Item("Watchlist", "\uE728", "watchlist"));
-        nav.FooterMenuItems.Clear();
-        nav.FooterMenuItems.Add(Item("Settings", "", "settings"));
-        MarkSelected();
-        // The section shown went away (e.g. live TV was turned off).
-        if (section is { } s && Find(s) == null) Select("home");
+        var items = new List<(string, string)> { ("home", "Home") };
+        // The same pages in the same order as every Wren TV app. Where
+        // everything plays there are no libraries to pick from: just movies
+        // and shows.
+        if (State.CanStream) { items.Add(("movies", "Movies")); items.Add(("shows", "TV Shows")); }
+        else foreach (var l in State.Libraries) items.Add(("lib:" + l.Id, l.Name));
+        if (State.HasLiveTv) items.Add(("live", "Live TV"));
+        items.Add(("collections", "Collections"));
+        if (State.CanStream || State.Libraries.Any(l => l.Type == "shows")) items.Add(("calendar", "Calendar"));
+        items.Add(("watchlist", "Watchlist"));
+        menu.Update(items, section, results != null);
+        // The page shown went away (live TV was turned off, say).
+        if (section is { } s && s is not ("downloads" or "settings") && items.All(i => i.Item1 != s)) Select("home", force: true);
     }
 
-    NavigationViewItem? Find(string tag) =>
-        nav?.MenuItems.Concat(nav.FooterMenuItems).OfType<NavigationViewItem>().FirstOrDefault(i => (string)i.Tag == tag);
-
-    void MarkSelected()
-    {
-        if (nav == null) return;
-        nav.SelectedItem = section == null ? null : Find(section);
-    }
-
-    /// Opens a sidebar section at its first page.
+    /// Opens a page of the menu.
     public void Select(string tag, bool force = false)
     {
         if (tag == section && !force) return;
-        if (tag == section && stack.Count == 1) { stack[0].Reload(quiet: true); return; }
+        if (tag == section && over.Count == 0 && results == null) { first?.ToTop(); return; }
         Page? page = tag switch
         {
             "home" => new RowsPage("home", "Home", () => new HomePage()),
@@ -294,45 +313,75 @@ sealed class MainWindow : Window
             "calendar" => new CalendarPage(),
             "live" => new LiveTvPage(),
             "settings" => new SettingsPage(),
-            _ when tag.StartsWith("lib:") && State.Libraries.FirstOrDefault(l => "lib:" + l.Id == tag) is { } lib => new RowsPage("library:" + lib.Id, lib.Name, () => new LibraryPage(lib), () => new LibraryPage(lib)),
+            "downloads" => new DownloadsPage(),
+            _ when tag.StartsWith("lib:") && State.Libraries.FirstOrDefault(l => "lib:" + l.Id == tag) is { } lib =>
+                new RowsPage("library:" + lib.Id, lib.Name, () => new LibraryPage(lib), () => new LibraryPage(lib)),
             _ => null,
         };
         if (page == null) return;
         section = tag;
-        stack.Clear();
-        ClearSearch();
-        MarkSelected();
-        Push(page);
+        first = page;
+        results = null;
+        over.Clear();
+        menu.Search.Text = "";
+        ShowTop();
+        RefreshMenu();
     }
 
-    void ClearSearch() { if (search != null) search.Text = ""; }
+    /// What matches, in place of the page: clearing the box returns to it.
+    void Find(string q)
+    {
+        if (shape != "pages") return;
+        if (q.Length == 0)
+        {
+            if (results == null) return;
+            results = null;
+            over.Clear();
+        }
+        else
+        {
+            if (results is { } r) r.Search(q); else results = new SearchPage(q);
+            over.Clear();
+        }
+        ShowTop();
+        RefreshMenu();
+    }
 
-    public void OpenLibrary(Library lib) => Select("lib:" + lib.Id, force: true);
-
-    public Page? TopPage => stack.Count > 0 ? stack[^1] : null;
-
-    // Page stack
+    public Page? TopPage => over.LastOrDefault() ?? results ?? first;
+    IEnumerable<Page> Everything() => new[] { first, results }.OfType<Page>().Concat(over);
 
     public void Push(Page page)
     {
-        stack.Add(page);
+        page.Sub = true;
+        over.Add(page);
         ShowTop();
     }
 
     public bool Back()
     {
-        if (stack.Count <= 1) return false;
-        if (TopPage is SearchPage) ClearSearch();
-        stack.RemoveAt(stack.Count - 1);
+        if (player != null) { player.Close(); return true; }
+        if (over.Count == 0) return false;
+        over.RemoveAt(over.Count - 1);
+        if (over.Count == 0 && shape == "downloads") { shape = ""; Rebuild(); return true; }
         ShowTop();
         return true;
     }
 
     void ShowTop()
     {
-        pageHost.Children.Clear();
-        if (stack.Count == 0) return;
-        pageHost.Children.Add(stack[^1]);
-        if (nav != null) nav.IsBackEnabled = stack.Count > 1;
+        Overlay.Close();
+        if (pages.Children.FirstOrDefault() != TopPage)
+        {
+            pages.Children.Clear();
+            if (TopPage is { } p) pages.Children.Add(p);
+        }
+        Chrome();
+    }
+
+    /// Downloads play without a server, so they're reachable before signing in.
+    public void ShowDownloads()
+    {
+        Shape("downloads", () => pages, force: true);
+        Push(new DownloadsPage());
     }
 }

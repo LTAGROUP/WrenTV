@@ -1,0 +1,144 @@
+# Opens the Windows app, clicks through it and takes a picture of each step.
+#   python drive.py <WrenTV.exe> <pictures folder> <part: pages | player | live | rest>
+import ctypes, os, subprocess, sys, time, traceback
+ctypes.windll.shcore.SetProcessDpiAwareness(2)
+from PIL import ImageGrab
+from pywinauto import Application, keyboard, mouse
+EXE, OUT, PART = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3]
+os.makedirs(OUT, exist_ok=True)
+count, failed = 0, []
+proc = subprocess.Popen([EXE])
+app = Application(backend='uia').connect(process=proc.pid, timeout=60)
+win = app.top_window(); win.wait('visible', 60)
+win.set_focus()
+try: win.maximize()
+except Exception as e: print('maximize', e)
+
+def shot(name, wait=0.0):
+    global count
+    time.sleep(wait); count += 1
+    ImageGrab.grab().save(os.path.join(OUT, f'{PART}-{count:02}-{name}.png'))
+    if proc.poll() is not None: raise SystemExit(f'the app quit ({proc.returncode}) at {name}')
+
+def seen(kinds=('Button', 'ListItem', 'Edit')):
+    r = []
+    for k in kinds:
+        for e in win.descendants(control_type=k):
+            try:
+                b = e.rectangle()
+                if b.width() > 2 and b.height() > 2: r.append((e.window_text(), b))
+            except Exception: pass
+    return r
+
+def find(name, nth=0, tries=20):
+    for _ in range(tries):
+        all_ = seen()
+        hit = [b for n, b in all_ if n == name] or [b for n, b in all_ if n.startswith(name)] or [b for n, b in all_ if name.lower() in n.lower()]
+        w = win.rectangle(); hit = [b for b in hit if w.top <= b.mid_point().y < w.bottom and w.left <= b.mid_point().x < w.right]
+        if len(hit) > nth: return hit[nth].mid_point()
+        time.sleep(.4)
+    print('  on show:', sorted({n for n, _ in seen() if n})[:70])
+    raise LookupError(name)
+
+def click(name, nth=0, button='left', double=False):
+    p = find(name, nth)
+    mouse.move((p.x - 3, p.y - 3)); time.sleep(.1)
+    (mouse.double_click if double else mouse.click)(button=button, coords=(p.x, p.y))
+def key(k, wait=.3): keyboard.send_keys(k); time.sleep(wait)
+def wake():
+    r = win.rectangle(); x, y = r.mid_point()
+    mouse.move((x, y - 60)); time.sleep(.05); mouse.move((x + 30, y - 40)); time.sleep(.3)
+def wheel(n):
+    r = win.rectangle(); mouse.scroll(coords=(r.mid_point().x, r.top + r.height() * 3 // 4), wheel_dist=n); time.sleep(.8)
+def step(name, f, wait=1.5):
+    t = time.time()
+    try: f(); shot(name, wait)
+    except SystemExit: raise
+    except Exception as e:
+        failed.append(f'{name}: {e!r}'); print('FAILED', name, repr(e)); shot('FAILED-' + name)
+    print(f'{name} {time.time() - t:.1f}s', flush=True)
+
+def pages():
+    step('home', lambda: None)
+    step('home-down', lambda: wheel(-6)); step('home-end', lambda: wheel(-20))
+    step('movies', lambda: click('Movies'), 3)
+    step('film', lambda: click('Harbor Lights'), 3)
+    step('film-down', lambda: wheel(-10))
+    step('back', lambda: key('{BACKSPACE}'))
+    step('shows', lambda: click('TV Shows'), 3)
+    step('show', lambda: click('Night Ferry'), 3)
+    step('show-down', lambda: wheel(-5))
+    step('account', lambda: (wheel(20), click('Account')))
+    step('settings', lambda: click('Settings'), 3)
+    step('settings-down', lambda: wheel(-10))
+    step('search', lambda: (wheel(30), click('Search'), keyboard.send_keys('paper')), 3)
+
+def rest():
+    for n in ('Discover', 'Calendar', 'Collections', 'Watchlist', 'Downloads'): step(n.lower(), lambda n=n: click(n), 3)
+    step('menu', lambda: (click('Home'), time.sleep(3), click('Copperline', button='right')))
+    step('small', lambda: (key('{ESC}'), win.restore(), win.move_window(0, 0, 900, 640)), 2)
+    step('people', lambda: (click('Account'), time.sleep(.6), click('Sam')), 4)
+    step('kids', lambda: (click('Account'), time.sleep(.6), click('Milo')), 4)
+
+def player():
+    click('Movies'); time.sleep(3); click('Harbor Lights'); time.sleep(3)
+    step('starting', lambda: click('Play'), .6)
+    step('playing', lambda: None, 6)
+    step('skip-intro', lambda: (wake(), key('{RIGHT}')), 2)
+    for n in ('Chapters', 'Audio', 'Version', 'Subtitles'):
+        step(n.lower(), lambda n=n: (wake(), click(n)))
+        if n != 'Subtitles': key('{ESC}')
+    step('subs-on', lambda: click('English'), 3)
+    step('style', lambda: (wake(), click('Subtitles'), time.sleep(.5), click('Subtitle style')))
+    step('timing', lambda: (click('Subtitle style'), time.sleep(.4), click('Subtitle timing')))
+    step('stats', lambda: (key('{ESC}'), key('i')), 2)
+    step('hidden', lambda: key('i'), 5)
+    step('timeline', lambda: (wake(), hover_line(.5)))
+    step('sought', lambda: mouse.click(coords=line(.5)), 3)
+    step('full', lambda: key('f'), 3)
+    step('version-720', lambda: (wake(), click('Version'), time.sleep(.5), click('720p')), 8)
+    step('not-full', lambda: key('{ESC}'), 2)
+    step('credits', lambda: (wake(), mouse.click(coords=line(.9))), 3)
+    step('closed', lambda: key('{ESC}'), 3)
+    click('TV Shows'); time.sleep(3); click('Night Ferry'); time.sleep(3)
+    step('episode', lambda: click('Resume'), 8)
+    step('episodes', lambda: key('e'), 3)
+    step('next-card', lambda: (key('e'), wake(), mouse.click(coords=line(.9))), 3)
+    step('after-end', lambda: mouse.click(coords=line(.985)), 8)
+    step('next-playing', lambda: None, 12)
+    step('left', lambda: key('{ESC}'), 3)
+def line(f):
+    for e in win.descendants(title='Position'):
+        b = e.rectangle()
+        if b.width() > 100: return (int(b.left + b.width() * f), b.mid_point().y)
+    raise LookupError('timeline')
+def hover_line(f): x, y = line(f); mouse.move((x - 4, y)); time.sleep(.1); mouse.move((x, y))
+
+def live():
+    step('overview', lambda: click('Live TV'), 6)
+    step('overview-down', lambda: wheel(-6))
+    step('guide', lambda: (wheel(20), click('Guide')), 5)
+    step('guide-down', lambda: wheel(-4))
+    step('later', lambda: click('Later'))
+    step('sports', lambda: click('Sports'), 2)
+    step('search', lambda: (click('Search channels'), keyboard.send_keys('desk')), 2)
+    step('watch', lambda: click('Watch live'), 12)
+    step('controls', lambda: wake())
+    step('channels', lambda: key('l'), 2)
+    step('up', lambda: (key('l'), key('{DOWN}')), 10)
+    step('left', lambda: key('{ESC}'), 4)
+
+try:
+    time.sleep(6); shot('start')
+    try: click('Robin'); time.sleep(5)
+    except LookupError: pass
+    globals()[PART]()
+except BaseException as e:
+    traceback.print_exc(); failed.append(repr(e))
+    try: shot('END')
+    except BaseException: pass
+print('\n'.join(['---', f'{count} pictures', *failed]))
+log = os.path.join(os.environ['LOCALAPPDATA'], 'Wren TV', 'log.txt')
+if os.path.exists(log): print('--- the app\'s log\n' + open(log, encoding='utf-8').read()[-9000:])
+if proc.poll() is None: proc.kill()
+sys.exit(1 if failed else 0)

@@ -37,6 +37,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets\**\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Monsters.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Fonts\*.ttf" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\WrenTV.ico" CopyToOutputDirectory="PreserveNewest" />
     <!-- libmpv, fetched by the build (see .github/workflows/windows.yml). -->

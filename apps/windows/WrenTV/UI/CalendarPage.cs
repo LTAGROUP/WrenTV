@@ -1,7 +1,6 @@
 using System.Globalization;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
@@ -17,10 +16,12 @@ sealed class CalendarPage : Page
     static string types = "all";
     static bool mine;
 
+    /// The day the page is on: its month, its week, or where the agenda starts.
     DateTime at = DateTime.Today;
 
     static string Iso(DateTime d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     static DateTime Day(string s) => DateTime.TryParseExact(s, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : DateTime.Today;
+    static string? ArtOf(CalendarEntry e) => e.Still ?? e.Backdrop ?? e.Poster;
 
     /// The first day of date's week, by the locale's first weekday.
     static DateTime WeekStart(DateTime date)
@@ -47,7 +48,7 @@ sealed class CalendarPage : Page
 
     protected override async Task<UIElement> Build()
     {
-        var api = App.State.Api!;
+        var api = State.Api!;
         var (start, count) = view switch
         {
             "month" => (WeekStart(new DateTime(at.Year, at.Month, 1)), 42),
@@ -59,55 +60,42 @@ sealed class CalendarPage : Page
         var soon = api.Calendar(Iso(DateTime.Today), Iso(DateTime.Today.AddDays(14)), types);
         var by = Kept(await span).GroupBy(e => e.Date).ToDictionary(g => g.Key, g => g.ToList());
         List<CalendarEntry> next = [];
-        try { next = Kept(await soon).Where(e => !e.Watched).Take(14).ToList(); } catch { }
+        try { next = Kept(await soon); } catch { }
+        Art(next.Select(ArtOf).FirstOrDefault(a => a != null));
 
-        var main = new Grid { RowSpacing = 16, Padding = new Thickness(Gutter, 24, Gutter, 24) };
-        main.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        main.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        main.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        main.Children.Add(Ui.Title("Calendar", 30));
-
-        var bar = Ui.Row(8);
-        void View(string id, string name) => bar.Children.Add(Ui.Chip(name, view == id, () =>
+        var chips = new Flow { Gap = 8, RowGap = 8 };
+        void View(string id, string name) => chips.Children.Add(Kit.Chip(name, view == id, () =>
         {
             view = id;
             Store.Set("calendarView", id);
             Reload(quiet: true);
         }));
+        void Line() => chips.Children.Add(new Border { Width = 1, Height = 20, Background = Kit.White(0.14), Margin = new Thickness(4, 6, 4, 6) });
         View("month", "Month");
         View("week", "Week");
         View("agenda", "Agenda");
-        bar.Children.Add(new AppBarSeparator());
-        bar.Children.Add(Ui.Chip("Everything", !mine, () => { mine = false; Reload(quiet: true); }));
-        bar.Children.Add(Ui.Chip("My shows", mine, () => { mine = true; Reload(quiet: true); }));
-        (string, string)[] kinds = [("all", "TV and movies"), ("tv", "TV"), ("movies", "Movies")];
-        bar.Children.Add(Ui.ChipMenu("\uE71C", kinds, types, k => { types = k; Reload(quiet: true); }));
-        bar.Children.Add(new AppBarSeparator());
-        bar.Children.Add(Ui.IconButton("\uE76B", "Earlier", () => Move(-1), 14));
-        bar.Children.Add(Ui.Chip("Today", false, () => { at = DateTime.Today; Reload(quiet: true); }));
-        bar.Children.Add(Ui.IconButton("\uE76C", "Later", () => Move(1), 14));
-        var range = Ui.Text(view == "month" ? at.ToString("MMMM yyyy") : $"{days[0]:MMM d} – {days[^1]:MMM d}", 16, FontWeights.SemiBold);
-        range.VerticalAlignment = VerticalAlignment.Center;
-        range.Margin = new Thickness(6, 0, 0, 0);
-        bar.Children.Add(range);
-        var barScroll = new ScrollViewer
-        {
-            Content = bar, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollMode = ScrollMode.Enabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled,
-        };
-        Grid.SetRow(barScroll, 1);
-        main.Children.Add(barScroll);
+        Line();
+        chips.Children.Add(Kit.Chip("Everything", !mine, () => { mine = false; Reload(quiet: true); }));
+        chips.Children.Add(Kit.Chip("My shows", mine, () => { mine = true; Reload(quiet: true); }));
+        chips.Children.Add(Kit.Pick(Glyph.Filter, [("all", "TV and movies"), ("tv", "TV"), ("movies", "Movies")], types, k => { types = k; Reload(quiet: true); }));
+
+        var name = Ui.Title(view == "month" ? at.ToString("MMMM yyyy") : $"{days[0]:MMM d} – {days[^1]:MMM d}", 20);
+        name.VerticalAlignment = VerticalAlignment.Center;
+        var arrows = Ui.Row(6);
+        if (at.Date != DateTime.Today) arrows.Children.Add(Kit.Chip("Today", false, () => { at = DateTime.Today; Reload(quiet: true); }));
+        arrows.Children.Add(Kit.Round(Glyph.Left, "Earlier", () => Move(-1), 34));
+        arrows.Children.Add(Kit.Round(Glyph.Right, "Later", () => Move(1), 34));
 
         var body = view switch { "month" => Month(days, by), "week" => Week(days, by), _ => Agenda(days, by) };
-        Grid.SetRow(body, 2);
-        main.Children.Add(body);
+        var main = new StackPanel { Spacing = 16, Padding = new Thickness(Gutter, Top, Gutter, 32) };
+        foreach (var e in new UIElement[] { Ui.Title("Calendar", 34), chips, Kit.Columns(12, (name, true), (arrows, false)), body }) main.Children.Add(e);
 
-        var g = new Grid();
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
-        g.Children.Add(main);
-        var side = UpNext(next);
+        var side = UpNext(next.Where(e => !e.Watched).Take(14).ToList());
+        var g = new Grid { ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }, new ColumnDefinition { Width = new GridLength(320) } } };
         Grid.SetColumn(side, 1);
+        var scroll = Scroller(main);
+        WatchPart(scroll);
+        g.Children.Add(scroll);
         g.Children.Add(side);
         return g;
     }
@@ -122,33 +110,38 @@ sealed class CalendarPage : Page
 
     static void Open(CalendarEntry e)
     {
-        if ((e.ItemId ?? e.Show?.Id) is { } id) Nav.Item(id);
+        if ((e.ItemId ?? e.Show?.Id) is { } id) Do.Open(id);
         else if (e.TmdbId > 0)
-            Nav.Title(new TitleView { TmdbId = e.TmdbId, MediaType = e.IsMovie ? "movie" : "show", Title = e.Name, Overview = e.Overview, PosterPath = e.Poster, BackdropPath = e.Backdrop });
+            Do.Open(new TitleView { TmdbId = e.TmdbId, MediaType = e.IsMovie ? "movie" : "show", Title = e.Name, Overview = e.Overview, PosterPath = e.Poster, BackdropPath = e.Backdrop });
     }
 
-    static Button Row(UIElement content, CalendarEntry e, double radius = 8)
+    /// Opens what the entry is about.
+    static Button Link(FrameworkElement content, CalendarEntry e, double radius = 0)
     {
-        var b = new Button
-        {
-            Content = content, Padding = new Thickness(0), BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(radius),
-            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Top, Background = Theme.CardBrush, Opacity = e.Watched ? 0.55 : 1,
-        };
-        AutomationProperties.SetName(b, $"{e.Name}, {e.Detail}, {e.StateLabel}");
-        ToolTipService.SetToolTip(b, $"{e.Name}\n{e.Detail}\n{e.StateLabel}");
-        b.Click += (_, _) => Open(e);
+        if (radius > 0) content = new Border { Child = content, Background = new SolidColorBrush(Tokens.Panel), CornerRadius = new CornerRadius(radius) };
+        var b = Kit.Named(Kit.Wide(Kit.Button(content, () => { Overlay.Close(); Open(e); }, Look.Plain, $"{e.Name}\n{e.Detail}\n{e.StateLabel}")), $"{e.Name}, {e.Detail}, {e.StateLabel}");
+        if (e.Watched) b.Opacity = 0.55;
         return b;
     }
 
-    static Border Dot(CalendarEntry e) => new()
+    static Border Dot(CalendarEntry e, double size = 8) => new()
     {
-        Width = 7, Height = 7, CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(StateColor(e)), VerticalAlignment = VerticalAlignment.Center,
+        Width = size, Height = size, CornerRadius = new CornerRadius(size / 2), Background = new SolidColorBrush(StateColor(e)), VerticalAlignment = VerticalAlignment.Center,
     };
 
-    static UIElement State(CalendarEntry e) => Ui.Row(6, Dot(e), Ui.Secondary(e.StateLabel, 12));
+    static StackPanel Standing(CalendarEntry e, double size = 12) => Ui.Row(6, Dot(e, size > 11 ? 8 : 6), Ui.Secondary(e.StateLabel, size));
 
-    // ---------- month ----------
+    static StackPanel DayHead(DateTime d)
+    {
+        var name = Ui.Title(DayName(d), 20);
+        if (d == DateTime.Today) name.Foreground = Theme.EmberBrush;
+        var date = Ui.Secondary(d.ToString("MMMM d"), 14);
+        date.VerticalAlignment = VerticalAlignment.Bottom;
+        date.Margin = new Thickness(0, 0, 0, 1);
+        return Ui.Row(8, name, date);
+    }
+
+    // Month
 
     FrameworkElement Month(List<DateTime> days, Dictionary<string, List<CalendarEntry>> by)
     {
@@ -158,11 +151,10 @@ sealed class CalendarPage : Page
         {
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var name = Ui.Secondary(days[c].ToString("ddd"), 12);
-            name.Margin = new Thickness(8, 0, 0, 0);
             Grid.SetColumn(name, c);
             g.Children.Add(name);
         }
-        for (var r = 0; r < 6; r++) g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 96 });
+        for (var r = 0; r < 6; r++) g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, MinHeight = 112 });
         for (var i = 0; i < days.Count; i++)
         {
             var cell = Cell(days[i], by.GetValueOrDefault(Iso(days[i])) ?? []);
@@ -173,142 +165,122 @@ sealed class CalendarPage : Page
         return g;
     }
 
-    FrameworkElement Cell(DateTime d, List<CalendarEntry> list)
+    /// The first release's art, with everything out that day over it.
+    Border Cell(DateTime d, List<CalendarEntry> list)
     {
         var today = d == DateTime.Today;
-        var number = Ui.Text(d.Day == 1 ? d.ToString("MMM d") : d.Day.ToString(), 13, FontWeights.SemiBold, today ? Theme.EmberBrush : null);
-        var chips = Ui.Column(3);
-        var inner = new Grid { Padding = new Thickness(6), RowSpacing = 4 };
-        inner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        inner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        inner.Children.Add(number);
-        Grid.SetRow(chips, 1);
-        inner.Children.Add(chips);
-        var box = new Border
+        var number = Ui.Text(d.Day == 1 ? d.ToString("MMM d") : d.Day.ToString(), 14, FontWeights.SemiBold, today ? Theme.EmberBrush : null);
+        var lines = Ui.Column(3);
+        lines.VerticalAlignment = VerticalAlignment.Bottom;
+        lines.Margin = new Thickness(0, 42, 0, 0);
+        var show = list.Count > 3 ? 2 : list.Count;
+        foreach (var e in list.Take(show))
         {
-            Child = inner, CornerRadius = new CornerRadius(Tokens.CardRadius), Background = Theme.CardBrush,
-            BorderBrush = today ? Theme.EmberBrush : Theme.CardBorder, BorderThickness = new Thickness(1),
-            Opacity = d.Month != at.Month ? 0.45 : 1,
-        };
-        var fits = -1;
-        void Fill()
-        {
-            // As many as the box has room for, the last line saying how many more.
-            var room = Math.Max(1, (int)((box.ActualHeight - 38) / 25));
-            if (room == fits) return;
-            fits = room;
-            chips.Children.Clear();
-            var show = list.Count > room ? room - 1 : list.Count;
-            foreach (var e in list.Take(show))
-            {
-                var line = Ui.Row(6, Dot(e), Ui.Text(e.Name, 12));
-                line.Padding = new Thickness(6, 2, 6, 3);
-                chips.Children.Add(Row(line, e, 6));
-            }
-            if (list.Count <= show) return;
-            var more = new Button { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), Content = show == 0 ? $"{list.Count} releases" : $"+{list.Count - show} more", Padding = new Thickness(6, 0, 6, 0), FontSize = 12 };
-            more.Flyout = new Flyout { Content = new ScrollViewer { MaxHeight = 460, Width = 420, Content = List(list) } };
-            chips.Children.Add(more);
+            var line = Kit.Columns(6, (Dot(e, 7), false), (Ui.Text(e.Name, 12), true));
+            line.Background = Kit.Clear;
+            lines.Children.Add(Link(line, e));
         }
-        box.SizeChanged += (_, _) => Fill();
-        return box;
+        if (list.Count > show)
+        {
+            var more = Ui.Secondary($"+{list.Count - show} more", 11);
+            more.Margin = new Thickness(13, 0, 0, 0);
+            var b = Kit.Button(more, () => Everything(d, list), Look.Plain);
+            b.HorizontalAlignment = HorizontalAlignment.Left;
+            lines.Children.Add(b);
+        }
+        var g = new Grid();
+        if (list.Select(ArtOf).FirstOrDefault(a => a != null) is { } art)
+        {
+            // It fills the day without making it any taller.
+            var hold = new Canvas { Opacity = 0.55 };
+            var img = Cards.Picture(art, "w300", 300);
+            hold.Children.Add(img);
+            hold.SizeChanged += (_, e) => (img.Width, img.Height) = (e.NewSize.Width, e.NewSize.Height);
+            g.Children.Add(hold);
+            g.Children.Add(new Border { Background = Kit.Gradient(Tokens.Background, false, (0, 0.25), (0.75, 0.95)) });
+        }
+        g.Children.Add(new Grid { Padding = new Thickness(8), Children = { number, lines } });
+        g.Children.Add(new Border { CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), BorderBrush = today ? Theme.EmberBrush : Kit.Clear, IsHitTestVisible = false });
+        return new Border { Child = g, CornerRadius = new CornerRadius(10), Background = Kit.Cream(0.04), Opacity = d.Month != at.Month ? 0.45 : 1 };
     }
 
-    // ---------- week ----------
+    static void Everything(DateTime d, List<CalendarEntry> list)
+    {
+        var col = Ui.Column(8, DayHead(d));
+        foreach (var e in list) col.Children.Add(EntryRow(e));
+        Overlay.Sheet(new ScrollViewer { Content = col, MaxHeight = 460 }, 460);
+    }
+
+    // Week
 
     static FrameworkElement Week(List<DateTime> days, Dictionary<string, List<CalendarEntry>> by)
     {
-        var g = new Grid { ColumnSpacing = 12 };
+        var g = new Grid { ColumnSpacing = 10 };
         for (var i = 0; i < 7; i++)
         {
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var d = days[i];
-            var today = d == DateTime.Today;
-            var col = Ui.Column(12, Ui.Column(0,
-                Ui.Secondary(d.ToString("ddd"), 13),
-                Ui.Text(d.Day.ToString(), 24, FontWeights.Bold, today ? Theme.EmberBrush : null)));
+            var number = Ui.Title(d.Day.ToString(), 24);
+            if (d == DateTime.Today) number.Foreground = Theme.EmberBrush;
+            var col = Ui.Column(10, Ui.Column(0, Ui.Secondary(d.ToString("ddd"), 12), number));
             var list = by.GetValueOrDefault(Iso(d)) ?? [];
             foreach (var e in list)
             {
-                var art = new Border
-                {
-                    CornerRadius = new CornerRadius(8), Background = new SolidColorBrush(Theme.Surface),
-                    Child = Ui.Image(App.State.Api?.ImageUrl(e.Still ?? e.Backdrop ?? e.Poster, "w300"), 300),
-                };
-                art.SizeChanged += (_, a) => art.Height = a.NewSize.Width * 9 / 16;
-                var tile = Ui.Column(4, art, Ui.Text(e.Name, 13, FontWeights.SemiBold, maxLines: 2), Ui.Secondary(e.Detail, 12), State(e));
-                tile.Padding = new Thickness(6, 6, 6, 8);
-                col.Children.Add(Row(tile, e, Tokens.CardRadius));
+                var art = new Border { CornerRadius = new CornerRadius(7), Background = new SolidColorBrush(Tokens.Raised), Child = Cards.Picture(ArtOf(e), "w300", 300), Height = 80 };
+                art.SizeChanged += (_, a) => { var h = Math.Round(a.NewSize.Width * 9 / 16); if (Math.Abs(art.Height - h) > 1) art.Height = h; };
+                var tile = Ui.Column(4, art, Ui.Text(e.Name, 12, FontWeights.SemiBold, maxLines: 2), Ui.Secondary(e.Detail, 11), Standing(e, 11));
+                tile.Padding = new Thickness(6);
+                col.Children.Add(Link(tile, e, 10));
             }
             if (list.Count == 0) col.Children.Add(Ui.Text("Nothing out", 12, color: Theme.TertiaryText));
             Grid.SetColumn(col, i);
             g.Children.Add(col);
         }
-        return new ScrollViewer { Content = g };
+        return g;
     }
 
-    // ---------- agenda ----------
+    // Agenda
 
     static FrameworkElement Agenda(List<DateTime> days, Dictionary<string, List<CalendarEntry>> by)
     {
-        var col = Ui.Column(28);
+        var col = Ui.Column(24);
         foreach (var d in days)
         {
             var list = by.GetValueOrDefault(Iso(d)) ?? [];
             if (list.Count == 0) continue;
-            var head = Ui.Row(10, Ui.Title(DayName(d), 20), Ui.Secondary(d.ToString("MMMM d"), 14));
-            ((FrameworkElement)head.Children[1]).VerticalAlignment = VerticalAlignment.Center;
-            col.Children.Add(Ui.Column(10, head, List(list)));
+            var day = Ui.Column(8, DayHead(d));
+            foreach (var e in list) day.Children.Add(EntryRow(e));
+            col.Children.Add(day);
         }
-        if (col.Children.Count == 0)
-            return (FrameworkElement)Ui.Empty("\uE787", "Nothing coming up here", "Try a later date, or show more kinds of release.");
-        return new ScrollViewer { Content = col };
+        return col.Children.Count > 0 ? col : Empty(Glyph.Calendar, "Nothing coming up here", "Try a later date, or show more kinds of release.");
     }
 
-    static StackPanel List(List<CalendarEntry> list)
+    static Button EntryRow(CalendarEntry e)
     {
-        var col = Ui.Column(8);
-        foreach (var e in list)
-        {
-            var g = new Grid { ColumnSpacing = 16, Padding = new Thickness(10) };
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            g.Children.Add(Ui.Frame(Ui.Image(App.State.Api?.ImageUrl(e.Still ?? e.Backdrop, "w300"), 300), 160, 90, 8));
-            var name = Ui.Row(8, Ui.Text(e.Name, 15, FontWeights.SemiBold));
-            foreach (var b in e.BadgeLabels) name.Children.Add(Ui.Badge(b));
-            var text = Ui.Column(4, name, Ui.Secondary(e.Detail, 13), State(e));
-            if (!string.IsNullOrEmpty(e.Overview)) text.Children.Insert(2, Ui.Secondary(e.Overview!, 13, 2));
-            text.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(text, 1);
-            g.Children.Add(text);
-            col.Children.Add(Row(g, e, Tokens.CardRadius));
-        }
-        return col;
+        var line = Standing(e);
+        foreach (var b in e.BadgeLabels) line.Children.Add(Ui.Badge(b));
+        var text = Ui.Column(3, Ui.Text(e.Name, 14.5, FontWeights.SemiBold), Ui.Secondary(e.Detail, 12), line);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        var g = Kit.Columns(12, (Ui.Frame(Cards.Picture(ArtOf(e), "w300", 300), 124, 70, 7), false), (text, true));
+        g.Padding = new Thickness(8);
+        return Link(g, e, 10);
     }
 
-    // ---------- up next ----------
+    // Up next
 
-    static FrameworkElement UpNext(List<CalendarEntry> list)
+    ScrollViewer UpNext(List<CalendarEntry> list)
     {
         var col = Ui.Column(10, Ui.Title("Up next", 20));
-        // Clear of the window's own buttons and the search box.
-        col.Padding = new Thickness(0, 68, Gutter, 32);
+        col.Padding = new Thickness(0, Top, 24, 32);
         foreach (var e in list)
         {
-            var g = new Grid { ColumnSpacing = 12, Padding = new Thickness(8) };
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            g.Children.Add(Ui.Frame(Ui.Image(App.State.Api?.ImageUrl(e.Poster, "w154"), 154), 46, 69, 6));
             var d = Day(e.Date);
             var when = (d - DateTime.Today).Days is >= 0 and < 2 ? DayName(d) : d.ToString("ddd, MMM d");
-            var text = Ui.Column(2,
-                Ui.Text(when, 12, FontWeights.SemiBold, d == DateTime.Today ? Theme.EmberBrush : Theme.SecondaryText),
-                Ui.Text(e.Name, 14, FontWeights.SemiBold),
-                Ui.Secondary(e.Detail, 12));
+            var text = Ui.Column(2, Ui.Text(when, 12, FontWeights.SemiBold, d == DateTime.Today ? Theme.EmberBrush : Theme.SecondaryText), Ui.Text(e.Name, 14, FontWeights.SemiBold), Ui.Secondary(e.Detail, 12));
             text.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(text, 1);
-            g.Children.Add(text);
-            col.Children.Add(Row(g, e, Tokens.CardRadius));
+            var g = Kit.Columns(12, (Ui.Frame(Cards.Picture(e.Poster, "w154", 154), 46, 69, 6), false), (text, true));
+            g.Padding = new Thickness(8);
+            col.Children.Add(Link(g, e, 10));
         }
         if (list.Count == 0) col.Children.Add(Ui.Secondary("Nothing in the next two weeks.", 13));
         return new ScrollViewer { Content = col };

@@ -12,6 +12,22 @@ public sealed class AccountSession
     public string RefreshToken { get; set; } = "";
     public double ExpiresAt { get; set; }
     public string Email { get; set; } = "";
+
+    /// The account's id, from the access token's subject.
+    [JsonIgnore]
+    public string? UserId
+    {
+        get
+        {
+            try
+            {
+                var part = AccessToken.Split('.')[1].Replace('-', '+').Replace('_', '/');
+                var bytes = Convert.FromBase64String(part.PadRight((part.Length + 3) / 4 * 4, '='));
+                return System.Text.Json.JsonDocument.Parse(bytes).RootElement.GetProperty("sub").GetString();
+            }
+            catch { return null; }
+        }
+    }
 }
 
 /// A server this account owns or has been shared, as the account service lists it.
@@ -228,6 +244,10 @@ public sealed class TokenSource
     public Task<string> Token() => Task.FromResult(serverToken);
 
     public void SetServerToken(string token) => serverToken = token;
+
+    /// The same account with another profile's token.
+    public TokenSource Opening(string token) =>
+        client != null && session != null ? new TokenSource(client, session, token) : new TokenSource(token);
 
     /// The account's own token, refreshed when it is about to expire. Only
     /// for requests to the account service.

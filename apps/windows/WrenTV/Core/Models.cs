@@ -48,7 +48,8 @@ public sealed class Item
     /// A show or season counts as watched once every episode is, so one that
     /// gains episodes after being marked comes back.
     public bool IsWatched => Kind is "show" or "season" ? ChildCount > 0 && UnwatchedCount == 0 : Progress?.Watched ?? false;
-    public bool InProgress => Progress is { Watched: false, Position: > 30 };
+    /// Partway through, for the first time or again.
+    public bool InProgress => Progress is { Position: > 30 };
     /// "S1 · E4" for episodes.
     public string EpisodeLabel => $"S{SeasonNumber} · E{EpisodeNumber}";
     public string DisplayTitle => Kind == "season" ? (SeasonNumber == 0 ? "Specials" : $"Season {SeasonNumber}") : Title;
@@ -76,8 +77,6 @@ public sealed class User
     public string DisplayName { get; set; } = "";
     public bool IsAdmin { get; set; }
     public string? Role { get; set; }
-    /// Marked watched on Simkl while the server doesn't have it.
-    public bool Watched { get; set; }
 }
 
 public sealed class SupabaseInfo
@@ -108,6 +107,8 @@ public sealed class ServerInfo
     public bool? LiveTv { get; set; }
     /// Account servers also take local (username) accounts the admin added.
     public bool? LocalAccounts { get; set; }
+    /// Several people can have a profile each on one account.
+    public bool? Profiles { get; set; }
 
     public bool UsesAccounts => AuthMode == "supabase" && Supabase != null;
     /// A local server with no accounts yet: the first sign-in creates the owner.
@@ -124,6 +125,8 @@ public sealed class AuthResponse
 public sealed class MeResponse
 {
     public User User { get; set; } = new();
+    /// Who's watching. Null on servers from before profiles.
+    public Profile? Profile { get; set; }
     public UserLimitsInfo? Limits { get; set; }
 }
 
@@ -190,6 +193,14 @@ public sealed class WrenCollection
     public int? ItemCount { get; set; }
     /// Collections, Franchises, Lists, Charts or Smart Collections.
     public string? Group { get; set; }
+    /// False while a seasonal collection is out of season; when it's in.
+    public bool? Active { get; set; }
+    public string? VisibleFrom { get; set; }
+    public string? VisibleUntil { get; set; }
+    /// Why its list couldn't be read last time.
+    public string? SyncError { get; set; }
+    /// Its first few titles' posters, from servers that list them.
+    public List<string>? Posters { get; set; }
 }
 
 /// What comes out between two dates (GET /api/calendar).
@@ -310,50 +321,12 @@ public sealed class UserPrefs
     public int? ContinueAfter { get; set; }
     /// Leaves watched titles off the watchlist page.
     public bool? HideWatched { get; set; }
+    /// Poster size in every app: small, medium or large.
+    public string? PosterSize { get; set; }
 
     public static readonly int[] WatchedPercents = [50, 60, 70, 75, 80, 85, 90, 95, 98];
     public static readonly (int Seconds, string Label)[] ContinueAfters =
         [(10, "10 seconds"), (30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"), (300, "5 minutes"), (600, "10 minutes")];
-}
-
-/// A watch tracker accounts can be linked to.
-public enum Tracker { Simkl, Trakt }
-
-public static class TrackerNames
-{
-    public static string Id(this Tracker t) => t == Tracker.Trakt ? "trakt" : "simkl";
-    public static string Name(this Tracker t) => t == Tracker.Trakt ? "Trakt" : "Simkl";
-}
-
-/// The caller's Simkl or Trakt link, from /api/me/simkl or /api/me/trakt.
-public sealed class TrackerStatus
-{
-    public bool Available { get; set; }
-    public bool Linked { get; set; }
-    public TrackerAccount? Account { get; set; }
-    public TrackerPending? Pending { get; set; }
-    public bool Importing { get; set; }
-
-    /// Worth checking again soon: waiting on approval or an import.
-    public bool Busy => (Pending != null && string.IsNullOrEmpty(Pending.Error)) || Importing || Account?.ImportStatus == "running";
-}
-
-public sealed class TrackerAccount
-{
-    public string? Username { get; set; }
-    public bool Scrobble { get; set; }
-    public string? ImportStatus { get; set; }
-    public long? ImportAt { get; set; }
-    public int ImportMovies { get; set; }
-    public int ImportEpisodes { get; set; }
-}
-
-public sealed class TrackerPending
-{
-    public string UserCode { get; set; } = "";
-    public string Url { get; set; } = "";
-    public string? UrlComplete { get; set; }
-    public string? Error { get; set; }
 }
 
 /// A TMDB title (trending, more like this), linked to the library item when the server has it.
@@ -370,6 +343,12 @@ public sealed class TitleView
     public Item? Item { get; set; }
     /// On a person's page, who they play or what they did.
     public string? Role { get; set; }
+    /// Marked watched on a tracker while the server doesn't have it.
+    public bool? Watched { get; set; }
+    /// A film that isn't out to watch at home, and the day it's expected
+    /// (empty when that isn't known).
+    public bool? ComingSoon { get; set; }
+    public string? AvailableOn { get; set; }
 
     /// "Role · 2019" on a person's page, else the year.
     public static TitleView Of(Item i) => new()
@@ -404,6 +383,7 @@ public sealed class Person
         get
         {
             var out_ = new List<string>();
+            if (!string.IsNullOrEmpty(KnownFor)) out_.Add($"Known for {KnownFor.ToLowerInvariant()}");
             DateTime? b = DateTime.TryParse(Birthday, out var bd) ? bd : null;
             DateTime? d = DateTime.TryParse(Deathday, out var dd) ? dd : null;
             static int Years(DateTime from, DateTime to) => to.Year - from.Year - (to.DayOfYear < from.DayOfYear ? 1 : 0);
@@ -446,6 +426,7 @@ public sealed class Ratings
 {
     public double? Tmdb { get; set; }
     public double? Imdb { get; set; }
+    public int? ImdbVotes { get; set; }
     public int? RottenTomatoes { get; set; }
     public int? Metacritic { get; set; }
 }
@@ -638,6 +619,57 @@ public sealed class ItemDetail
     public bool? Streaming { get; set; }
     public bool? CanDownload { get; set; }
     public bool? OnWatchlist { get; set; }
+    /// The version this viewer chose here last time, if it's still there.
+    public string? PickedFileId { get; set; }
+    /// A film that isn't out to watch at home, and the day it's expected.
+    public bool? ComingSoon { get; set; }
+    public string? AvailableOn { get; set; }
+    /// New versions are being looked for right now.
+    public bool? Looking { get; set; }
+    /// A streamed season's episodes that haven't aired.
+    public List<UpcomingEpisode>? Upcoming { get; set; }
+}
+
+/// An episode that hasn't aired yet.
+public sealed class UpcomingEpisode
+{
+    public int SeasonNumber { get; set; }
+    public int EpisodeNumber { get; set; }
+    public string Title { get; set; } = "";
+    public string? Overview { get; set; }
+    public string? StillPath { get; set; }
+    public string AirDate { get; set; } = "";
+}
+
+/// The version a title's page plays: what the viewer picks there, and until
+/// they do, what they chose last time.
+public sealed class VersionPick
+{
+    string? chosen;
+    bool byHand;
+
+    /// Null lets the server pick the best fit.
+    public string? Id
+    {
+        get => chosen;
+        set { chosen = value; byHand = true; }
+    }
+
+    /// The page's title, loaded or loaded again.
+    public void Loaded(ItemDetail d)
+    {
+        if (!byHand) chosen = d.PickedFileId;
+        if (chosen is { } v && d.Files?.Any(f => f.Id == v) != true) chosen = null;
+    }
+
+    /// The file to ask for. Going back to Auto says so, or the server would
+    /// go on with the one it remembers.
+    public string? ToPlay(ItemDetail d)
+    {
+        var id = chosen ?? (byHand && d.PickedFileId != null ? "auto" : null);
+        byHand = false; // the server remembers it from here
+        return id;
+    }
 }
 
 public sealed class DiscoverSearch
@@ -686,6 +718,21 @@ public sealed class Decision
     public string Method { get; set; } = "";
     public string? AudioCodec { get; set; }
     public int? AudioIndex { get; set; }
+    /// The file's own picture and sound, rather than made again.
+    public bool? VideoCopy { get; set; }
+    public bool? AudioCopy { get; set; }
+    public List<string>? Reasons { get; set; }
+}
+
+/// How the server's search for fitting subtitles is going.
+public sealed class AutoSubtitles
+{
+    /// loading, searching, checking, retrying, own, on or none.
+    public string State { get; set; } = "";
+    public string? Message { get; set; }
+    /// The subtitle to show, once there is one.
+    public SubtitleTrack? Track { get; set; }
+    public bool Done { get; set; }
 }
 
 public sealed class SubtitleTrack
@@ -697,6 +744,18 @@ public sealed class SubtitleTrack
     public bool Forced { get; set; }
     public bool Default { get; set; }
     public string? Url { get; set; }
+
+    public string Label
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(Language) && Language != "und") parts.Add(Languages.Name(Language));
+            if (!string.IsNullOrEmpty(Title)) parts.Add(Title);
+            if (Forced) parts.Add("Forced");
+            return parts.Count == 0 ? $"Track {Index + 1}" : string.Join(" · ", parts);
+        }
+    }
 }
 
 public sealed class PlayResponse
@@ -720,6 +779,19 @@ public sealed class PlayResponse
     public List<MediaVersion>? Versions { get; set; }
     /// The server can search the subtitle sites for this title.
     public bool? OnlineSubtitles { get; set; }
+    /// The viewer's subtitle language, when the file has none in it and the
+    /// server can find some (see AutoSubtitles).
+    public string? AutoSubtitles { get; set; }
+    /// Frames for the timeline, when the server can make them.
+    public SeekThumbs? Thumbs { get; set; }
+}
+
+/// Small frames of a title, one every Interval seconds, numbered from 0.
+public sealed class SeekThumbs
+{
+    public string Url { get; set; } = "";
+    public double Interval { get; set; }
+    public int? Width { get; set; }
 }
 
 /// A subtitle file a subtitle site has for the title.
@@ -790,6 +862,8 @@ public sealed class Markers
     public TimeRange? Recap { get; set; }
     public TimeRange? Intro { get; set; }
     public TimeRange? Credits { get; set; }
+    /// Where they came from: chapters, fingerprints…
+    public string? Source { get; set; }
 }
 
 public sealed class ServerDownload
@@ -999,21 +1073,42 @@ public sealed class PairPoll
 }
 
 /// What the player plays: an item, optionally from the start or in a given version.
-public sealed record PlayTarget(string ItemId, string Title, string? Subtitle, bool FromStart = false, string? FileId = null);
+public sealed record PlayTarget(string ItemId, string Title, string? Subtitle, bool FromStart = false, string? FileId = null)
+{
+    /// The copy saved on this PC, and where the viewer left it.
+    public string? LocalFile { get; init; }
+    public double LocalPosition { get; init; }
+}
 
 static class Languages
 {
-    /// "English" for "en" or "eng"; the code itself when unknown.
+    static readonly Dictionary<string, string> names = [];
+    /// The older codes files use for some languages.
+    static readonly Dictionary<string, string> older = new()
+    {
+        ["fre"] = "fr", ["ger"] = "de", ["chi"] = "zh", ["dut"] = "nl", ["gre"] = "el", ["rum"] = "ro", ["per"] = "fa", ["cze"] = "cs", ["slo"] = "sk", ["alb"] = "sq",
+        ["arm"] = "hy", ["baq"] = "eu", ["bur"] = "my", ["geo"] = "ka", ["ice"] = "is", ["mac"] = "mk", ["may"] = "ms", ["wel"] = "cy", ["nor"] = "no", ["nob"] = "no", ["nb"] = "no",
+        ["fil"] = "tl", ["tgl"] = "tl", ["zho"] = "zh", ["iw"] = "he", ["in"] = "id",
+    };
+
+    /// "English" for "en", "eng" or "en-US"; the code itself when unknown.
     public static string Name(string code)
     {
+        if (names.TryGetValue(code, out var had)) return had;
+        var c = code.Split('-', '_')[0].ToLowerInvariant();
+        c = older.GetValueOrDefault(c, c);
+        var name = Common.FirstOrDefault(l => l.Code == c).Name;
         try
         {
-            var c = CultureInfo.GetCultures(CultureTypes.NeutralCultures)
-                .FirstOrDefault(x => x.TwoLetterISOLanguageName == code || x.ThreeLetterISOLanguageName == code);
-            return c?.EnglishName ?? code;
+            name ??= CultureInfo.GetCultures(CultureTypes.NeutralCultures).FirstOrDefault(x => x.TwoLetterISOLanguageName == c || x.ThreeLetterISOLanguageName == c) is { } found
+                ? Common.FirstOrDefault(l => l.Code == found.TwoLetterISOLanguageName).Name ?? found.EnglishName : code;
         }
-        catch { return code; }
+        catch { name = code; }
+        return names[code] = name;
     }
+
+    /// Whether two codes are the same language: "en", "eng" and "en-US" are.
+    public static bool Same(string? a, string? b) => !string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b) && Name(a) == Name(b);
 
     /// The choices the language pickers offer: (code, name).
     public static readonly (string Code, string Name)[] Common =
@@ -1023,8 +1118,9 @@ static class Languages
         ("fi", "Finnish"), ("pl", "Polish"), ("ru", "Russian"), ("uk", "Ukrainian"), ("tr", "Turkish"),
         ("ar", "Arabic"), ("he", "Hebrew"), ("hi", "Hindi"), ("ja", "Japanese"), ("ko", "Korean"),
         ("zh", "Chinese"), ("th", "Thai"), ("vi", "Vietnamese"), ("id", "Indonesian"), ("el", "Greek"),
-        ("cs", "Czech"), ("hu", "Hungarian"), ("ro", "Romanian"),
+        ("cs", "Czech"), ("hu", "Hungarian"), ("ro", "Romanian"), ("ta", "Tamil"), ("te", "Telugu"), ("tl", "Tagalog"), ("fa", "Persian"),
     ];
+    public static readonly (string Code, string Name)[] Sorted = [.. Common.OrderBy(l => l.Name)];
 }
 
 /// A hub as a tile: a genre, a streaming service or an admin's own.
@@ -1098,4 +1194,10 @@ public sealed class LayoutConfig
     public bool Custom { get; set; }
     public bool HasDefault { get; set; }
     public List<LayoutEntry> Options { get; set; } = [];
+}
+
+/// What the server can say about itself in a list: "1 title", "8 titles".
+static class Say
+{
+    public static string Count(int n, string word) => $"{n:N0} {word}{(n == 1 ? "" : "s")}";
 }
