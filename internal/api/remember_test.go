@@ -4,13 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/LTAGROUP/wrentv/internal/config"
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/library"
 	"github.com/LTAGROUP/wrentv/internal/media"
+	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
+	"github.com/LTAGROUP/wrentv/internal/streaming"
 )
 
 func (o *playHarness) version(it *db.Item, name string, height int, size int64) *db.MediaFile {
@@ -175,5 +181,82 @@ func TestNextEpisodeFollowsTheRelease(t *testing.T) {
 	big6 := o.version(e6, "Dark.S01E06.1080p.BluRay.x264-BIG.mp4", 1080, 9000)
 	if got := o.playFile(o.viewer, e6, ""); got != big6.ID {
 		t.Fatal("Auto should hold for the episodes after it")
+	}
+}
+
+// slowSource turns streaming on, with a source that accepts requests and
+// never answers them. It returns the source's address.
+func (o *playHarness) slowSource() string {
+	stop := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}))
+	o.t.Cleanup(slow.Close)
+	o.t.Cleanup(func() { close(stop) })
+	o.cfg.Streaming.Enabled = true
+	o.cfg.Streaming.Addons = []config.AddonConfig{{Name: "a", URL: slow.URL + "/manifest.json", Enabled: true}}
+	o.s.Streaming = streaming.New(streaming.Deps{Cfg: o.cfg, DB: o.d, TMDB: tmdb.New("test", "en", o.d), Hub: o.s.Hub})
+	return slow.URL
+}
+
+// linked stores a stream behind an addon link for a title.
+func (o *playHarness) linked(it *db.Item, link string) *db.MediaFile {
+	o.t.Helper()
+	ctx := context.Background()
+	f := &db.MediaFile{ItemID: it.ID, LibraryID: o.lib.ID, Size: 1 << 30}
+	st := &db.Stream{ItemID: it.ID, Quality: "2160p", Link: link, Addon: "a", Release: "Heat.1995.2160p.WEB-DL-SLOW"}
+	if err := o.d.PutStream(ctx, st, f); err != nil {
+		o.t.Fatal(err)
+	}
+	return f
+}
+
+// A remembered source that never gets going gives way to another version
+// instead of being waited on again at every ask.
+func TestSlowRememberedSourceGivesWay(t *testing.T) {
+	defer func(d time.Duration) { prepPatience = d }(prepPatience)
+	prepPatience = 200 * time.Millisecond
+	o := newPlayHarness(t)
+	it := o.movie("Heat", "")
+	link := o.slowSource() + "/film.mkv"
+	f := o.linked(it, link)
+	req := httptest.NewRequest("POST", "/", nil)
+	req.Header.Set("X-WrenTV-Device", "tv-1")
+	if err := o.d.RememberSource(context.Background(), db.SourceMemory{UserID: o.viewer.ID, DeviceID: deviceID(req, o.viewer.AccountKey()), ItemID: it.ID,
+		Last: db.SourceRef{Key: "x"}, LastAt: db.Now(), Pick: db.SourceRef{Key: streaming.StreamDigest(&db.Stream{Link: link, Release: "Heat.1995.2160p.WEB-DL-SLOW"}), Name: "Heat.1995.2160p.WEB-DL-SLOW", Quality: "2160p"}, PickAt: db.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	ask := map[string]any{"caps": mpvCaps["caps"]}
+	began := time.Now()
+	o.want(202, o.viewer, "POST", "/api/items/"+it.ID+"/play", ask)
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("waited %v on it", took)
+	}
+	var r playResponse
+	if err := json.Unmarshal(o.want(200, o.viewer, "POST", "/api/items/"+it.ID+"/play", ask), &r); err != nil || r.FileID == f.ID {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+// Players ask for as long as they're told to, so it's the server that stops.
+func TestPlayGivesUpInTheEnd(t *testing.T) {
+	defer func(a, b time.Duration) { prepPatience, playPatience = a, b }(prepPatience, playPatience)
+	prepPatience, playPatience = time.Minute, 50*time.Millisecond
+	o := newPlayHarness(t)
+	it := o.title(&db.Item{Kind: "movie", Title: "Heat"})
+	link := o.slowSource() + "/film.mkv"
+	o.linked(it, link)
+	budget := playBudget
+	playBudget = 60 * time.Millisecond
+	defer func() { playBudget = budget }()
+	code := 0
+	for i := 0; i < 10 && code != 424; i++ {
+		code, _ = o.call(o.viewer, "POST", "/api/items/"+it.ID+"/play", map[string]any{"caps": mpvCaps["caps"]})
+	}
+	if code != 424 {
+		t.Fatalf("still told to ask again: %d", code)
 	}
 }

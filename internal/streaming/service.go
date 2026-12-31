@@ -571,7 +571,7 @@ func (s *Service) Ensure(ctx context.Context, it *db.Item, wait time.Duration) (
 		return false, ErrDisabled
 	}
 	if sts, _ := s.Fit(ctx, it); len(sts) > 0 {
-		if len(sts) < len(s.qualities())*s.perQuality() {
+		if s.lostOne(ctx, it.ID) && len(sts) < len(s.qualities())*s.perQuality() {
 			s.topUp(it)
 		}
 		return true, nil
@@ -605,6 +605,14 @@ func (s *Service) Ensure(ctx context.Context, it *db.Item, wait time.Duration) (
 	case <-ctx.Done():
 		return false, nil
 	}
+}
+
+// lostOne reports whether a stream of a title was dropped since it was last
+// looked up. A title that has streams isn't searched again otherwise: having
+// fewer than are kept at most is usually all there is.
+func (s *Service) lostOne(ctx context.Context, itemID string) bool {
+	l, err := s.DB.GetStreamLookup(ctx, itemID)
+	return err == nil && l.LookedAt == 0
 }
 
 // How long a stream whose source couldn't be reached is looked past, and how
@@ -1095,7 +1103,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 			// takes seconds. Found ones are stored in rank order. Posts get
 			// their own small budget so torrents are still tried when they
 			// fail.
-			var pwg sync.WaitGroup
+			var reading []*sync.WaitGroup // the posts being read, by tier
 			solo := urgent && q == best
 			slots := make(chan struct{}, max(need, postsAtOnce))
 			var tried []Release
@@ -1109,6 +1117,11 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 				if q == best {
 					defer unlead()
 				}
+				defer func() {
+					for _, wg := range reading {
+						wg.Wait()
+					}
+				}()
 				// Each indexer's posts are read only once those of the
 				// indexers listed above it have been and fell short, so a
 				// backup indexer's NZB grabs (often capped a day) go
@@ -1138,6 +1151,9 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 					if !short {
 						break
 					}
+					pwg := new(sync.WaitGroup)
+					reading = append(reading, pwg)
+					again := len(order) > 0 && liked.has(order[0]) && !pinned.matches(ReleaseDigest(order[0]), order[0].Name)
 					order = packsFirst(order, season)
 					ahead := order[:min(len(order), nzbsAhead)]
 					safe.Go("nzb prefetch", func() { s.prefetchNZBs(ctx, ahead, season, episode) })
@@ -1214,7 +1230,13 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 							}
 						}(k, r)
 					}
-					pwg.Wait()
+					if again && solo {
+						// The one played before gets a head start, not the
+						// viewer's whole wait: it may be gone.
+						waitFor(pwg, likedWait)
+					} else {
+						pwg.Wait()
+					}
 					tierAt = time.Now()
 				}
 			}()
@@ -1343,6 +1365,19 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 	s.recordLookup(ctx, it.ID, found, nil)
 	s.saveHistory(it, wasUrgent, t0, found, nil, hist)
 	return found, nil
+}
+
+// likedWait is how long someone waiting to play waits on the release they
+// played before, ahead of the usual ones.
+var likedWait = 4 * time.Second
+
+func waitFor(wg *sync.WaitGroup, most time.Duration) {
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(most):
+	}
 }
 
 // How long a torrent may take to prove itself before the next is started
@@ -1674,7 +1709,7 @@ func (s *Service) Prefetch(it *db.Item) {
 func (s *Service) queue(ctx context.Context, it *db.Item) { s.queueOn(ctx, it, s.prefetchQ) }
 
 func (s *Service) queueOn(ctx context.Context, it *db.Item, q chan string) {
-	if sts, _ := s.Fit(ctx, it); len(sts) >= len(s.qualities())*s.perQuality() {
+	if sts, _ := s.Fit(ctx, it); len(sts) >= len(s.qualities())*s.perQuality() || len(sts) > 0 && !s.lostOne(ctx, it.ID) {
 		return
 	}
 	if l, err := s.DB.GetStreamLookup(ctx, it.ID); err == nil && time.Since(time.Unix(l.LookedAt, 0)) < 24*time.Hour {

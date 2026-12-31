@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/config"
 	"github.com/LTAGROUP/wrentv/internal/db"
@@ -111,5 +113,50 @@ func TestStoredAgainKeepsItsIDs(t *testing.T) {
 	}
 	if files, _ := d.FilesForItem(ctx, it.ID); len(files) != 1 {
 		t.Fatalf("files = %d", len(files))
+	}
+}
+
+// A title that has a stream isn't searched again when it's opened or played,
+// however few it has, until one of them is dropped.
+func TestTitleWithAStreamIsNotSearchedAgain(t *testing.T) {
+	ctx := context.Background()
+	var asked atomic.Int32
+	addon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		_, _ = w.Write([]byte(`{"streams":[]}`))
+	}))
+	defer addon.Close()
+	d, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	cfg := &config.Config{Streaming: config.StreamingConfig{Enabled: true, Qualities: []string{"2160p", "1080p"}, PerQuality: 3,
+		Addons: []config.AddonConfig{{Name: "fake", URL: addon.URL + "/manifest.json", Enabled: true}}}}
+	s := New(Deps{Cfg: cfg, DB: d, TMDB: tmdb.New("test", "en-US", d), Hub: library.NewHub()})
+	lib, _ := d.StreamLibrary(ctx, "movies")
+	it := &db.Item{LibraryID: lib.ID, Kind: "movie", MatchKey: "tmdb:9", Title: "Movie", TMDBID: 9, IMDBID: "tt9", SeasonNumber: -1, EpisodeNumber: -1}
+	_ = d.InsertItem(ctx, it)
+	for i := range 2 {
+		st := &db.Stream{ItemID: it.ID, Quality: "1080p", InfoHash: strings.Repeat(string(rune('a'+i)), 40), FileName: "Movie.mkv", Release: "Movie.2024.1080p.WEB-DL-GRP"}
+		if err := d.PutStream(ctx, st, &db.MediaFile{ItemID: it.ID, LibraryID: lib.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-30 * 24 * time.Hour).Unix()
+	_ = d.PutStreamLookup(ctx, db.StreamLookup{ItemID: it.ID, LookedAt: old, Found: 2})
+	if ready, _ := s.Ensure(ctx, it, time.Second); !ready {
+		t.Fatal("its streams should be ready")
+	}
+	waitLookups(t, s)
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("searched again %d times", n)
+	}
+	sts, _ := d.StreamsForItem(ctx, it.ID)
+	s.remove(ctx, sts[0], "")
+	_, _ = s.Ensure(ctx, it, time.Second)
+	waitLookups(t, s)
+	if asked.Load() == 0 {
+		t.Fatal("a dropped stream should be replaced")
 	}
 }

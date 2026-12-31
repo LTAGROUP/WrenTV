@@ -163,6 +163,10 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, code, msg)
 	}
 	pend := func(class, msg string) {
+		if time.Since(a.began) > playPatience {
+			fail(http.StatusFailedDependency, class, "This is taking too long to start. Try again, or pick another version.")
+			return
+		}
 		s.attemptPending(a, class, msg)
 		writeJSON(w, 202, playResponse{Status: "pending", Message: msg})
 	}
@@ -325,14 +329,34 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		// it's done apart from this request, which hands back to the
 		// client rather than run past its timeout. The title's page may
 		// already be doing it, and this joins that.
-		t := time.NewTimer(left())
+		//
+		// One that's too slow is passed over for a while, however it was
+		// chosen, so what's played instead isn't it again.
+		pr := s.prepping(f, req.Caps)
+		slow := time.Until(pr.at.Add(prepPatience))
+		giveWay := func() bool {
+			s.setAside(f.ID)
+			_, more := s.withinReach(files)
+			return more || (!strict && s.Streaming.FindBackup(it, f.StreamID))
+		}
+		t := time.NewTimer(max(min(left(), slow), 0))
 		select {
-		case <-s.prepare(f, req.Caps):
+		case <-pr.done:
 			t.Stop()
 			if fresh, err := s.DB.GetFile(ctx, f.ID); err == nil {
 				f = fresh
 			}
+			// Gone altogether is for opening it, below, to find out.
+			if _, err := s.DB.GetStream(ctx, f.StreamID); err == nil && f.Probe == "" && giveWay() {
+				pend(errSourceDown, "Trying another source…")
+				return
+			}
 		case <-t.C:
+			if time.Since(pr.at) >= prepPatience && giveWay() {
+				slog.Info("stream too slow to start, trying another", "item", it.ID, "file", f.ID)
+				pend(errSourceDown, "Trying another source…")
+				return
+			}
 			pend(errSourceDown, "Getting the stream ready…")
 			return
 		case <-ctx.Done():
@@ -382,7 +406,13 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	info, err := s.ensureProbe(ctx, f, src)
+	rctx := ctx // for what's still to be read
+	if f.StreamID != "" {
+		var cancel context.CancelFunc
+		rctx, cancel = context.WithTimeout(ctx, playProbe)
+		defer cancel()
+	}
+	info, err := s.ensureProbe(rctx, f, src)
 	step("probe")
 	if err != nil {
 		src.Close()
@@ -411,7 +441,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 
 	var kf []float64
 	if dec.Method == media.MethodRemux {
-		kf, err = s.ensureKeyframes(ctx, f, src)
+		kf, err = s.ensureKeyframes(rctx, f, src)
 		step("keyframes")
 		if err != nil || len(kf) < 2 {
 			slog.Warn("keyframe index unavailable, falling back", "file", f.ID, "err", err)
@@ -679,6 +709,8 @@ func (s *Server) skipFailed(ctx context.Context, userID, itemID string, files []
 		}
 		dropped := s.Streaming.PlaybackFailed(ctx, f.StreamID)
 		if dropped || len(files) > 1 {
+			// Players say so once, then ask again while another gets ready.
+			s.setAside(f.ID)
 			files = slices.Delete(slices.Clone(files), i, i+1)
 		}
 		if req.FileID == f.ID {

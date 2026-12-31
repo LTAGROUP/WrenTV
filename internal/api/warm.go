@@ -94,6 +94,7 @@ func (s *Server) warm(ctx context.Context, it *db.Item, userID, device string) (
 	if err != nil || len(files) == 0 {
 		return false
 	}
+	files, _ = s.withinReach(files)
 	// The version play would pick is got ready first, so play can join
 	// that rather than wait on the rest; then the others are measured
 	// against it.

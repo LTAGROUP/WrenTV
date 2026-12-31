@@ -107,5 +107,8 @@ func (s *Service) clear(ctx context.Context, itemID string) error {
 			keep = append(keep, st.ID)
 		}
 	}
-	return s.DB.ClearStreams(ctx, itemID, keep...)
+	if err := s.DB.ClearStreams(ctx, itemID, keep...); err != nil || len(keep) == 0 {
+		return err
+	}
+	return s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: itemID}) // search again, though some stay
 }
