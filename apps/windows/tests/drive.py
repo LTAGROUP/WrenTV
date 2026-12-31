@@ -78,15 +78,24 @@ def step(name, f, wait=1.5):
         failed.append(f'{name}: {e!r}'); print('FAILED', name, repr(e)); shot('FAILED-' + name)
     print(f'{name} {time.time() - t:.1f}s', flush=True)
 
+def size(w, h): win.restore(); time.sleep(.5); ctypes.windll.user32.MoveWindow(win.handle, 0, 0, w, h, True); time.sleep(1.5)
+def in_view(name):
+    '''The title page's buttons are on show without scrolling, whatever shape the window is.'''
+    w = win.rectangle(); b = next((b for n, b in seen(('Button',)) if n.startswith(name)), None)
+    print(f'{name}: {b} in {w}')
+    if b is None or b.bottom > w.bottom - 10: raise AssertionError(f'{name} is off the screen: {b} in {w}')
+
 def pages():
     step('home', lambda: None)
     step('home-down', lambda: wheel(-6)); step('home-end', lambda: wheel(-20))
     step('movies', lambda: click('Movies'), 3)
-    step('film', lambda: click('Harbor Lights'), 3)
+    step('film', lambda: (click('Harbor Lights'), time.sleep(3), in_view('Play')))
+    for w, h in ((1920, 700), (1400, 880), (1100, 680)): step(f'film-{w}x{h}', lambda: (size(w, h), in_view('Play')))
+    ctypes.windll.user32.ShowWindow(win.handle, 3); time.sleep(1)
     step('film-down', lambda: wheel(-10))
     step('back', lambda: key('{ESC}'), 3)
     step('shows', lambda: click('TV Shows'), 3)
-    step('show', lambda: click('Night Ferry'), 3)
+    step('show', lambda: (click('Night Ferry'), time.sleep(3), in_view('Play')))
     step('show-down', lambda: wheel(-5))
     step('account', lambda: (wheel(20), click('Account')))
     step('settings', lambda: click('Settings'), 3)

@@ -99,12 +99,18 @@ sealed class HeroArt : Grid
     {
         (this.to, this.seconds) = (to, seconds);
         IsHitTestVisible = false;
-        Children.Add(art);
+        // On a canvas the picture takes the room there is and never asks for
+        // more: left to itself it makes the page as tall as it is wide.
+        Children.Add(new Canvas { Children = { art } });
         Children.Add(new Border { Background = Kit.Gradient(Tokens.Background, false, (0.3, 0), (0.55, 0.35), (0.8, 0.78), (0.98, 1)) });
         Children.Add(new Border { Background = Kit.Gradient(Tokens.Background, true, (0, 0.8), (0.28, 0.5), (0.58, 0)) });
         // The art's edge would show as a line under the fade.
         Children.Add(new Border { Height = 3, VerticalAlignment = VerticalAlignment.Bottom, Background = new SolidColorBrush(Tokens.Background) });
-        SizeChanged += (_, e) => Clip = new RectangleGeometry { Rect = new(0, 0, e.NewSize.Width, e.NewSize.Height) };
+        SizeChanged += (_, e) =>
+        {
+            (art.Width, art.Height) = (e.NewSize.Width, e.NewSize.Height);
+            Clip = new RectangleGeometry { Rect = new(0, 0, e.NewSize.Width, e.NewSize.Height) };
+        };
     }
 
     public async void Show(string? path)
