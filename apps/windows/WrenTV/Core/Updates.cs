@@ -82,22 +82,27 @@ static class Updates
         CleanUp();
         Directory.CreateDirectory(Folder);
         var part = file + ".part";
-        using (var resp = await WrenTVApi.Http.GetAsync(u.Download, HttpCompletionOption.ResponseHeadersRead, ct))
+        // Away from the window's thread: every piece waiting its turn there made
+        // this take many times as long.
+        await Task.Run(async () =>
         {
+            using var resp = await WrenTVApi.Http.GetAsync(u.Download, HttpCompletionOption.ResponseHeadersRead, ct);
             resp.EnsureSuccessStatusCode();
             await using var from = await resp.Content.ReadAsStreamAsync(ct);
             await using var to = File.Create(part);
             var buffer = new byte[128 * 1024];
-            long got = 0;
+            long got = 0, told = 0;
             int n;
             while ((n = await from.ReadAsync(buffer, ct)) > 0)
             {
                 await to.WriteAsync(buffer.AsMemory(0, n), ct);
                 got += n;
                 if (got > u.Size) throw new IOException("The download is larger than it should be.");
+                if (got - told < u.Size / 200 && got < u.Size) continue;
+                told = got;
                 progress.Report((double)got / u.Size);
             }
-        }
+        }, ct);
         if (!await Task.Run(() => Whole(part, u), ct))
         {
             CleanUp();

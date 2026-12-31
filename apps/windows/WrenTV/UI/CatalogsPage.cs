@@ -24,7 +24,9 @@ sealed class CatalogsPage : Page
     protected override async Task<UIElement> Build()
     {
         var api = State.Api!;
-        var list = await api.MyCatalogs();
+        List<MyCatalog> list;
+        try { list = await api.MyCatalogs(); }
+        catch (WrenTVException e) when (e.Status == 404) { throw new Exception("This server needs an update first. Ask its owner to install the newest Wren TV."); }
         if (accounts == null) try { accounts = await api.CatalogAccounts(); } catch { accounts = []; }
         var mine = ++turn;
         // Their titles are read in the background; the page follows.

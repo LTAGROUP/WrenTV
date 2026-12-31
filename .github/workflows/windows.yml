@@ -123,7 +123,9 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && !inputs.release_tag
         timeout-minutes: 3
         run: |
-          $p = Start-Process dist/WrenTV-Windows-Setup.exe -ArgumentList '/SP- /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /REOPEN=1' -PassThru -Wait
+          $p = Start-Process dist/WrenTV-Windows-Setup.exe -ArgumentList '/SP- /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /REOPEN=1' -PassThru
+          # Not -Wait, which waits for the app it opens as well.
+          if (-not $p.WaitForExit(120000)) { throw 'the installer never finished' }
           if ($p.ExitCode -ne 0) { throw "the installer said $($p.ExitCode)" }
           Start-Sleep 8
           $app = Get-Process WrenTV -ErrorAction SilentlyContinue

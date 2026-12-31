@@ -115,7 +115,7 @@ def player():
     step('stats', lambda: (key('{ESC}'), key('i')), 2)
     step('hidden', lambda: (key('i'), time.sleep(4.5), pointer('hidden')), .3)
     step('timeline', lambda: (wake(), hover_line(.5)))
-    step('sought', lambda: mouse.click(coords=line(.5)), 3)
+    step('sought', lambda: (wake(), mouse.click(coords=line(.5))), 3)
     step('click-pause', lambda: mouse.click(coords=(900, 400)), 1)
     step('click-play', lambda: mouse.click(coords=(900, 400)), 1)
     step('full', lambda: key('f'), 3)
@@ -140,12 +140,13 @@ def hover_line(f): x, y = line(f); mouse.move((x - 4, y)); time.sleep(.1); mouse
 def update():
     step('offer', lambda: find('Install and Reopen'), .5)
     step('downloading', lambda: click('Install and Reopen'), 1.5)
-    for _ in range(60):
+    for _ in range(180):
         if proc.poll() is not None: break
         time.sleep(1)
-    print('the old app closed' if proc.poll() is not None else 'the old app is still open')
+    if proc.poll() is None: raise SystemExit('the old app is still open')
+    print('the old app closed')
     exe = os.path.join(os.environ['LOCALAPPDATA'], 'Programs', 'Wren TV', 'WrenTV.exe')
-    for _ in range(60):
+    for _ in range(120):
         if os.path.exists(exe): break
         time.sleep(1)
     time.sleep(12)
