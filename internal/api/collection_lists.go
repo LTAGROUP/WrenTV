@@ -58,7 +58,10 @@ func fetchSource(ctx context.Context, method, address, contentType string, body 
 		req.Header.Set("Content-Type", contentType)
 		req.Header.Set("Accept", "application/json")
 	}
-	resp, err := sourceHTTP.Do(req)
+	resp, err := sourceClient(ctx).Do(req)
+	if errors.Is(err, errHomeAddress) {
+		return nil, 0, fmt.Errorf("%s isn't on the internet, and only the server's owner can add addresses at home", u.Host)
+	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("couldn't reach %s", u.Host)
 	}
@@ -452,14 +455,16 @@ func maskAddonRef(ref string) string {
 type addonManifest struct {
 	Name     string `json:"name"`
 	Catalogs []struct {
-		Type  string `json:"type"`
-		ID    string `json:"id"`
-		Name  string `json:"name"`
-		Extra []struct {
-			Name       string `json:"name"`
-			IsRequired bool   `json:"isRequired"`
-		} `json:"extra"`
+		Type  string       `json:"type"`
+		ID    string       `json:"id"`
+		Name  string       `json:"name"`
+		Extra []addonExtra `json:"extra"`
 	} `json:"catalogs"`
+}
+
+type addonExtra struct {
+	Name       string `json:"name"`
+	IsRequired bool   `json:"isRequired"`
 }
 
 func addonGet(ctx context.Context, address string, out any) error {

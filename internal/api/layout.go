@@ -220,7 +220,7 @@ func (s *Server) builtinLayout(r *http.Request, sc *pageScope) []db.LayoutEntry 
 		return out
 	}
 	category := func(ref string) []db.LayoutEntry { return []db.LayoutEntry{{Type: "category", Ref: ref}} }
-	cols := s.scopeCollections(r.Context(), sc, func(c *db.Collection) bool { return rowCollection(r, c) })
+	cols := s.scopeCollections(r.Context(), r, sc, func(c *db.Collection) bool { return rowCollection(r, c) })
 	var out []db.LayoutEntry
 	add := func(e ...[]db.LayoutEntry) {
 		for _, x := range e {
@@ -250,8 +250,8 @@ func (s *Server) builtinLayout(r *http.Request, sc *pageScope) []db.LayoutEntry 
 
 // scopeCollections are the collections an admin put on the page (Home, or
 // a library's own rows), in their order, that keep accepts.
-func (s *Server) scopeCollections(ctx context.Context, sc *pageScope, keep func(*db.Collection) bool) []db.LayoutEntry {
-	cs, err := s.DB.ListCollections(ctx)
+func (s *Server) scopeCollections(ctx context.Context, r *http.Request, sc *pageScope, keep func(*db.Collection) bool) []db.LayoutEntry {
+	cs, err := s.DB.CollectionsFor(ctx, principal(r).User.ID)
 	if err != nil {
 		return nil
 	}
@@ -265,15 +265,14 @@ func (s *Server) scopeCollections(ctx context.Context, sc *pageScope, keep func(
 			on = c.ShowInLibrary && slices.Contains(sc.ids, c.LibraryID)
 		}
 		if on && keep(c) {
-			out = append(out, db.LayoutEntry{Type: "collection", Ref: c.ID})
+			out = append(out, db.LayoutEntry{Type: "collection", Ref: c.ID, Mine: c.OwnerID != ""})
 		}
 	}
 	return out
 }
 
 // effectiveLayout is the page's layout for the caller, and whether it's
-// their own. Collections put on the page since it was saved are added at
-// the end, so promoting one still works.
+// their own. Collections put on the page since it was saved are added, so promoting one still works.
 func (s *Server) effectiveLayout(ctx context.Context, r *http.Request, sc *pageScope) (entries []db.LayoutEntry, custom bool) {
 	uid := principal(r).User.ID
 	entries, custom, _ = s.DB.Layout(ctx, sc.key, uid)
@@ -286,7 +285,7 @@ func (s *Server) effectiveLayout(ctx context.Context, r *http.Request, sc *pageS
 	default:
 		return s.builtinLayout(r, sc), false
 	}
-	return withNewCollections(entries, s.scopeCollections(ctx, sc, func(c *db.Collection) bool { return rowCollection(r, c) })), custom
+	return withNewCollections(entries, s.scopeCollections(ctx, r, sc, func(c *db.Collection) bool { return rowCollection(r, c) })), custom
 }
 
 // underDefault applies the default layout's row rules to a viewer's own
@@ -330,8 +329,22 @@ func withNewCollections(entries, cols []db.LayoutEntry) []db.LayoutEntry {
 			seen[e.Ref] = true
 		}
 	}
+	// A catalog the viewer added for themselves goes near the top, under
+	// Continue Watching and the watchlist; the rest at the end.
+	top := 0
+	for i, e := range entries[:min(4, len(entries))] {
+		if e.Type == "shelf" && (e.Ref == "continue" || e.Ref == "watchlist") {
+			top = i + 1
+		}
+	}
+	entries = slices.Clone(entries)
 	for _, c := range cols {
-		if !seen[c.Ref] {
+		switch {
+		case seen[c.Ref]:
+		case c.Mine:
+			entries = slices.Insert(entries, top, c)
+			top++
+		default:
 			entries = append(entries, c)
 		}
 	}
@@ -390,6 +403,8 @@ func (s *Server) resolveEntry(ctx context.Context, r *http.Request, sc *pageScop
 		switch {
 		case err != nil:
 			return nil, "the collection no longer exists"
+		case c.OwnerID != "" && lookingIn(r):
+			return nil, "a catalog only this viewer can see"
 		case !c.For(principal(r).User.ID, principal(r).User.AccountID):
 			return nil, "not in the collection's audience"
 		case !c.ActiveOn(time.Now()):

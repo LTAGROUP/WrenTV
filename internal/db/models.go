@@ -461,6 +461,7 @@ type ItemQuery struct {
 	UserID     string // join watch state for this user
 	Genre      string // items tagged with this genre
 	TMDBIDs    []int  // items matched to these TMDB IDs
+	IMDBID     string // items with this IMDb ID
 	MinRating  float64
 
 	// Smart-collection filters.
@@ -521,6 +522,10 @@ func (d *DB) QueryItems(ctx context.Context, q ItemQuery) ([]*Item, int, error) 
 		for _, id := range q.TMDBIDs {
 			args = append(args, id)
 		}
+	}
+	if q.IMDBID != "" {
+		where = append(where, `i.imdb_id=?`)
+		args = append(args, q.IMDBID)
 	}
 	if q.MatchState != "" {
 		where = append(where, `i.match_state=?`)
@@ -903,7 +908,8 @@ type WatchState struct {
 }
 
 // SetProgress records a position; reaching watchedAt (a fraction of dur)
-// marks the item watched. It reports whether this report did that.
+// marks the item watched. Watching it again keeps that mark along with the
+// new position. It reports whether this report marked it.
 func (d *DB) SetProgress(ctx context.Context, userID, itemID string, pos, dur, watchedAt float64) (bool, error) {
 	watched := dur > 0 && pos/dur >= watchedAt
 	var was bool
@@ -937,8 +943,36 @@ func (d *DB) EpisodesWatched(ctx context.Context, userID, itemID string) bool {
 	return total > 0 && unwatched == 0
 }
 
+// rewatching holds for a watch_state row w (of item i) that isn't an old
+// rewatch: a title watched before and left partway again counts as being
+// watched, but an episode only while nothing else of its show has been
+// watched since, so one dropped long ago doesn't hide what's up next.
+const rewatching = `(w.watched=0 OR i.kind='movie' OR NOT EXISTS (SELECT 1 FROM items e JOIN watch_state n ON n.item_id=e.id AND n.user_id=w.user_id
+	WHERE e.show_id=i.show_id AND e.kind='episode' AND n.updated_at > w.updated_at AND (n.watched=1 OR n.position>0)))`
+
+// Rewatching is the watched episode of a show (or of one of its seasons) the
+// user is partway through again, with where they are in it; nil if none.
+func (d *DB) Rewatching(ctx context.Context, userID, id string) (*Item, error) {
+	cond, args := andRating(ctx, "i")
+	ws := &WatchState{}
+	it, err := scanItem(d.QueryRowContext(ctx, `SELECT `+itemCols+`, w.position, w.duration, w.watched, w.updated_at FROM items i
+		JOIN watch_state w ON w.item_id=i.id AND w.user_id=?
+		WHERE (i.show_id=? OR i.parent_id=?) AND i.kind='episode' AND w.watched=1 AND w.position > 30 AND `+rewatching+cond+`
+		ORDER BY w.updated_at DESC LIMIT 1`, append([]any{userID, id, id}, args...)...),
+		&ws.Position, &ws.Duration, &ws.Watched, &ws.UpdatedAt)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	it.Progress = ws
+	return it, nil
+}
+
 // ContinueWatching returns movies and episodes watched for more than after
-// seconds but not finished, most recent first.
+// seconds but not finished, most recent first. One being watched again is
+// among them, and stays marked watched.
 func (d *DB) ContinueWatching(ctx context.Context, userID string, libraryIDs []string, after, limit int) ([]*Item, error) {
 	if len(libraryIDs) == 0 {
 		return nil, nil
@@ -951,7 +985,7 @@ func (d *DB) ContinueWatching(ctx context.Context, userID string, libraryIDs []s
 	args = append(append(args, ratingArgs...), limit)
 	rows, err := d.QueryContext(ctx, `SELECT `+itemCols+`, w.position, w.duration, w.watched, w.updated_at FROM watch_state w
 		JOIN items i ON i.id=w.item_id
-		WHERE w.user_id=? AND w.watched=0 AND w.position > ? AND i.kind IN ('movie','episode')
+		WHERE w.user_id=? AND w.position > ? AND i.kind IN ('movie','episode') AND `+rewatching+`
 		AND NOT EXISTS (SELECT 1 FROM continue_hidden h WHERE h.user_id=w.user_id
 			AND h.item_id=CASE WHEN COALESCE(i.show_id,'')<>'' THEN i.show_id ELSE i.id END AND h.hidden_at >= w.updated_at)
 		AND i.library_id IN (`+placeholders(len(libraryIDs))+`)`+cond+`
@@ -1024,14 +1058,11 @@ func (d *DB) FirstUnwatched(ctx context.Context, userID, showID string) (*Item, 
 		ORDER BY i.season_number, i.episode_number LIMIT 1`, append([]any{showID, userID}, args...)...))
 }
 
-// SetWatchlist adds an item to (or removes it from) a user's watchlist.
+// SetWatchlist adds an item to (or removes it from) a user's watchlist. A
+// removal is noted for the trackers the list is synced with, so they drop the
+// title too rather than bring it back.
 func (d *DB) SetWatchlist(ctx context.Context, userID, itemID string, on bool) error {
-	if !on {
-		_, err := d.ExecContext(ctx, `DELETE FROM watchlist WHERE user_id=? AND item_id=?`, userID, itemID)
-		return err
-	}
-	_, err := d.ExecContext(ctx, `INSERT INTO watchlist (user_id, item_id, added_at) VALUES (?,?,?) ON CONFLICT DO NOTHING`, userID, itemID, Now())
-	return err
+	return d.setWatchlist(ctx, userID, itemID, on, Now())
 }
 
 func (d *DB) OnWatchlist(ctx context.Context, userID, itemID string) bool {

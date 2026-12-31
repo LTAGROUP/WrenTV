@@ -1,6 +1,7 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -73,13 +74,22 @@ func (d *DB) StreamsForItem(ctx context.Context, itemID string) ([]*Stream, erro
 
 // PutStream stores a stream for an item and quality together with the
 // media_files row that makes it playable. The same file stored again
-// replaces the old row.
+// replaces the old row and keeps its ids, which players and what viewers
+// picked go by.
 func (d *DB) PutStream(ctx context.Context, st *Stream, f *MediaFile) error {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var old, oldFile string
+	err = tx.QueryRowContext(ctx, `SELECT s.id, COALESCE(f.id, '') FROM streams s LEFT JOIN media_files f ON f.stream_id=s.id
+		WHERE s.item_id=? AND s.quality=? AND s.info_hash=? AND s.file_name=? AND s.link=? AND s.nzb=? LIMIT 1`,
+		st.ItemID, st.Quality, st.InfoHash, st.FileName, st.Link, st.NZB).Scan(&old, &oldFile)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	st.ID, f.ID = cmp.Or(st.ID, old), cmp.Or(f.ID, oldFile)
 	// The old stream's file goes with it (ON DELETE CASCADE).
 	if _, err := tx.ExecContext(ctx, `DELETE FROM streams WHERE item_id=? AND quality=? AND info_hash=? AND file_name=? AND link=? AND nzb=?`,
 		st.ItemID, st.Quality, st.InfoHash, st.FileName, st.Link, st.NZB); err != nil {
@@ -152,9 +162,14 @@ func (d *DB) DeleteStream(ctx context.Context, id string) error {
 	return err
 }
 
-// ClearStreams forgets every stored stream for an item (forces a new lookup).
-func (d *DB) ClearStreams(ctx context.Context, itemID string) error {
-	if _, err := d.ExecContext(ctx, `DELETE FROM streams WHERE item_id=?`, itemID); err != nil {
+// ClearStreams forgets an item's stored streams, but those to keep (forces a
+// new lookup).
+func (d *DB) ClearStreams(ctx context.Context, itemID string, keep ...string) error {
+	q, args := `DELETE FROM streams WHERE item_id=?`, []any{itemID}
+	for _, id := range keep {
+		q, args = q+` AND id<>?`, append(args, id)
+	}
+	if _, err := d.ExecContext(ctx, q, args...); err != nil {
 		return err
 	}
 	_, err := d.ExecContext(ctx, `DELETE FROM stream_lookups WHERE item_id=?`, itemID)

@@ -216,6 +216,8 @@ type LayoutEntry struct {
 	Hidden bool   `json:"hidden,omitempty"`
 	// Options is when and for whom the row shows, and what it's called.
 	Options *RowOptions `json:"options,omitempty"`
+	// Mine is set on a row for a catalog of the viewer's own, not saved.
+	Mine bool `json:"-"`
 }
 
 // RowOptions are one row's own rules.

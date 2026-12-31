@@ -45,7 +45,7 @@ func (ws *warmups) forget(itemID string) {
 
 // warmItem starts warming a streamed movie or episode in the background.
 // A title is warmed at most every few minutes, however often it's opened.
-func (s *Server) warmItem(it *db.Item, u *db.User) {
+func (s *Server) warmItem(it *db.Item, u *db.User, device string) {
 	if (it.Kind != "movie" && it.Kind != "episode") || s.Streaming == nil || !s.Streaming.Active() || !s.limitsFor(u).CanStream {
 		return
 	}
@@ -76,7 +76,7 @@ func (s *Server) warmItem(it *db.Item, u *db.User) {
 		// A stored stream found gone is dropped, so the next try finds
 		// another rather than leaving play to start the search.
 		for try := 0; try < 3; try++ {
-			if !s.warm(ctx, it) {
+			if !s.warm(ctx, it, u.ID, device) {
 				break
 			}
 		}
@@ -85,7 +85,7 @@ func (s *Server) warmItem(it *db.Item, u *db.User) {
 
 // warm warms an item once, reporting whether its chosen stream had gone
 // and another should be tried.
-func (s *Server) warm(ctx context.Context, it *db.Item) (again bool) {
+func (s *Server) warm(ctx context.Context, it *db.Item, userID, device string) (again bool) {
 	if ready, _ := s.Streaming.Ensure(ctx, it, time.Minute); !ready {
 		return false
 	}
@@ -97,7 +97,7 @@ func (s *Server) warm(ctx context.Context, it *db.Item) (again bool) {
 	// The version play would pick is got ready first, so play can join
 	// that rather than wait on the rest; then the others are measured
 	// against it.
-	f := chooseFile(files, playRequest{Caps: warmCaps, backups: s.backups(ctx, it.ID)})
+	f := s.recall(ctx, userID, device, it).choose(ctx, files, playRequest{Caps: warmCaps, backups: s.backups(ctx, it.ID)}, userID, it.ID)
 	if f.StreamID != "" {
 		select {
 		case <-s.prepare(f, warmCaps):

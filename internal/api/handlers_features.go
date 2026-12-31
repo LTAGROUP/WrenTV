@@ -327,6 +327,11 @@ func containsStr(list []string, v string) bool {
 // Admins see every one in the libraries they can reach, to manage them.
 func visibleCollection(r *http.Request, c *db.Collection) bool {
 	p := principal(r)
+	// A personal catalog is only its owner's, even to an admin looking at
+	// that viewer's pages.
+	if c.OwnerID != "" && (c.OwnerID != p.User.ID || p.User.Kids || lookingIn(r)) {
+		return false
+	}
 	if c.OnlyAdult() || (c.LibraryID != "" && !p.CanAccess(c.LibraryID)) {
 		return false
 	}
@@ -335,7 +340,7 @@ func visibleCollection(r *http.Request, c *db.Collection) bool {
 
 func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	cs, err := s.DB.ListCollections(ctx)
+	cs, err := s.DB.CollectionsFor(ctx, principal(r).User.ID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -762,6 +767,16 @@ func (req collectionReq) apply(c *db.Collection) error {
 	return nil
 }
 
+// sharedCollection is the collection an admin's request is about. The
+// catalogs people added for themselves aren't theirs to change.
+func (s *Server) sharedCollection(r *http.Request) (*db.Collection, error) {
+	c, err := s.DB.GetCollection(r.Context(), chi.URLParam(r, "id"))
+	if err == nil && c.OwnerID != "" {
+		return nil, db.ErrNotFound
+	}
+	return c, err
+}
+
 func (s *Server) handleCreateCollection(w http.ResponseWriter, r *http.Request) {
 	var req collectionReq
 	if err := decode(r, &req); err != nil {
@@ -800,7 +815,7 @@ func (s *Server) handleCreateCollection(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleUpdateCollection(w http.ResponseWriter, r *http.Request) {
-	c, err := s.DB.GetCollection(r.Context(), chi.URLParam(r, "id"))
+	c, err := s.sharedCollection(r)
 	if err != nil {
 		writeErr(w, 404, "collection not found")
 		return
@@ -838,7 +853,12 @@ func (s *Server) handleUpdateCollection(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDeleteCollection(w http.ResponseWriter, r *http.Request) {
-	if err := s.DB.DeleteCollection(r.Context(), chi.URLParam(r, "id")); err != nil {
+	c, err := s.sharedCollection(r)
+	if err != nil {
+		w.WriteHeader(http.StatusNoContent) // gone already
+		return
+	}
+	if err := s.DB.DeleteCollection(r.Context(), c.ID); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -853,7 +873,7 @@ func (s *Server) handleCollectionAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	c, err := s.DB.GetCollection(r.Context(), chi.URLParam(r, "id"))
+	c, err := s.sharedCollection(r)
 	if err != nil || c.Kind != "manual" {
 		writeErr(w, 404, "manual collection not found")
 		return
@@ -889,7 +909,7 @@ func (s *Server) handleCollectionOrder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncCollection(w http.ResponseWriter, r *http.Request) {
-	c, err := s.DB.GetCollection(r.Context(), chi.URLParam(r, "id"))
+	c, err := s.sharedCollection(r)
 	if err != nil {
 		writeErr(w, 404, "collection not found")
 		return
@@ -928,7 +948,7 @@ func (s *Server) handleSearchFranchises(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 200, nonNil(res))
 }
 
-// ownWatchlist ties a Simkl or Trakt watchlist collection to the account
+// ownWatchlist ties a collection made of a tracker's watchlist to the account
 // of the admin who picked it; it stays with them until the source changes.
 func ownWatchlist(r *http.Request, c *db.Collection, before db.CollectionRules) {
 	ru := &c.Rules
@@ -1050,7 +1070,7 @@ func ownSourceWatchlists(r *http.Request, c *db.Collection, before []db.Collecti
 // homeCollections are the collections promoted to the home screen.
 func (s *Server) homeCollections(ctx context.Context, r *http.Request) []map[string]any {
 	out := []map[string]any{}
-	cs, err := s.DB.ListCollections(ctx)
+	cs, err := s.DB.CollectionsFor(ctx, principal(r).User.ID)
 	if err != nil {
 		return out
 	}

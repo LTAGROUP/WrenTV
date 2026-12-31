@@ -179,6 +179,9 @@ func (s *Service) OutAtHome(ctx context.Context, it *db.Item) (out bool, date st
 // copy or another film kept from before those were told apart. It stays
 // stored, but isn't offered or counted. "" means it's fine.
 func (s *Service) unfit(ctx context.Context, f film, st *db.Stream) string {
+	if s.isLeaving(st.ID) {
+		return "being dropped"
+	}
 	why := ""
 	switch {
 	case isCam(st.Release) || isCam(path.Base(st.FileName)):

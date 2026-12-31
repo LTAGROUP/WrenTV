@@ -115,14 +115,20 @@ type CollectionRules struct {
 	MediaType string `json:"mediaType,omitempty"` // "movie" or "show" for chart sources
 	// SourceRef names an MDBList list ("user/list" or its URL), a Simkl
 	// chart ("trending/movies/week") or watchlist ("watchlist/plantowatch"),
-	// or a Trakt chart ("trending/movies") or "watchlist".
+	// or a Trakt chart ("trending/movies") or "watchlist". With "mdblist" and
+	// "bingecat", "watchlist" and "list:<id>" are the linked account's.
 	SourceRef string `json:"sourceRef,omitempty"`
-	// SimklUser is whose linked Simkl or Trakt account a watchlist comes from.
+	// SimklUser is whose linked account a watchlist or an account's own list
+	// comes from, on any tracker.
 	SimklUser string `json:"simklUser,omitempty"`
 }
 
-// IsWatchlist: the source is a user's Simkl or Trakt watchlist.
+// IsWatchlist: the source is read with a user's linked account: a watchlist,
+// or one of their own MDBList or BingeCat lists ("list:<id>").
 func (ru CollectionRules) IsWatchlist() bool {
+	if ru.Source == MDBList || ru.Source == Bingecat {
+		return ru.SourceRef == "watchlist" || strings.HasPrefix(ru.SourceRef, "list:")
+	}
 	return (ru.Source == "simkl" && strings.HasPrefix(ru.SourceRef, "watchlist/")) ||
 		(ru.Source == "trakt" && ru.SourceRef == "watchlist")
 }
@@ -228,6 +234,11 @@ type Collection struct {
 	// Options is nil when empty, and left out of viewers' responses.
 	Options *CollectionOptions `json:"options,omitempty"`
 
+	// OwnerID is the user a personal catalog belongs to, the only one who sees
+	// it. Mine says as much to their apps.
+	OwnerID string `json:"-"`
+	Mine    bool   `json:"mine,omitempty"`
+
 	// Filled by handlers.
 	ItemCount int  `json:"itemCount"`
 	Active    bool `json:"active"`
@@ -238,12 +249,17 @@ type Collection struct {
 	Posters []string `json:"posters,omitempty"`
 }
 
+// MyCatalogs is the shelf of the catalogs a viewer added for themselves.
+const MyCatalogs = "My Catalogs"
+
 // collectionGroups is the order shelves of collections are shown in.
-var collectionGroups = []string{"Collections", "Franchises", "Lists", "Charts", "Smart Collections"}
+var collectionGroups = []string{MyCatalogs, "Collections", "Franchises", "Lists", "Charts", "Smart Collections"}
 
 // GroupOf names the shelf a collection belongs on.
 func (c *Collection) GroupOf() string {
 	switch {
+	case c.OwnerID != "":
+		return MyCatalogs
 	case c.Kind == "smart":
 		return "Smart Collections"
 	case c.Kind != "tmdb":
@@ -292,14 +308,15 @@ func (c *Collection) ActiveOn(t time.Time) bool {
 
 const collectionCols = `id, name, description, kind, rules, COALESCE(library_id,''), poster_path, backdrop_path, sort, item_limit,
 	show_on_home, home_order, show_missing, visible_from, visible_until, titles, synced_at, sync_error, created_at, updated_at,
-	show_in_library, library_order, options`
+	show_in_library, library_order, options, COALESCE(owner_id,'')`
 
 func scanCollection(r interface{ Scan(...any) error }) (*Collection, error) {
 	c := &Collection{}
 	var rules, titles, options string
 	err := r.Scan(&c.ID, &c.Name, &c.Description, &c.Kind, &rules, &c.LibraryID, &c.PosterPath, &c.BackdropPath, &c.Sort, &c.ItemLimit,
 		&c.ShowOnHome, &c.HomeOrder, &c.ShowMissing, &c.VisibleFrom, &c.VisibleUntil, &titles, &c.SyncedAt, &c.SyncError, &c.CreatedAt, &c.UpdatedAt,
-		&c.ShowInLibrary, &c.LibraryOrder, &options)
+		&c.ShowInLibrary, &c.LibraryOrder, &options, &c.OwnerID)
+	c.Mine = c.OwnerID != ""
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -320,8 +337,31 @@ func scanCollection(r interface{ Scan(...any) error }) (*Collection, error) {
 	return c, nil
 }
 
+// ListCollections lists the server's collections, leaving out the catalogs
+// people added for themselves.
 func (d *DB) ListCollections(ctx context.Context) ([]*Collection, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+collectionCols+` FROM collections ORDER BY home_order, name COLLATE NOCASE`)
+	return d.listCollections(ctx, `owner_id IS NULL`)
+}
+
+// CollectionsFor lists the server's collections and a user's own catalogs,
+// their own first.
+func (d *DB) CollectionsFor(ctx context.Context, userID string) ([]*Collection, error) {
+	return d.listCollections(ctx, `owner_id IS NULL OR owner_id=?`, userID)
+}
+
+// CatalogsOf lists the catalogs a user added for themselves.
+func (d *DB) CatalogsOf(ctx context.Context, userID string) ([]*Collection, error) {
+	return d.listCollections(ctx, `owner_id=?`, userID)
+}
+
+// AllCollections lists every collection, whoever's, to refresh them.
+func (d *DB) AllCollections(ctx context.Context) ([]*Collection, error) {
+	return d.listCollections(ctx, `1`)
+}
+
+func (d *DB) listCollections(ctx context.Context, where string, args ...any) ([]*Collection, error) {
+	rows, err := d.QueryContext(ctx, `SELECT `+collectionCols+` FROM collections WHERE `+where+`
+		ORDER BY owner_id IS NULL, home_order, name COLLATE NOCASE`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +420,7 @@ func (d *DB) SaveCollection(ctx context.Context, c *Collection) error {
 	if c.Options != nil {
 		options, _ = json.Marshal(c.Options)
 	}
-	_, err := d.ExecContext(ctx, `INSERT INTO collections (`+strings.Replace(collectionCols, "COALESCE(library_id,'')", "library_id", 1)+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err := d.ExecContext(ctx, `INSERT INTO collections (`+strings.NewReplacer("COALESCE(library_id,'')", "library_id", "COALESCE(owner_id,'')", "owner_id").Replace(collectionCols)+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, kind=excluded.kind, rules=excluded.rules,
 		library_id=excluded.library_id, poster_path=excluded.poster_path, backdrop_path=excluded.backdrop_path, sort=excluded.sort,
 		item_limit=excluded.item_limit, show_on_home=excluded.show_on_home, home_order=excluded.home_order, show_missing=excluded.show_missing,
@@ -389,7 +429,7 @@ func (d *DB) SaveCollection(ctx context.Context, c *Collection) error {
 		library_order=excluded.library_order, options=excluded.options`,
 		c.ID, c.Name, c.Description, c.Kind, string(rules), nullStr(c.LibraryID), c.PosterPath, c.BackdropPath, c.Sort, c.ItemLimit,
 		c.ShowOnHome, c.HomeOrder, c.ShowMissing, c.VisibleFrom, c.VisibleUntil, string(titles), c.SyncedAt, c.SyncError, c.CreatedAt, c.UpdatedAt,
-		c.ShowInLibrary, c.LibraryOrder, string(options))
+		c.ShowInLibrary, c.LibraryOrder, string(options), nullStr(c.OwnerID))
 	return err
 }
 
@@ -402,6 +442,13 @@ func (d *DB) SaveCollectionSync(ctx context.Context, c *Collection) error {
 	titles, _ := json.Marshal(c.Titles)
 	_, err := d.ExecContext(ctx, `UPDATE collections SET titles=?, synced_at=?, sync_error=? WHERE id=?`,
 		string(titles), c.SyncedAt, c.SyncError, c.ID)
+	return err
+}
+
+// SetCatalog saves what a viewer can change of a catalog of theirs.
+func (d *DB) SetCatalog(ctx context.Context, c *Collection) error {
+	_, err := d.ExecContext(ctx, `UPDATE collections SET name=?, show_on_home=?, home_order=?, updated_at=? WHERE id=? AND owner_id=?`,
+		c.Name, c.ShowOnHome, c.HomeOrder, Now(), c.ID, c.OwnerID)
 	return err
 }
 

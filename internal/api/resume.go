@@ -287,6 +287,20 @@ func (s *Server) startRestore(sid, ip string) chan struct{} {
 	return done
 }
 
+// LibrariesOf says which libraries a user may watch from, for the watchlist
+// their tracker is synced with.
+func (s *Server) LibrariesOf(ctx context.Context, userID string) (func(libraryID string) bool, error) {
+	u, err := s.DB.UserByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := s.principalOf(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	return p.CanAccess, nil
+}
+
 // principalOf is what a user may reach now, for a session without a sign-in.
 func (s *Server) principalOf(ctx context.Context, u *db.User) (*auth.Principal, error) {
 	var p *auth.Principal

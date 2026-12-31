@@ -67,7 +67,7 @@ const ELSEWHERE = [
   ['/playback', 'playback', 'Playback', 'Converting video, languages, subtitles and skip buttons'],
   ['/live-tv', 'live', 'Live TV', 'Playlists and channels'],
   ['/viewers/defaults', 'viewers', 'Viewer limits', 'Streams and downloads per person'],
-  ['/integrations', 'integrations', 'Connected services', 'Trakt, Simkl, webhooks and API keys'],
+  ['/integrations', 'integrations', 'Connected services', 'Trakt, Simkl, MDBList, BingeCat, webhooks and API keys'],
   ['/maintenance/backups', 'backup', 'Backups and upkeep', 'Nightly copies and when tasks run'],
   ['/cache', 'cache', 'Disk use', 'What is cached right now'],
 ];

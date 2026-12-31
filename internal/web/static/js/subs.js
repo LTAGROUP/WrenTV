@@ -5,10 +5,22 @@ import { bindSegments, paintRange } from './kit.js';
 
 // ---------------------------------------------------------------- the look
 
-const sizes = [[0.75, 'Small', 'S'], [1, 'Medium', 'M'], [1.3, 'Large', 'L'], [1.65, 'Extra large', 'XL']];
+const sizes = [[0.4, 'Tiny', 'XXS'], [0.55, 'Extra small', 'XS'], [0.75, 'Small', 'S'], [1, 'Medium', 'M'], [1.3, 'Large', 'L'], [1.65, 'Extra large', 'XL']];
 const tints = { white: '#ffffff', yellow: '#ffe64d', grey: '#c2c2c2', cyan: '#80edff', green: '#8cf594' };
 const edges = [['outline', 'Outline'], ['shadow', 'Shadow'], ['none', 'None']];
-const usual = { size: 1, tint: 'white', background: 0, edge: 'outline', raised: 0 };
+// Where the lines rest: near the foot of the picture, or on the very bottom
+// edge of the screen, in the black under a wide picture.
+const places = [['picture', 'Picture'], ['screen', 'Screen edge']];
+// hex, when set, is a color of the viewer's own in place of the tint.
+const usual = { size: 1, tint: 'white', hex: '', background: 0, edge: 'outline', raised: 0, place: 'picture' };
+const isHex = (v) => /^#[0-9a-f]{6}$/i.test(v);
+// hexOf reads what someone typed: "f80", "#FF8800"; '' when it isn't a color.
+export function hexOf(text) {
+  let t = text.trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(t)) t = [...t].map((c) => c + c).join('');
+  return isHex('#' + t) ? '#' + t.toUpperCase() : '';
+}
+const colorOf = () => (isHex(look.hex) ? look.hex : tints[look.tint] || '#fff');
 const KEY = 'wrentv.subtitleStyle';
 export let look = { ...usual };
 try { look = { ...usual, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch {}
@@ -21,19 +33,35 @@ function save(patch) {
 const outline = Array.from({ length: 12 }, (_, i) => { const a = (i / 12) * Math.PI * 2; return `${(Math.cos(a) * 0.055).toFixed(3)}em ${(Math.sin(a) * 0.055).toFixed(3)}em .02em #000`; }).join(',');
 
 // captionStyle is a line's look over a picture this tall.
-export const captionStyle = (height) => `font-size:${(height * 0.045 * look.size).toFixed(1)}px;color:${tints[look.tint] || '#fff'};background:rgb(0 0 0 / ${look.background});text-shadow:${look.edge === 'outline' ? outline : look.edge === 'shadow' ? '.05em .07em .12em #000d' : 'none'}`;
+export const captionStyle = (height) => `font-size:${(height * 0.045 * look.size).toFixed(1)}px;color:${colorOf()};background:rgb(0 0 0 / ${look.background});text-shadow:${look.edge === 'outline' ? outline : look.edge === 'shadow' ? '.05em .07em .12em #000d' : 'none'}`;
 
 // styleRows are the controls that change it; short for a menu.
-export function styleRows(short) {
+// tight is for a narrow page, where whole words don't fit.
+export function styleRows(short, tight = short) {
   const seg = (id, list, v) => `<div class="seg" data-st="${id}">${list.map(([k, l]) => `<button type="button" data-v="${k}" class="${String(k) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   const range = (id, max) => `<input type="range" min="0" max="${max}" step="0.01" value="${look[id]}" data-st="${id}" aria-label="${id === 'raised' ? 'Height' : 'Background'}">`;
-  const rows = [['Size', seg('size', sizes.map(([v, l, s]) => [v, short ? s : l]), look.size)],
-    ['Color', `<div class="swatches" data-st="tint">${Object.entries(tints).map(([k, c]) => `<button type="button" data-v="${k}" style="--c:${c}" class="${k === look.tint ? 'on' : ''}" aria-label="${k}"></button>`).join('')}</div>`],
-    ['Background', range('background', 1)], ['Edge', seg('edge', edges, look.edge)], ['Height', range('raised', 0.3)]];
+  const rows = [['Size', seg('size', sizes.map(([v, l, s]) => [v, tight ? s : l]), look.size)],
+    ['Color', `<div class="swatches" data-st="tint">${Object.entries(tints).map(([k, c]) => `<button type="button" data-v="${k}" style="--c:${c}" class="${!isHex(look.hex) && k === look.tint ? 'on' : ''}" aria-label="${k}"></button>`).join('')}</div>`],
+    ['Custom color', `<span class="hexbox"><input type="color" data-hex="well" value="${colorOf()}" aria-label="Pick a color"><input type="text" data-hex="text" value="${esc(look.hex)}" placeholder="#FF8800" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Color as a HEX code"></span>`],
+    ['Background', range('background', 1)], ['Edge', seg('edge', edges, look.edge)], ['Rests on', seg('place', tight ? [['picture', 'Picture'], ['screen', 'Edge']] : places, look.place)], ['Height', range('raised', 0.3)]];
   return rows.map(([t, c]) => (short ? `<div class="ln"><b>${t}</b>${c}</div>` : `<div class="sr"><div class="tx"><b>${t}</b></div><div class="end">${c}</div></div>`)).join('');
 }
 export function bindStyle(node) {
-  for (const s of $$('.seg[data-st], .swatches[data-st]', node)) bindSegments(s, (v) => save({ [s.dataset.st]: s.dataset.st === 'size' ? Number(v) : v }));
+  for (const s of $$('.seg[data-st], .swatches[data-st]', node)) bindSegments(s, (v) => { save({ [s.dataset.st]: s.dataset.st === 'size' ? Number(v) : v, ...(s.dataset.st === 'tint' && { hex: '' }) }); if (s.dataset.st === 'tint') hexes(); });
+  const well = $('[data-hex=well]', node), text = $('[data-hex=text]', node);
+  // hexes shows the color in use, in the well, the field and the swatches.
+  const hexes = (typing) => {
+    if (!well) return;
+    well.value = colorOf();
+    if (!typing) text.value = look.hex;
+    for (const b of $$('.swatches [data-v]', node)) b.classList.toggle('on', !isHex(look.hex) && b.dataset.v === look.tint);
+  };
+  if (well) {
+    well.oninput = () => { save({ hex: well.value.toUpperCase() }); hexes(); };
+    text.oninput = () => { const h = hexOf(text.value); if (h && text.value.replace('#', '').length === 6) { save({ hex: h }); hexes(true); } };
+    text.onchange = () => { const h = hexOf(text.value); if (h || !text.value.trim()) save({ hex: h }); hexes(); };
+    text.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') text.blur(); };
+  }
   for (const r of $$('input[data-st]', node)) { paintRange(r); r.oninput = () => save({ [r.dataset.st]: Number(r.value) }); }
 }
 export const resetStyle = () => save(usual);
@@ -105,7 +133,7 @@ export class Captions {
     // A small picture still needs lines that can be read.
     const size = Math.max(height, 330);
     this.box.innerHTML = `<div class="capt" style="${captionStyle(size)}">${markup(now)}</div>`;
-    const base = below + height * (0.045 + look.raised);
+    const base = look.place === 'screen' ? height * (0.008 + look.raised) : below + height * (0.045 + look.raised);
     const bar = up ? ($('.p-bot', this.root)?.offsetHeight || 0) + 10 : 0;
     this.box.style.bottom = `${Math.round(Math.max(base, bar))}px`;
   }

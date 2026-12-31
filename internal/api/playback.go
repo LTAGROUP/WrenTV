@@ -402,7 +402,7 @@ func (s *Server) followProgress(r *http.Request, it *db.Item, sid string, durati
 	if it.Kind == "episode" && duration > 0 && report.err == "" {
 		done := report.position / duration
 		if done >= nextAt || (done >= 0.5 && duration-report.position < nextLeftSec) {
-			s.prepareNext(ctx, it, u, s.sessionCaps(sid))
+			s.prepareNext(ctx, it, u, deviceID(r, u.AccountKey()), s.sessionCaps(sid))
 		}
 	}
 }

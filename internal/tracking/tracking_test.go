@@ -158,6 +158,13 @@ func waitFor(t *testing.T, cond func() bool) {
 	t.Fatal("timed out")
 }
 
+// idle says no import or sync is under way: one that is makes syncOne skip.
+func idle(s *Service) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.imports) == 0
+}
+
 func TestScrobbleLifecycle(t *testing.T) {
 	s, f, d, u, items := setup(t)
 	ctx := context.Background()
@@ -241,7 +248,7 @@ func TestLinkAndImport(t *testing.T) {
 	}
 	waitFor(t, func() bool {
 		a, _ := d.GetSimkl(ctx, u.ID)
-		return a != nil && a.ImportStatus == "done"
+		return a != nil && a.ImportStatus == "done" && idle(s)
 	})
 	a, _ := d.GetSimkl(ctx, u.ID)
 	if a.Username != "sam" || a.AccessToken != "tok" || a.ImportMovies != 1 || a.ImportEpisodes != 2 {
@@ -267,18 +274,18 @@ func TestImportPausedAndMissingTitles(t *testing.T) {
 	ctx := context.Background()
 	var mu sync.Mutex
 	var added []string
-	s.AddTitle = func(_ context.Context, userID, kind string, tmdbID int) error {
+	s.AddTitle = func(_ context.Context, userID, kind string, tmdbID int) (*db.Item, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		added = append(added, fmt.Sprintf("%s:%d", kind, tmdbID))
-		return nil
+		return nil, nil
 	}
 	if _, err := s.LinkSimkl(ctx, u.ID); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool {
 		a, _ := d.GetSimkl(ctx, u.ID)
-		return a != nil && a.ImportStatus == "done"
+		return a != nil && a.ImportStatus == "done" && idle(s)
 	})
 	// Where an episode the server has was paused.
 	ws, _ := d.GetWatchState(ctx, u.ID, items["e3"].ID)
@@ -362,7 +369,7 @@ func TestSyncBringsInLaterPauses(t *testing.T) {
 	}
 	waitFor(t, func() bool {
 		a, _ := d.GetSimkl(ctx, u.ID)
-		return a != nil && a.ImportStatus == "done"
+		return a != nil && a.ImportStatus == "done" && idle(s)
 	})
 	sk := simklTracker{s.Simkl}
 	f.mu.Lock()

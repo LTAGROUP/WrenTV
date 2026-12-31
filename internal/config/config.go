@@ -57,6 +57,7 @@ func (c *Config) Update(fn func(next *Config) error) error {
 	c.Transcode.HWAccel = next.Transcode.HWAccel
 	c.Streaming, c.LiveTV, c.Users = next.Streaming, next.LiveTV, next.Users
 	c.Webhooks, c.Simkl, c.Trakt = next.Webhooks, next.Simkl, next.Trakt
+	c.MDBList, c.Bingecat = next.MDBList, next.Bingecat
 	c.Markers, c.Subtitles = next.Markers, next.Subtitles
 	c.Transcode.MaxTranscodes, c.Transcode.AheadSec, c.Transcode.KeepBehindSec = next.Transcode.MaxTranscodes, next.Transcode.AheadSec, next.Transcode.KeepBehindSec
 	c.Storage, c.Backup, c.Maintenance = next.Storage, next.Backup, next.Maintenance
@@ -112,6 +113,8 @@ type Config struct {
 	Webhooks     []WebhookConfig    `yaml:"webhooks"`
 	Simkl        SimklConfig        `yaml:"simkl"`
 	Trakt        TraktConfig        `yaml:"trakt"`
+	MDBList      MDBListConfig      `yaml:"mdblist"`
+	Bingecat     BingecatConfig     `yaml:"bingecat"`
 	Scanner      ScannerConfig      `yaml:"scanner"`
 	Markers      MarkersConfig      `yaml:"markers"`
 	Subtitles    SubtitlesConfig    `yaml:"subtitles"`
@@ -566,6 +569,19 @@ type SimklConfig struct {
 type TraktConfig struct {
 	ClientID     string `yaml:"client_id"`
 	ClientSecret string `yaml:"client_secret"`
+}
+
+// MDBListConfig lets users link MDBList accounts. It's a "Device Code App"
+// registered at mdblist.com/developer, which has no secret.
+type MDBListConfig struct {
+	ClientID string `yaml:"client_id"`
+}
+
+// BingecatConfig lets users link BingeCat accounts. It's an app registered
+// in an account's API settings on bingecat.com.
+type BingecatConfig struct {
+	ClientID     string `yaml:"client_id"`
+	ClientSecret string `yaml:"client_secret,omitempty"`
 }
 
 type WebhookConfig struct {

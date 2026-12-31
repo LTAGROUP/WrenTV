@@ -609,7 +609,7 @@ func TestPanickingRowOnlyDropsItself(t *testing.T) {
 		results = append(results, fmt.Sprintf(`{"id":%d,"title":"T%d","poster_path":"/p.jpg"}`, i, i))
 	}
 	body := `{"results":[` + strings.Join(results, ",") + `]}`
-	f := newContentFixture(t, contentTMDB{panic: "/movie/popular", paths: map[string]string{"/movie/upcoming": body}})
+	f := newContentFixture(t, contentTMDB{panic: "/movie/popular", paths: map[string]string{"/discover/movie": body}})
 	f.must(f.owner, "PUT", "/api/admin/layouts/movies?user=default",
 		`{"entries":[{"type":"shelf","ref":"chart:popular:movie"},{"type":"shelf","ref":"chart:upcoming:movie"}]}`, nil)
 	var page struct {

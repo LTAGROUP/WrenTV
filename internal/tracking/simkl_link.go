@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
@@ -137,30 +138,148 @@ func (t simklTracker) paused(ctx context.Context, call caller) ([]pausedTitle, e
 	return out, nil
 }
 
+// ---------- watchlist ----------
+
+// planToWatch is the Simkl list that is a watchlist here.
+const planToWatch = "plantowatch"
+
+func (t simklTracker) watchlist(ctx context.Context, call caller) ([]listed, error) {
+	var out []listed
+	for _, kind := range []string{"movies", "shows", "anime"} {
+		var got simkl.AllItems
+		if err := call(func(access string) (err error) {
+			got, err = t.c.Watchlist(ctx, access, kind, planToWatch)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		for _, li := range slices.Concat(got.Movies, got.Shows, got.Anime) {
+			if li.Status != "" && li.Status != planToWatch {
+				continue
+			}
+			l := listed{kind: "show", at: when(li.AddedAt), started: li.WatchedEpisodes > 0 || when(li.LastWatchedAt) > 0}
+			md := li.Show
+			if li.Movie != nil {
+				md = li.Movie
+			}
+			if md == nil {
+				continue
+			}
+			if li.Movie != nil || li.AnimeType == "movie" {
+				l.kind = "movie"
+			}
+			l.ref, l.own = simklRef(md), cmp.Or(md.ID("simkl"), md.ID("simkl_id"))
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+// elsewhere lists the titles in Simkl's other lists. Adding one of those to
+// Plan to Watch would take it out of Watching or Completed.
+func (t simklTracker) elsewhere(ctx context.Context, call caller) ([]listed, error) {
+	var out []listed
+	for _, kind := range []string{"movies", "shows", "anime"} {
+		statuses := []string{"watching", "completed", "hold", "dropped"}
+		if kind == "movies" {
+			statuses = []string{"completed", "dropped"}
+		}
+		for _, status := range statuses {
+			var got simkl.AllItems
+			if err := call(func(access string) (err error) {
+				got, err = t.c.Watchlist(ctx, access, kind, status)
+				return err
+			}); err != nil {
+				return nil, err
+			}
+			for _, li := range slices.Concat(got.Movies, got.Shows, got.Anime) {
+				switch {
+				case li.Movie != nil:
+					out = append(out, listed{kind: "movie", ref: simklRef(li.Movie)})
+				case li.Show != nil && li.AnimeType == "movie":
+					out = append(out, listed{kind: "movie", ref: simklRef(li.Show)})
+				case li.Show != nil:
+					out = append(out, listed{kind: "show", ref: simklRef(li.Show)})
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func (t simklTracker) addListed(ctx context.Context, call caller, ts []db.TitleRef) error {
+	var l simkl.ToList
+	for _, r := range ts {
+		ids := map[string]any{}
+		if r.TMDBID > 0 {
+			ids["tmdb"] = strconv.Itoa(r.TMDBID)
+		}
+		if r.IMDBID != "" {
+			ids["imdb"] = r.IMDBID
+		}
+		it := simkl.ToListItem{Media: simkl.Media{IDs: ids}, To: planToWatch}
+		if r.Kind == "movie" {
+			l.Movies = append(l.Movies, it)
+		} else {
+			l.Shows = append(l.Shows, it)
+		}
+	}
+	return call(func(access string) error { return t.c.AddToList(ctx, access, l) })
+}
+
+// dropListed takes titles off Plan to Watch. Simkl's only way to do that
+// also deletes the title's history, so one with anything watched is left.
+func (t simklTracker) dropListed(ctx context.Context, call caller, ts []listed) error {
+	var h simkl.History
+	for _, l := range ts {
+		if l.started {
+			continue
+		}
+		ids := map[string]any{}
+		if l.own != "" {
+			ids["simkl"] = l.own
+		} else {
+			if l.ref.tmdb > 0 {
+				ids["tmdb"] = strconv.Itoa(l.ref.tmdb)
+			}
+			if l.ref.imdb != "" {
+				ids["imdb"] = l.ref.imdb
+			}
+		}
+		it := simkl.HistoryItem{Media: simkl.Media{IDs: ids}}
+		if l.kind == "movie" {
+			h.Movies = append(h.Movies, it)
+		} else {
+			h.Shows = append(h.Shows, it)
+		}
+	}
+	if len(h.Movies)+len(h.Shows) == 0 {
+		return nil
+	}
+	return call(func(access string) error { return t.c.RemoveHistory(ctx, access, h) })
+}
+
 // SimklWatchlist lists one status ("plantowatch", "watching", "completed"…)
 // of a user's Simkl watchlist across movies, shows and anime, refreshing
 // the token when it's rejected.
 func (s *Service) SimklWatchlist(ctx context.Context, userID, status string) (simkl.AllItems, error) {
 	var out simkl.AllItems
-	if !s.Simkl.Enabled() {
-		return out, errors.New("Simkl needs a client ID (Settings)")
+	call, err := s.account(ctx, db.Simkl, userID)
+	if err != nil {
+		return out, err
 	}
-	a, err := s.DB.GetSimkl(ctx, userID)
-	if err != nil || a == nil {
-		return out, errors.New("link a Simkl account first (Account settings)")
-	}
-	t := simklTracker{s.Simkl}
 	for _, kind := range []string{"movies", "shows", "anime"} {
-		l, err := s.Simkl.Watchlist(ctx, a.AccessToken, kind, status)
-		if errors.Is(err, simkl.ErrUnauthorized) && a.RefreshToken != "" && s.renew(ctx, t, a) == nil {
-			l, err = s.Simkl.Watchlist(ctx, a.AccessToken, kind, status)
-		}
-		if err != nil {
+		if err := call(func(access string) error {
+			l, err := s.Simkl.Watchlist(ctx, access, kind, status)
+			if err == nil {
+				out.Movies = append(out.Movies, l.Movies...)
+				out.Shows = append(out.Shows, l.Shows...)
+				out.Anime = append(out.Anime, l.Anime...)
+			}
+			return err
+		}); err != nil {
 			return out, err
 		}
-		out.Movies = append(out.Movies, l.Movies...)
-		out.Shows = append(out.Shows, l.Shows...)
-		out.Anime = append(out.Anime, l.Anime...)
 	}
 	return out, nil
 }

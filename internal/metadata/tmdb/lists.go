@@ -67,19 +67,33 @@ func (c *Client) List(ctx context.Context, id, maxItems int) (*UserList, error) 
 	return &l, nil
 }
 
+// upcomingWindow is how far ahead "upcoming" looks.
+const upcomingWindow = 90 * 24 * time.Hour
+
 // Chart returns a TMDB chart: "trending", "popular", "top_rated",
 // "now_playing", "upcoming" (movies) or "airing" (shows). mediaType is
 // "movie" or "tv". Up to pages×20 titles.
 func (c *Client) Chart(ctx context.Context, chart, mediaType string, pages int) ([]Title, error) {
 	var path string
+	params := url.Values{}
+	today := time.Now().Format(time.DateOnly)
 	switch chart {
 	case "trending":
 		path = "/trending/" + mediaType + "/week"
 	case "popular", "top_rated":
 		path = "/" + mediaType + "/" + chart
-	case "now_playing", "upcoming":
+	case "now_playing":
 		path = "/movie/" + chart
 		mediaType = "movie"
+	case "upcoming":
+		// TMDB's own list goes by any date at a cinema anywhere, so old films
+		// being shown again are on it. This one goes by a film's first.
+		path = "/discover/movie"
+		mediaType = "movie"
+		params.Set("sort_by", "popularity.desc")
+		params.Set("with_release_type", "2|3") // cinemas, few or many
+		params.Set("primary_release_date.gte", time.Now().AddDate(0, 0, 1).Format(time.DateOnly))
+		params.Set("primary_release_date.lte", time.Now().Add(upcomingWindow).Format(time.DateOnly))
 	case "airing":
 		path = "/tv/on_the_air"
 		mediaType = "tv"
@@ -91,13 +105,17 @@ func (c *Client) Chart(ctx context.Context, chart, mediaType string, pages int) 
 		var r struct {
 			Results []Title `json:"results"`
 		}
-		if err := c.get(ctx, path, url.Values{"page": {fmt.Sprint(p)}}, 6*time.Hour, &r); err != nil {
+		params.Set("page", fmt.Sprint(p))
+		if err := c.get(ctx, path, params, 6*time.Hour, &r); err != nil {
 			if p == 1 {
 				return nil, err
 			}
 			break
 		}
 		for _, t := range r.Results {
+			if chart == "upcoming" && t.ReleaseDate != "" && t.ReleaseDate <= today {
+				continue
+			}
 			t.MediaType = mediaType
 			out = append(out, t)
 		}

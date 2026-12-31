@@ -49,7 +49,7 @@ export async function viewGenre() {
 function sourceLabel(r = {}) {
   const mt = r.mediaType === 'show' ? 'shows' : 'movies';
   return { collection: 'TMDB franchise', list: 'TMDB list', trending: `Trending ${mt}`, popular: `Popular ${mt}`, top_rated: `Top rated ${mt}`,
-    now_playing: 'In theaters', upcoming: 'Coming soon', airing: 'On the air', mdblist: 'MDBList', simkl: 'Simkl', trakt: 'Trakt' }[r.source] || 'TMDB';
+    now_playing: 'In theaters', upcoming: 'Coming soon', airing: 'On the air', mdblist: 'MDBList', simkl: 'Simkl', trakt: 'Trakt', bingecat: 'BingeCat', letterboxd: 'Letterboxd', anilist: 'AniList', stremio: 'Addon' }[r.source] || 'TMDB';
 }
 const kindLabel = (c) => (c.kind === 'manual' ? 'Hand-picked' : c.kind === 'smart' ? 'Smart' : sourceLabel(c.rules));
 const fmtMD = (md) => {

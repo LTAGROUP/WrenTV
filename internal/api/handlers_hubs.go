@@ -159,6 +159,9 @@ type layoutConfig struct {
 // layoutConfig reads uid's layout of a page ("" is the default) as r's
 // viewer would be offered it.
 func (s *Server) layoutConfig(ctx context.Context, r *http.Request, sc *pageScope, uid string) (layoutConfig, error) {
+	if uid == "" {
+		r = lookAt(r)
+	}
 	def, hasDefault, _ := s.DB.Layout(ctx, sc.key, "")
 	entries, custom, err := s.DB.Layout(ctx, sc.key, uid)
 	if err != nil {
@@ -177,7 +180,7 @@ func (s *Server) layoutConfig(ctx context.Context, r *http.Request, sc *pageScop
 	if uid == "" {
 		keep = func(c *db.Collection) bool { return c.ActiveOn(time.Now()) && visibleCollection(r, c) }
 	}
-	entries = withNewCollections(entries, s.scopeCollections(ctx, sc, keep))
+	entries = withNewCollections(entries, s.scopeCollections(ctx, r, sc, keep))
 	options := s.layoutOptions(ctx, r, sc)
 	byKey := map[string]layoutOption{}
 	for _, o := range options {
@@ -215,7 +218,7 @@ func (s *Server) layoutOptions(ctx context.Context, r *http.Request, sc *pageSco
 			}
 		}
 	}
-	if cs, err := s.DB.ListCollections(ctx); err == nil {
+	if cs, err := s.DB.CollectionsFor(ctx, principal(r).User.ID); err == nil {
 		for _, c := range cs {
 			if visibleCollection(r, c) && (sc.home() || c.LibraryID == "" || containsStr(sc.ids, c.LibraryID)) {
 				out = append(out, layoutOption{LayoutEntry: db.LayoutEntry{Type: "collection", Ref: c.ID}, Title: c.Name, Detail: "Collection"})

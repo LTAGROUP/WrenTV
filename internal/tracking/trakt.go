@@ -225,19 +225,59 @@ func (s *Service) markTrakt(u *db.User, it, show *db.Item, watched bool) {
 	})
 }
 
+// ---------- watchlist ----------
+
+func (t traktTracker) watchlist(ctx context.Context, call caller) ([]listed, error) {
+	var got []trakt.ListItem
+	if err := call(func(access string) (err error) {
+		got, err = t.c.Watchlist(ctx, access)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	var out []listed
+	for _, li := range got {
+		// Seasons and episodes can be listed too, and carry their show.
+		switch {
+		case li.Movie != nil && (li.Type == "" || li.Type == "movie"):
+			out = append(out, listed{kind: "movie", ref: traktRef(li.Movie), at: when(li.ListedAt)})
+		case li.Show != nil && (li.Type == "" || li.Type == "show"):
+			out = append(out, listed{kind: "show", ref: traktRef(li.Show), at: when(li.ListedAt)})
+		}
+	}
+	return out, nil
+}
+
+func traktTitles(ts []db.TitleRef) (h trakt.History) {
+	for _, r := range ts {
+		it := trakt.HistoryItem{Media: trakt.Media{IDs: trakt.IDs{TMDB: r.TMDBID, IMDB: r.IMDBID}}}
+		if r.Kind == "movie" {
+			h.Movies = append(h.Movies, it)
+		} else {
+			h.Shows = append(h.Shows, it)
+		}
+	}
+	return h
+}
+
+func (t traktTracker) addListed(ctx context.Context, call caller, ts []db.TitleRef) error {
+	return call(func(access string) error { return t.c.AddWatchlist(ctx, access, traktTitles(ts)) })
+}
+
+func (t traktTracker) dropListed(ctx context.Context, call caller, ts []listed) error {
+	return call(func(access string) error { return t.c.RemoveWatchlist(ctx, access, traktTitles(refs(ts))) })
+}
+
 // TraktWatchlist lists a user's Trakt watchlist, refreshing the token when
 // it's rejected.
-func (s *Service) TraktWatchlist(ctx context.Context, userID string) ([]trakt.ListItem, error) {
-	if !s.Trakt.Enabled() {
-		return nil, errors.New("Trakt needs a client ID and secret (Settings)")
+func (s *Service) TraktWatchlist(ctx context.Context, userID string) (l []trakt.ListItem, err error) {
+	call, err := s.account(ctx, db.Trakt, userID)
+	if err != nil {
+		return nil, err
 	}
-	a, err := s.DB.GetTracker(ctx, db.Trakt, userID)
-	if err != nil || a == nil {
-		return nil, errors.New("link a Trakt account first (Account settings)")
-	}
-	l, err := s.Trakt.Watchlist(ctx, a.AccessToken)
-	if errors.Is(err, trakt.ErrUnauthorized) && a.RefreshToken != "" && s.renew(ctx, traktTracker{s.Trakt}, a) == nil {
-		l, err = s.Trakt.Watchlist(ctx, a.AccessToken)
-	}
+	err = call(func(access string) (err error) {
+		l, err = s.Trakt.Watchlist(ctx, access)
+		return err
+	})
 	return l, err
 }

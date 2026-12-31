@@ -233,7 +233,12 @@ func (s *Server) withPosters(ctx context.Context, ts []db.CollectionTitle) {
 
 // externalRef checks a source's reference before anything is saved.
 func externalRef(ru db.CollectionRules) error {
+	if ru.IsWatchlist() && ru.Source != "simkl" {
+		return nil // one the linked account offered
+	}
 	switch ru.Source {
+	case db.Bingecat:
+		return errors.New("pick one of the BingeCat account's lists")
 	case "mdblist":
 		_, err := mdblistPath(ru.SourceRef)
 		return err

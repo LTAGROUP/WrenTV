@@ -84,9 +84,9 @@ func (s *Service) newsPaused() bool {
 }
 
 // dropPost forgets a stored post that can't play and looks for another.
-func (s *Service) dropPost(st *db.Stream, why error) {
+func (s *Service) dropPost(st *db.Stream, why error, by string) {
 	slog.Warn("usenet post dropped", "stream", st.ID, "release", st.Release, "err", why)
-	s.drop(st, BadCorrupt, "broke while it was read")
+	s.drop(st, BadCorrupt, "broke while it was read", by)
 }
 
 // Reject forgets a stored stream whose file isn't the title, such as a
@@ -99,17 +99,16 @@ func (s *Service) Reject(streamID, why string) {
 		return
 	}
 	slog.Warn("stream rejected", "stream", st.ID, "release", st.Release, "why", why)
-	s.drop(st, BadWrongTitle, why)
+	s.drop(st, BadWrongTitle, why, "")
 }
 
 // drop deletes a stored stream, skips its release for a while and looks
 // for another.
-func (s *Service) drop(st *db.Stream, class, why string) {
+func (s *Service) drop(st *db.Stream, class, why, by string) {
 	s.markBad(st, class, why)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = s.DB.DeleteStream(ctx, st.ID)
-	_ = s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: st.ItemID, LookedAt: 0})
+	s.remove(ctx, st, by)
 	if it, err := s.DB.GetItem(ctx, st.ItemID); err == nil {
 		s.topUp(it)
 	}
@@ -788,9 +787,7 @@ func (s *usenetSource) ReaderAt() io.ReaderAt { return s.f }
 
 func (s *usenetSource) Close() error {
 	s.once.Do(func() {
-		s.svc.mu.Lock()
-		delete(s.svc.sources, s.token)
-		s.svc.mu.Unlock()
+		s.svc.closed(s.st.ID, s.token)
 		s.ahead.close()
 		if s.release != nil {
 			s.release()
@@ -837,7 +834,7 @@ func (s *usenetSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("usenet stream failed", "file", s.name, "offset", start, "err", err)
 		// More holes than can be filled: the next play gets another post.
 		if errors.Is(err, usenet.ErrMissing) && !s.svc.newsPaused() && s.dropped.CompareAndSwap(false, true) {
-			safe.Go("usenet drop", func() { s.svc.dropPost(s.st, err) })
+			safe.Go("usenet drop", func() { s.svc.dropPost(s.st, err, s.token) })
 		}
 	}
 	if ctx.Value(bgRead{}) == nil {
@@ -941,7 +938,7 @@ func (s *Service) usenetPlay(ctx context.Context, st *db.Stream, release func())
 		}
 		slog.Warn("usenet stream failed", "stream", st.ID, "file", st.FileName, "err", err)
 		if errors.Is(err, ErrUnavailable) || errors.Is(err, usenet.ErrMissing) && !s.newsPaused() {
-			s.dropPost(st, err)
+			s.dropPost(st, err, "")
 			return nil, ErrUnavailable
 		}
 		return nil, err

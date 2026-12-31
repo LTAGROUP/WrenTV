@@ -249,9 +249,13 @@ func (c *Client) RemoveHistory(ctx context.Context, access string, h History) er
 type ListItem struct {
 	Status        string `json:"status"`
 	LastWatchedAt string `json:"last_watched_at"`
-	Movie         *Media `json:"movie"`
-	Show          *Media `json:"show"`
-	Seasons       []struct {
+	AddedAt       string `json:"added_to_watchlist_at"`
+	// WatchedEpisodes counts a show's watched episodes.
+	WatchedEpisodes int    `json:"watched_episodes_count"`
+	AnimeType       string `json:"anime_type"` // "tv", "movie", "ova"…
+	Movie           *Media `json:"movie"`
+	Show            *Media `json:"show"`
+	Seasons         []struct {
 		Number   int `json:"number"`
 		Episodes []struct {
 			Number    int    `json:"number"`
@@ -278,6 +282,23 @@ func (c *Client) AllItems(ctx context.Context, access, kind, status string) (All
 	}
 	err := c.call(ctx, access, http.MethodGet, "/sync/all-items/"+kind+"/"+status, q, nil, &out)
 	return out, err
+}
+
+// ToList is the body of /sync/add-to-list.
+type ToList struct {
+	Movies []ToListItem `json:"movies,omitempty"`
+	Shows  []ToListItem `json:"shows,omitempty"`
+}
+
+type ToListItem struct {
+	Media
+	To string `json:"to"`
+}
+
+// AddToList puts titles in the lists they name ("plantowatch"). It moves a
+// title out of the list it was in, so only new ones should be sent.
+func (c *Client) AddToList(ctx context.Context, access string, l ToList) error {
+	return c.call(ctx, access, http.MethodPost, "/sync/add-to-list", nil, l, nil)
 }
 
 // Playback is a session someone paused partway: progress is a percentage.

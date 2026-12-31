@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -301,16 +302,54 @@ func (c *Client) Playbacks(ctx context.Context, access string) ([]Playback, erro
 
 // ListItem is one entry of a watchlist or a chart.
 type ListItem struct {
-	Type  string `json:"type"`
-	Movie *Media `json:"movie"`
-	Show  *Media `json:"show"`
+	Type     string `json:"type"`
+	ListedAt string `json:"listed_at"`
+	Movie    *Media `json:"movie"`
+	Show     *Media `json:"show"`
 }
 
-// Watchlist lists the user's watchlist, movies and shows.
+// Watchlist lists the user's whole watchlist, however many pages it takes:
+// a title left out would look like one taken off.
 func (c *Client) Watchlist(ctx context.Context, access string) ([]ListItem, error) {
+	const least = 100 // a page shorter than this is the last
 	var out []ListItem
-	err := c.call(ctx, access, http.MethodGet, "/sync/watchlist", url.Values{"limit": {"1000"}}, nil, &out)
-	return out, err
+	for page := 1; page <= 100; page++ {
+		var got []ListItem
+		q := url.Values{"limit": {"1000"}, "page": {strconv.Itoa(page)}}
+		if err := c.call(ctx, access, http.MethodGet, "/sync/watchlist", q, nil, &got); err != nil {
+			return nil, err
+		}
+		if page > 1 && len(got) > 0 && same(got[0], out[0]) {
+			break // it gave everything the first time
+		}
+		out = append(out, got...)
+		if len(got) < least {
+			break
+		}
+	}
+	return out, nil
+}
+
+func same(a, b ListItem) bool {
+	id := func(l ListItem) IDs {
+		if l.Movie != nil {
+			return l.Movie.IDs
+		}
+		if l.Show != nil {
+			return l.Show.IDs
+		}
+		return IDs{}
+	}
+	return a.Type == b.Type && id(a) == id(b)
+}
+
+// AddWatchlist adds the titles of h, by ID alone, to the user's watchlist.
+func (c *Client) AddWatchlist(ctx context.Context, access string, h History) error {
+	return c.call(ctx, access, http.MethodPost, "/sync/watchlist", nil, h, nil)
+}
+
+func (c *Client) RemoveWatchlist(ctx context.Context, access string, h History) error {
+	return c.call(ctx, access, http.MethodPost, "/sync/watchlist/remove", nil, h, nil)
 }
 
 // Chart reads a public chart: kind is "movies" or "shows", chart is

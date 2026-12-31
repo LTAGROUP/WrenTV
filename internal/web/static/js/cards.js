@@ -19,14 +19,14 @@ const keyOf = (a) => a?.dataset.id || (a?.dataset.streamTitle ? `${a.dataset.med
 export const entryFor = (card) => known.get(keyOf(card));
 
 export const isWatched = (it) => (it.kind === 'show' || it.kind === 'season') ? it.childCount > 0 && !it.unwatchedCount : !!it.progress?.watched;
-export const resumeAt = (it) => ((it.kind === 'movie' || it.kind === 'episode') && it.progress && !it.progress.watched && it.progress.position > 30 ? it.progress.position : 0);
+export const resumeAt = (it) => ((it.kind === 'movie' || it.kind === 'episode') && it.progress && it.progress.position > 30 ? it.progress.position : 0);
 export const seasonName = (it) => (it.title && !/^season \d+$/i.test(it.title) ? it.title : it.seasonNumber === 0 ? 'Specials' : `Season ${it.seasonNumber}`);
 export const epLabel = (it) => `S${it.seasonNumber} · E${it.episodeNumber}`;
 
 // "52m left" for something partly watched.
 export function timeLeft(p) {
   const left = p ? p.duration - p.position : 0;
-  return p && p.duration > 0 && left > 60 && !p.watched ? `${fmtRuntime(Math.max(1, Math.round(left / 60)))} left` : '';
+  return p && p.duration > 0 && left > 60 ? `${fmtRuntime(Math.max(1, Math.round(left / 60)))} left` : '';
 }
 
 // The day something comes out, unless that's past: Today, Tomorrow or Dec 31.
@@ -53,7 +53,7 @@ export function setPosterSize(size) {
   document.documentElement.style.setProperty('--ps', { small: '.85', large: '1.25' }[size] || '1');
 }
 
-const bar = (p) => (p && !p.watched && p.duration && p.position >= 30 ? `<span class="bar"><i style="width:${Math.min(100, (p.position / p.duration) * 100).toFixed(1)}%"></i></span>` : '');
+const bar = (p) => (p && p.duration && p.position >= 30 ? `<span class="bar"><i style="width:${Math.min(100, (p.position / p.duration) * 100).toFixed(1)}%"></i></span>` : '');
 const tick = `<span class="tick" title="Watched">${ic.check}</span>`;
 const picture = (path, title, size) => (path ? lazyImg(img(path, size), title) : `<span class="ph">${esc(title)}</span>`);
 const text = (t, s, soon) => `<div class="t">${esc(t)}</div><div class="s${soon ? ' soon' : ''}">${esc(s || '')}</div>`;

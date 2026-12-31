@@ -115,9 +115,6 @@ func (s *debridSource) ReaderAt() io.ReaderAt { return s }
 
 func (s *debridSource) Close() error {
 	s.once.Do(func() {
-		s.svc.mu.Lock()
-		delete(s.svc.sources, s.token)
-		s.svc.mu.Unlock()
 		s.mu.Lock()
 		s.closed = true
 		if s.stop != nil {
@@ -129,6 +126,7 @@ func (s *debridSource) Close() error {
 		if shared {
 			s.svc.chunkPool.leave(s)
 		}
+		s.svc.closed(s.streamID, s.token)
 		if s.release != nil {
 			s.release()
 		}
@@ -224,7 +222,7 @@ func (s *debridSource) open(ctx context.Context, method, rng string) (*http.Resp
 				// Not this file any more: an addon that gave up on the
 				// release (StreamNZB's "stream failed" clip) sends another.
 				resp.Body.Close()
-				s.svc.dropStream(ctx, s.streamID, fmt.Sprintf("upstream sent a %d-byte file for a %d-byte one", total, s.size))
+				s.svc.dropStream(ctx, s.streamID, fmt.Sprintf("upstream sent a %d-byte file for a %d-byte one", total, s.size), s.token)
 				return nil, ErrUnavailable
 			}
 			return resp, nil

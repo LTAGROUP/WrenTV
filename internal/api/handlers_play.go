@@ -29,6 +29,8 @@ import (
 )
 
 type playRequest struct {
+	// FileID is the version to play, "auto" for the server's own choice, or
+	// "" for that or the one remembered for this viewer and device.
 	FileID     string           `json:"fileId"`
 	AudioIndex *int             `json:"audioIndex"`
 	Caps       media.ClientCaps `json:"caps"`
@@ -44,6 +46,9 @@ type playRequest struct {
 	avoid func(*db.MediaFile) bool
 	// prefer ranks versions by the viewer's quality profile; higher wins.
 	prefer func(*db.MediaFile) int
+	// like ranks versions by how like the last episode's they are; it decides
+	// between ones that are otherwise as good.
+	like func(*db.MediaFile) int
 	// backups are the streams of the kind the owner put second.
 	backups map[string]bool
 }
@@ -230,6 +235,14 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		pend(errNoStream, "Finding a source…")
 		return
 	}
+	if req.FileID == autoFile {
+		req.FileID = ""
+		if err := s.DB.ForgetSource(ctx, p.User.ID, who.device, it.ID, it.ShowID); err != nil {
+			slog.Warn("forget source", "item", it.ID, "err", err)
+		}
+	}
+	named := req.FileID // the version the player asked for
+	rc := s.recall(ctx, p.User.ID, who.device, it)
 	pins, strict := s.pins(ctx, it.ID)
 	if strict {
 		if files = onlyPinned(files, pins); len(files) == 0 {
@@ -268,17 +281,25 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			req.MaxWidth = lower(req.MaxWidth, limits.maxHeight*16/9)
 		}
 	}
-	files = preferPinned(files, pins, req.FileID)
+	// A version the viewer picked before is kept like one they ask for now.
+	keep := req.FileID
+	if keep == "" {
+		if f := rc.picked(ctx, files); f != nil {
+			keep = f.ID
+		}
+	}
+	files = preferPinned(files, pins, keep)
+	rc.asked = askedFor(req)
 	choice := req
 	choice.Caps.MaxKbps = lower(choice.Caps.MaxKbps, limits.maxKbps)
 	choice.avoid = func(f *db.MediaFile) bool { return failedOn(limits.badVideo, f) }
 	choice.backups = s.backups(ctx, it.ID)
 	if s.Streaming != nil {
 		profile := s.Streaming.ProfileFor(ctx, p.User.ID, who.device, isLocal(who.ip))
-		files, choice.prefer = s.byProfile(ctx, profile, files, req.FileID)
+		files, choice.prefer = s.byProfile(ctx, profile, files, keep)
 		limits.preferDirect = limits.preferDirect || profile.Spec.PreferDirectPlay
 	}
-	f := chooseFile(files, choice)
+	f := rc.choose(ctx, files, choice, p.User.ID, it.ID)
 	asked := req // what the player asked, kept for a restart
 	req.Caps = limits.adjust(choice.Caps, f)
 	req.MaxWidth = choice.MaxWidth
@@ -438,6 +459,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		fail(code, class, err.Error())
 		return
 	}
+	rc.remember(ctx, p.User.ID, who.device, it, f, rc.handPicked(ctx, f, named))
 	s.watchSource(src, info, it, p.User.ID, sess.ID, f.ID)
 	// The player was closed while this was set up: it will never learn the
 	// session's id to stop it, so don't leave it reading the source.
@@ -470,7 +492,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	} else {
 		resp.URL = base + "main.m3u8"
 	}
-	if ws, _ := s.DB.GetWatchState(ctx, principal(r).User.ID, it.ID); ws != nil && !ws.Watched {
+	if ws, _ := s.DB.GetWatchState(ctx, principal(r).User.ID, it.ID); ws != nil {
 		resp.Resume = ws.Position
 	}
 	s.saveSession(ctx, sess.ID, p.User.ID, it.ID, f.ID, savedState{Request: asked, Decision: dec, Kbps: kbps, MaxWidth: req.MaxWidth,
@@ -680,9 +702,9 @@ func chooseFile(files []*db.MediaFile, req playRequest) *db.MediaFile {
 		}
 	}
 	type rank struct {
-		tier, pref, streamed, fit, height, conv, srank int
-		backup                                         bool
-		size                                           int64
+		tier, pref, like, streamed, fit, height, conv, srank int
+		backup                                               bool
+		size                                                 int64
 	}
 	rankOf := func(f *db.MediaFile) rank {
 		rk := rank{tier: 1, size: -f.Size, srank: f.StreamRank, backup: req.backups[f.StreamID]}
@@ -713,6 +735,9 @@ func chooseFile(files []*db.MediaFile, req playRequest) *db.MediaFile {
 		if req.prefer != nil {
 			rk.pref = -req.prefer(f)
 		}
+		if req.like != nil {
+			rk.like = -req.like(f)
+		}
 		if fits {
 			rk.height = -h // the best version within the limit
 		} else {
@@ -725,6 +750,10 @@ func chooseFile(files []*db.MediaFile, req playRequest) *db.MediaFile {
 		// The viewer's profile decides among versions that play as well.
 		case a.pref != b.pref && a.tier == b.tier && a.fit == b.fit:
 			return a.pref < b.pref
+		// Then the kind of release the last episode played from, among the
+		// same quality.
+		case a.like != b.like && a.pref == b.pref && a.streamed == b.streamed && a.fit == b.fit && a.height == b.height && a.tier < 2 && b.tier < 2:
+			return a.like < b.like
 		// A quality's streams go in the owner's order of debrid and Usenet,
 		// then biggest first (the most bitrate) unless one
 		// is known to need transcoding: playing one once, which looks it
@@ -943,7 +972,7 @@ func (s *Server) recordPlay(r *http.Request, it *db.Item, f *db.MediaFile, sess 
 	ps := db.PlayStart{SessionID: sess.ID, UserID: p.User.ID, FileID: f.ID, Method: string(dec.Method), Engine: dec.Engine,
 		Client: clientName(r), Item: it, VideoCopy: dec.VideoCopy, Height: fileHeight(f), Duration: info.Duration,
 		IP: ip, Quality: versionLabel(f), StreamHeight: out, Reasons: strings.Join(dec.Reasons, "; ")}
-	if ws, _ := s.DB.GetWatchState(ctx, p.User.ID, it.ID); ws != nil && !ws.Watched {
+	if ws, _ := s.DB.GetWatchState(ctx, p.User.ID, it.ID); ws != nil {
 		ps.Position = ws.Position
 	}
 	if f.StreamID != "" {

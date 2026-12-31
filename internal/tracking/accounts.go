@@ -1,6 +1,7 @@
 package tracking
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,16 +9,18 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/safe"
 )
 
-// A tracker is Simkl or Trakt as the shared sign-in and import code sees
-// them. Both sign in with a device code and hand over a watch history.
+// A tracker is Simkl, Trakt, MDBList or BingeCat as the shared sign-in,
+// import and sync code sees them. All sign in with a device code and hand
+// over a watch history and a watchlist.
 type tracker interface {
-	id() string    // db.Simkl or db.Trakt
+	id() string    // db.Simkl, db.Trakt…
 	label() string // "Simkl"
 	on() bool
 	start(ctx context.Context) (device, error)
@@ -31,6 +34,22 @@ type tracker interface {
 	paused(ctx context.Context, call caller) ([]pausedTitle, error)
 	// activity is when the account last changed ("" if unknown).
 	activity(ctx context.Context, call caller) (string, error)
+	watchlist(ctx context.Context, call caller) ([]listed, error)
+	// addListed and dropListed change the tracker's watchlist. dropListed
+	// passes over titles that can't be taken off without losing history.
+	addListed(ctx context.Context, call caller, ts []db.TitleRef) error
+	dropListed(ctx context.Context, call caller, ts []listed) error
+}
+
+// listed is a title on a tracker's watchlist.
+type listed struct {
+	kind string // "movie" or "show"
+	ref  extRef
+	at   int64
+	// own is the tracker's own ID for its entry, if it needs one.
+	own string
+	// started: the tracker has some of it watched.
+	started bool
 }
 
 // caller runs a tracker call with the user's token, renewing it once if
@@ -88,11 +107,22 @@ type pausedTitle struct {
 }
 
 func (s *Service) tracker(id string) tracker {
-	if id == db.Trakt {
+	switch id {
+	case db.Trakt:
 		return traktTracker{s.Trakt}
+	case db.MDBList:
+		return mdblistTracker{s.MDBList}
+	case db.Bingecat:
+		return bingecatTracker{s.Bingecat}
 	}
 	return simklTracker{s.Simkl}
 }
+
+// Label is a tracker's name as people read it.
+func (s *Service) Label(trackerID string) string { return s.tracker(trackerID).label() }
+
+// On reports whether the server has a tracker's app set up.
+func (s *Service) On(trackerID string) bool { return s.tracker(trackerID).on() }
 
 func linkKey(tracker, userID string) string { return tracker + "|" + userID }
 
@@ -280,8 +310,26 @@ func (s *Service) Import(userID string) bool { return s.ImportFrom(db.Simkl, use
 
 // ---------- tokens ----------
 
-// renew swaps the account's refresh token for a new access token and saves it.
+// renew swaps the account's refresh token for a new access token and saves
+// it. One at a time per account: BingeCat's refresh tokens work once, so the
+// second of two calls takes what the first got.
 func (s *Service) renew(ctx context.Context, t tracker, a *db.TrackerAccount) error {
+	k := linkKey(t.id(), a.UserID)
+	s.mu.Lock()
+	l := s.renewing[k]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.renewing[k] = l
+	}
+	s.mu.Unlock()
+	l.Lock()
+	defer l.Unlock()
+	if now, err := s.DB.GetTracker(ctx, t.id(), a.UserID); err != nil || now == nil {
+		return cmp.Or(err, errors.New(t.label()+" isn't linked"))
+	} else if now.AccessToken != a.AccessToken {
+		*a = *now
+		return nil
+	}
 	tok, err := t.renew(ctx, a.RefreshToken)
 	if err != nil {
 		return err
@@ -305,8 +353,8 @@ func (s *Service) withAccount(trackerID, userID string, fn func(ctx context.Cont
 		if err != nil || a == nil || !a.Scrobble {
 			return
 		}
-		// Trakt tokens last a day, so renew in the last quarter of that;
-		// Simkl's last much longer and renew in their last day.
+		// Trakt tokens last a day, so renew in the last quarter of that; the
+		// others' last a week or more and renew in their last day.
 		margin := int64(24 * 3600)
 		if trackerID == db.Trakt {
 			margin = 6 * 3600
@@ -360,6 +408,7 @@ func (s *Service) ImportFrom(trackerID, userID string) bool {
 			slog.Info(trackerID+" import", "user", userID, "movies", movies, "episodes", eps)
 		}
 		_ = s.DB.SetTrackerImport(context.Background(), trackerID, userID, status, movies, eps)
+		s.syncWatchlist(ctx, s.tracker(trackerID), userID)
 	})
 	return true
 }
@@ -421,19 +470,47 @@ type importRun struct {
 	episodes map[string]map[[2]int]string
 }
 
-func (s *Service) newRun(ctx context.Context, t tracker, userID string) (*importRun, error) {
-	a, err := s.DB.GetTracker(ctx, t.id(), userID)
-	if err != nil || a == nil {
-		return nil, errors.New(t.label() + " isn't linked")
-	}
-	call := func(fn func(access string) error) error {
+// callFor runs calls with an account's token, renewing it when it's rejected
+// or has run out.
+func (s *Service) callFor(ctx context.Context, t tracker, a *db.TrackerAccount) caller {
+	return func(fn func(access string) error) error {
+		if a.RefreshToken != "" && a.ExpiresAt > 0 && a.ExpiresAt <= s.now().Unix() {
+			_ = s.renew(ctx, t, a)
+		}
 		err := fn(a.AccessToken)
 		if t.rejected(err) && a.RefreshToken != "" && s.renew(ctx, t, a) == nil {
 			err = fn(a.AccessToken)
 		}
 		return err
 	}
-	return &importRun{s: s, t: t, userID: userID, call: call, episodes: map[string]map[[2]int]string{}}, nil
+}
+
+// account is a user's linked account, ready to call the tracker with.
+func (s *Service) account(ctx context.Context, trackerID, userID string) (caller, error) {
+	t := s.tracker(trackerID)
+	if !t.on() {
+		return nil, errors.New(t.label() + " isn't set up on this server (Integrations)")
+	}
+	a, err := s.DB.GetTracker(ctx, trackerID, userID)
+	if err != nil || a == nil {
+		return nil, errors.New("link " + article(t.label()) + " account first (Account settings)")
+	}
+	return s.callFor(ctx, t, a), nil
+}
+
+func article(label string) string {
+	if label == "MDBList" {
+		return "an " + label
+	}
+	return "a " + label
+}
+
+func (s *Service) newRun(ctx context.Context, t tracker, userID string) (*importRun, error) {
+	a, err := s.DB.GetTracker(ctx, t.id(), userID)
+	if err != nil || a == nil {
+		return nil, errors.New(t.label() + " isn't linked")
+	}
+	return &importRun{s: s, t: t, userID: userID, call: s.callFor(ctx, t, a), episodes: map[string]map[[2]int]string{}}, nil
 }
 
 // matcher loads the library's titles the first time they're needed.
@@ -614,7 +691,7 @@ func (s *Service) addPaused(ctx context.Context, userID string, ps []db.External
 		if seen[k] = true; len(seen) > maxPausedAdds {
 			return
 		}
-		if err := s.AddTitle(ctx, userID, kind, p.TMDBID); err != nil {
+		if _, err := s.AddTitle(ctx, userID, kind, p.TMDBID); err != nil {
 			slog.Warn("paused title", "kind", kind, "tmdb", p.TMDBID, "err", err)
 			if ctx.Err() != nil {
 				return

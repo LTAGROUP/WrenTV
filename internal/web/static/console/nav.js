@@ -23,7 +23,7 @@ export const NAV = [
     page('/cache', 'Cache', 'cache', P('cache'), { words: 'storage disk space clear memory' }),
   ] },
   { title: 'Server', items: [
-    page('/integrations', 'Integrations', 'integrations', P('integrations'), { tabs: [['', 'Services', 'sonarr radarr seerr trakt simkl'], ['keys', 'API keys', 'token'], ['webhooks', 'Webhooks']] }),
+    page('/integrations', 'Integrations', 'integrations', P('integrations'), { tabs: [['', 'Services', 'sonarr radarr seerr trakt simkl mdblist bingecat'], ['keys', 'API keys', 'token'], ['webhooks', 'Webhooks']] }),
     page('/notifications', 'Notifications', 'notifications', P('notifications'), { tabs: [['', 'Channels', 'discord email ntfy telegram'], ['log', 'Sent']] }),
     page('/problems', 'Problems', 'problems', P('problems'), { tabs: [['', 'Problems'], ['logs', 'Logs'], ['audit', 'Changes', 'audit who']] }),
     page('/maintenance', 'Maintenance', 'maintenance', P('maintenance'), { tabs: [['', 'Tasks', 'schedule'], ['backups', 'Backups', 'restore download']] }),

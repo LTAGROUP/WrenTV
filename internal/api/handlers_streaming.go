@@ -86,14 +86,21 @@ func (s *Server) handleDiscoverSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	ts, err := s.TMDB.SearchMulti(ctx, q)
+	var ts []tmdb.Title
+	var err error
+	imdb := imdbQuery(q)
+	if imdb != "" {
+		ts, err = s.TMDB.TitlesByIMDB(ctx, imdb)
+	} else {
+		ts, err = s.TMDB.SearchMulti(ctx, q)
+	}
 	if err != nil {
 		writeErr(w, 502, "search unavailable: "+err.Error())
 		return
 	}
 	views := make([]titleView, 0, len(ts))
 	for _, t := range ts {
-		if t.PosterPath != "" {
+		if t.PosterPath != "" || imdb != "" {
 			views = append(views, viewOf(t, ""))
 		}
 	}
@@ -191,7 +198,7 @@ func (s *Server) handleForgetStreams(w http.ResponseWriter, r *http.Request) {
 	if it.Kind == "movie" || it.Kind == "episode" {
 		// Start finding new ones now rather than when play is pressed.
 		warms.forget(it.ID)
-		s.warmItem(it, principal(r).User)
+		s.warmItem(it, principal(r).User, deviceID(r, principal(r).User.AccountKey()))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -7,14 +7,16 @@ import (
 	"strings"
 )
 
-// TrackerAccount is a user's linked tracker account (Simkl or Trakt).
+// TrackerAccount is a user's linked tracker account.
 type TrackerAccount struct {
-	UserID         string `json:"-"`
-	AccessToken    string `json:"-"`
-	RefreshToken   string `json:"-"`
-	ExpiresAt      int64  `json:"-"`
-	Username       string `json:"username"`
-	Scrobble       bool   `json:"scrobble"`
+	UserID       string `json:"-"`
+	AccessToken  string `json:"-"`
+	RefreshToken string `json:"-"`
+	ExpiresAt    int64  `json:"-"`
+	Username     string `json:"username"`
+	Scrobble     bool   `json:"scrobble"`
+	// Watchlist keeps the watchlist here and the tracker's the same.
+	Watchlist      bool   `json:"watchlist"`
 	LinkedAt       int64  `json:"linkedAt"`
 	ImportStatus   string `json:"importStatus"` // "", "running", "done" or an error
 	ImportAt       int64  `json:"importAt,omitempty"`
@@ -27,15 +29,21 @@ type TrackerAccount struct {
 // SimklAccount is a user's linked Simkl account.
 type SimklAccount = TrackerAccount
 
-// Trackers with an accounts table each ("simkl_accounts", "trakt_accounts").
+// Trackers, each with an accounts table ("simkl_accounts").
 const (
-	Simkl = "simkl"
-	Trakt = "trakt"
+	Simkl    = "simkl"
+	Trakt    = "trakt"
+	MDBList  = "mdblist"
+	Bingecat = "bingecat"
 )
 
+// Trackers lists every tracker, in the order they're shown.
+var Trackers = []string{Simkl, Trakt, MDBList, Bingecat}
+
 func trackerTable(tracker string) string {
-	if tracker == Trakt {
-		return "trakt_accounts"
+	switch tracker {
+	case Trakt, MDBList, Bingecat:
+		return tracker + "_accounts"
 	}
 	return "simkl_accounts"
 }
@@ -43,9 +51,9 @@ func trackerTable(tracker string) string {
 // GetTracker returns the user's linked account on a tracker, or nil.
 func (d *DB) GetTracker(ctx context.Context, tracker, userID string) (*TrackerAccount, error) {
 	a := &TrackerAccount{UserID: userID}
-	err := d.QueryRowContext(ctx, `SELECT access_token, refresh_token, expires_at, username, scrobble, linked_at,
+	err := d.QueryRowContext(ctx, `SELECT access_token, refresh_token, expires_at, username, scrobble, watchlist, linked_at,
 		import_status, import_at, import_movies, import_episodes FROM `+trackerTable(tracker)+` WHERE user_id=?`, userID).
-		Scan(&a.AccessToken, &a.RefreshToken, &a.ExpiresAt, &a.Username, &a.Scrobble, &a.LinkedAt,
+		Scan(&a.AccessToken, &a.RefreshToken, &a.ExpiresAt, &a.Username, &a.Scrobble, &a.Watchlist, &a.LinkedAt,
 			&a.ImportStatus, &a.ImportAt, &a.ImportMovies, &a.ImportEpisodes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -58,6 +66,10 @@ func (d *DB) GetTracker(ctx context.Context, tracker, userID string) (*TrackerAc
 
 // LinkTracker stores a newly approved account, replacing any earlier one.
 func (d *DB) LinkTracker(ctx context.Context, tracker string, a *TrackerAccount) error {
+	// It may be another account, so its watchlist is merged in afresh.
+	if err := d.ForgetWatchlistSync(ctx, tracker, a.UserID); err != nil {
+		return err
+	}
 	_, err := d.ExecContext(ctx, `INSERT INTO `+trackerTable(tracker)+` (user_id, access_token, refresh_token, expires_at, username, scrobble, linked_at, account_ref)
 		VALUES (?,?,?,?,?,1,?,?) ON CONFLICT(user_id) DO UPDATE SET access_token=excluded.access_token, refresh_token=excluded.refresh_token,
 		expires_at=excluded.expires_at, username=excluded.username, linked_at=excluded.linked_at, account_ref=excluded.account_ref`,
@@ -74,6 +86,20 @@ func (d *DB) SetTrackerTokens(ctx context.Context, tracker, userID, access, refr
 func (d *DB) SetTrackerScrobble(ctx context.Context, tracker, userID string, on bool) error {
 	_, err := d.ExecContext(ctx, `UPDATE `+trackerTable(tracker)+` SET scrobble=? WHERE user_id=?`, on, userID)
 	return err
+}
+
+// SetTrackerWatchlist turns watchlist sync on or off. What was in step is
+// forgotten either way: turning it on again merges the two lists rather than
+// taking everything that changed meanwhile for removals.
+func (d *DB) SetTrackerWatchlist(ctx context.Context, tracker, userID string, on bool) error {
+	res, err := d.ExecContext(ctx, `UPDATE `+trackerTable(tracker)+` SET watchlist=? WHERE user_id=? AND watchlist<>?`, on, userID, on)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	return d.ForgetWatchlistSync(ctx, tracker, userID)
 }
 
 func (d *DB) SetTrackerImport(ctx context.Context, tracker, userID, status string, movies, episodes int) error {
@@ -101,6 +127,9 @@ func (d *DB) TrackerUsers(ctx context.Context, tracker string) ([]string, error)
 }
 
 func (d *DB) UnlinkTracker(ctx context.Context, tracker, userID string) error {
+	if err := d.ForgetWatchlistSync(ctx, tracker, userID); err != nil {
+		return err
+	}
 	_, err := d.ExecContext(ctx, `DELETE FROM `+trackerTable(tracker)+` WHERE user_id=?`, userID)
 	return err
 }
@@ -132,17 +161,18 @@ func (d *DB) UnlinkSimkl(ctx context.Context, userID string) error {
 
 // ExternalItem is a movie or show with the ids trackers know it by.
 type ExternalItem struct {
-	ID     string
-	Kind   string
-	TMDBID int
-	IMDBID string
-	Title  string
-	Year   int
+	ID        string
+	LibraryID string
+	Kind      string
+	TMDBID    int
+	IMDBID    string
+	Title     string
+	Year      int
 }
 
 // ExternalItems lists every movie and show, for matching a tracker's history.
 func (d *DB) ExternalItems(ctx context.Context) ([]ExternalItem, error) {
-	rows, err := d.QueryContext(ctx, `SELECT id, kind, tmdb_id, imdb_id, title, year FROM items WHERE kind IN ('movie','show')`)
+	rows, err := d.QueryContext(ctx, `SELECT id, library_id, kind, tmdb_id, imdb_id, title, year FROM items WHERE kind IN ('movie','show')`)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +183,7 @@ func (d *DB) ExternalItems(ctx context.Context) ([]ExternalItem, error) {
 		var imdb sql.NullString
 		var tmdb sql.NullInt64
 		var year sql.NullInt64
-		if err := rows.Scan(&e.ID, &e.Kind, &tmdb, &imdb, &e.Title, &year); err != nil {
+		if err := rows.Scan(&e.ID, &e.LibraryID, &e.Kind, &tmdb, &imdb, &e.Title, &year); err != nil {
 			return nil, err
 		}
 		e.TMDBID, e.IMDBID, e.Year = int(tmdb.Int64), strings.TrimSpace(imdb.String), int(year.Int64)

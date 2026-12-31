@@ -104,7 +104,7 @@ const (
 )
 
 // prepareNext finds, probes and indexes the episode after it, once.
-func (s *Server) prepareNext(ctx context.Context, it *db.Item, u *db.User, caps media.ClientCaps) {
+func (s *Server) prepareNext(ctx context.Context, it *db.Item, u *db.User, device string, caps media.ClientCaps) {
 	st := s.pb()
 	key := u.ID + "|" + it.ID
 	st.mu.Lock()
@@ -142,8 +142,9 @@ func (s *Server) prepareNext(ctx context.Context, it *db.Item, u *db.User, caps 
 		if err != nil || len(files) == 0 {
 			return
 		}
+		f := s.recall(ctx, u.ID, device, next).choose(ctx, files, playRequest{Caps: caps, backups: s.backups(ctx, next.ID)}, u.ID, next.ID)
 		select {
-		case <-s.prepare(chooseFile(files, playRequest{Caps: caps, backups: s.backups(ctx, next.ID)}), caps):
+		case <-s.prepare(f, caps):
 		case <-ctx.Done():
 		}
 	})

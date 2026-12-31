@@ -201,6 +201,39 @@ func (c *Client) MoreTrending(ctx context.Context) ([]Title, error) {
 	return slices.DeleteFunc(r.Results, func(t Title) bool { return t.MediaType != "movie" && t.MediaType != "tv" }), err
 }
 
+// TitlesByIMDB finds the movie or show with an IMDb ID. An episode's ID
+// finds its show.
+func (c *Client) TitlesByIMDB(ctx context.Context, imdbID string) ([]Title, error) {
+	var r struct {
+		Movies   []Title `json:"movie_results"`
+		TV       []Title `json:"tv_results"`
+		Episodes []struct {
+			ShowID int `json:"show_id"`
+		} `json:"tv_episode_results"`
+	}
+	if err := c.get(ctx, "/find/"+url.PathEscape(imdbID), url.Values{"external_source": {"imdb_id"}}, detailTTL, &r); err != nil {
+		return nil, err
+	}
+	var out []Title
+	for _, t := range r.Movies {
+		t.MediaType = "movie"
+		out = append(out, t)
+	}
+	for _, t := range r.TV {
+		t.MediaType = "tv"
+		out = append(out, t)
+	}
+	if len(out) == 0 && len(r.Episodes) > 0 && r.Episodes[0].ShowID > 0 {
+		var t Title
+		if err := c.get(ctx, "/tv/"+strconv.Itoa(r.Episodes[0].ShowID), nil, detailTTL, &t); err != nil {
+			return nil, err
+		}
+		t.MediaType = "tv"
+		out = append(out, t)
+	}
+	return out, nil
+}
+
 // SearchMulti finds movies and shows matching a query, most relevant first.
 func (c *Client) SearchMulti(ctx context.Context, query string) ([]Title, error) {
 	var r struct {

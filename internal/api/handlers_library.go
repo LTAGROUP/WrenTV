@@ -306,6 +306,9 @@ func (s *Server) setWatchlist(w http.ResponseWriter, r *http.Request, on bool) {
 	if on && s.Streaming != nil {
 		s.Streaming.PrefetchWatchlist(principal(r).User.ID, it)
 	}
+	if s.Tracking != nil {
+		s.Tracking.WatchlistChanged(principal(r).User.ID)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -396,6 +399,15 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if imdb := imdbQuery(q); imdb != "" {
+		items, err := s.itemsByIMDB(r.Context(), r, ids, imdb)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, nonNil(items))
+		return
+	}
 	items, _, err := s.DB.QueryItems(r.Context(), db.ItemQuery{LibraryIDs: ids, Kind: "movie,show", Search: q, Sort: "match", Limit: 60, UserID: principal(r).User.ID})
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -436,6 +448,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		}
 		it.Progress = ws
 	}
+	device := deviceID(r, p.User.AccountKey())
 	resp := map[string]any{"item": it}
 	if it.Kind == "movie" || it.Kind == "show" {
 		resp["onWatchlist"] = s.DB.OnWatchlist(ctx, p.User.ID, it.ID)
@@ -452,18 +465,24 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		}
 		seasons, _, _ := s.DB.QueryItems(ctx, db.ItemQuery{ParentID: it.ID, Kind: "season", Sort: "episode", UserID: p.User.ID})
 		resp["children"] = nonNil(seasons)
-		if next, err := s.DB.NextEpisode(ctx, p.User.ID, it.ID); err == nil {
-			if ws, _ := s.DB.GetWatchState(ctx, p.User.ID, next.ID); ws != nil {
-				next.Progress = ws
+		next, _ := s.DB.Rewatching(ctx, p.User.ID, it.ID)
+		if next == nil {
+			if next, _ = s.DB.NextEpisode(ctx, p.User.ID, it.ID); next != nil {
+				next.Progress, _ = s.DB.GetWatchState(ctx, p.User.ID, next.ID)
 			}
+		}
+		if next != nil {
 			resp["nextEpisode"] = next
 			if warm {
-				s.warmItem(next, p.User)
+				s.warmItem(next, p.User, device)
 			}
 		}
 	case "season":
 		eps, _, _ := s.DB.QueryItems(ctx, db.ItemQuery{ParentID: it.ID, Kind: "episode", Sort: "episode", UserID: p.User.ID})
 		resp["children"] = nonNil(eps)
+		if again, _ := s.DB.Rewatching(ctx, p.User.ID, it.ID); again != nil {
+			resp["nextEpisode"] = again
+		}
 		if sh, err := s.DB.GetItem(ctx, it.ShowID); err == nil {
 			resp["show"] = sh
 			if streamed {
@@ -477,7 +496,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		fallthrough
 	case "movie":
 		if warm {
-			s.warmItem(it, p.User)
+			s.warmItem(it, p.User, device)
 		}
 		files, checking, _ := s.offeredFiles(ctx, it)
 		views := []FileView{}
@@ -497,6 +516,10 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 			views = append(views, v)
 		}
 		resp["files"] = views
+		// The version this viewer picked by hand here, for the page's picker.
+		if f := s.recall(ctx, p.User.ID, device, it).picked(ctx, files); f != nil {
+			resp["pickedFileId"] = f.ID
+		}
 		if soon, date := s.comingSoon(ctx, it); soon {
 			resp["comingSoon"], resp["availableOn"] = true, date
 		}

@@ -1,6 +1,6 @@
-// Package tracking reports playback to trackers: Simkl and Trakt
-// (scrobbling, marking watched, importing history) and playback webhooks
-// for anything else.
+// Package tracking reports playback to trackers: Simkl, Trakt, MDBList and
+// BingeCat (scrobbling, marking watched, importing history, keeping
+// watchlists the same) and playback webhooks for anything else.
 //
 // Players only post their position every ten seconds or so while playing,
 // so the player events are inferred: the first report starts a play, a
@@ -17,8 +17,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LTAGROUP/wrentv/internal/bingecat"
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/library"
+	"github.com/LTAGROUP/wrentv/internal/mdblist"
 	"github.com/LTAGROUP/wrentv/internal/safe"
 	"github.com/LTAGROUP/wrentv/internal/simkl"
 	"github.com/LTAGROUP/wrentv/internal/trakt"
@@ -44,13 +46,18 @@ type Service struct {
 	DB    *db.DB
 	Simkl *simkl.Client
 	// Trakt, when set, is scrobbled to alongside Simkl.
-	Trakt  *trakt.Client
-	Hooks  *webhook.Sender
-	Server func() webhook.Server
+	Trakt *trakt.Client
+	// MDBList and Bingecat work the same way, when set.
+	MDBList  *mdblist.Client
+	Bingecat *bingecat.Client
+	Hooks    *webhook.Sender
+	Server   func() webhook.Server
 	// AddTitle, when set, adds a title the server doesn't have to the
 	// streaming library for a user, so a pause imported for it can show in
-	// Continue Watching. It does nothing for a user who can't stream.
-	AddTitle func(ctx context.Context, userID, kind string, tmdbID int) error
+	// Continue Watching. It returns nil for a user who can't stream.
+	AddTitle func(ctx context.Context, userID, kind string, tmdbID int) (*db.Item, error)
+	// CanSee, when set, says which libraries a user may watch from.
+	CanSee func(ctx context.Context, userID string) (func(libraryID string) bool, error)
 
 	mu    sync.Mutex
 	plays map[string]*play
@@ -60,14 +67,19 @@ type Service struct {
 	queues  map[string]chan func()
 	// synced is what the last sync saw of each linked account (linkKey).
 	synced map[string]syncState
-	now    func() time.Time
+	// lists is where each account's watchlist sync has got to, and renewing
+	// a lock around swapping its tokens (linkKey).
+	lists    map[string]*listState
+	renewing map[string]*sync.Mutex
+	now      func() time.Time
 	// pollEvery overrides the trackers' sign-in poll interval (tests).
 	pollEvery time.Duration
 }
 
 func New(d *db.DB, sk *simkl.Client, hooks *webhook.Sender, server func() webhook.Server) *Service {
 	return &Service{DB: d, Simkl: sk, Hooks: hooks, Server: server, plays: map[string]*play{},
-		links: map[string]*pendingLink{}, imports: map[string]bool{}, queues: map[string]chan func(){}, synced: map[string]syncState{}, now: time.Now}
+		links: map[string]*pendingLink{}, imports: map[string]bool{}, queues: map[string]chan func(){}, synced: map[string]syncState{},
+		lists: map[string]*listState{}, renewing: map[string]*sync.Mutex{}, now: time.Now}
 }
 
 // ApplyMarksOn marks titles watched elsewhere once they're added: after a
@@ -287,6 +299,12 @@ func (s *Service) emit(event string, p *play) {
 	if s.Trakt.Enabled() {
 		s.scrobbleTrakt(event, p)
 	}
+	if s.MDBList.Enabled() {
+		s.scrobbleMDBList(event, p)
+	}
+	if s.Bingecat.Enabled() && event == EventWatched {
+		s.markBingecat(p.user, p.item, p.show, true)
+	}
 }
 
 func (s *Service) send(event string, data any) {
@@ -313,6 +331,12 @@ func (s *Service) Marked(ctx context.Context, u *db.User, it *db.Item, watched b
 	}{userRef(u), itemRef(it, show), watched})
 	if s.Trakt.Enabled() {
 		s.markTrakt(u, it, show, watched)
+	}
+	if s.MDBList.Enabled() {
+		s.markMDBList(u, it, show, watched)
+	}
+	if s.Bingecat.Enabled() {
+		s.markBingecat(u, it, show, watched)
 	}
 	if !s.Simkl.Enabled() {
 		return

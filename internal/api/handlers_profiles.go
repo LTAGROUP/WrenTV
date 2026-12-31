@@ -368,8 +368,9 @@ func (s *Server) handleDeleteMyProfile(w http.ResponseWriter, r *http.Request) {
 func (s *Server) removeUsers(ctx context.Context, id string, ids []string, why string) error {
 	if s.Tracking != nil {
 		for _, x := range ids {
-			s.Tracking.CancelLinkFor(db.Simkl, x)
-			s.Tracking.CancelLinkFor(db.Trakt, x)
+			for _, t := range db.Trackers {
+				s.Tracking.CancelLinkFor(t, x)
+			}
 		}
 	}
 	if err := s.DB.DeleteUser(ctx, id); err != nil {

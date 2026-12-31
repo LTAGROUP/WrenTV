@@ -59,25 +59,28 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 // settingsView is the subset of configuration editable from apps. Secrets are
 // write-only: they are reported as set/unset, never echoed back.
 type settingsView struct {
-	ServerName      string                  `json:"serverName"`
-	PublicURL       string                  `json:"publicUrl"`
-	HWAccel         string                  `json:"hwaccel"`
-	TMDBKeySet      bool                    `json:"tmdbKeySet"`
-	OMDbKeySet      bool                    `json:"omdbKeySet"`
-	Fingerprint     bool                    `json:"markerFingerprinting"`
-	Community       bool                    `json:"markerCommunity"`
-	Subtitles       subtitlesView           `json:"subtitles"`
-	Streaming       streamingView           `json:"streaming"`
-	UserDefaults    config.UserLimitsConfig `json:"userDefaults"`
-	Webhooks        []config.WebhookConfig  `json:"webhooks"`
-	IntegrationKey  string                  `json:"integrationKey"`
-	SimklClientID   string                  `json:"simklClientId"`
-	SimklSecret     string                  `json:"simklClientSecret"`
-	TraktClientID   string                  `json:"traktClientId"`
-	TraktSecret     string                  `json:"traktClientSecret"`
-	RemoteAccess    *remoteAccessView       `json:"remoteAccess,omitempty"`
-	LiveTV          liveTVView              `json:"liveTv"`
-	RestartRequired bool                    `json:"restartRequired,omitempty"`
+	ServerName       string                  `json:"serverName"`
+	PublicURL        string                  `json:"publicUrl"`
+	HWAccel          string                  `json:"hwaccel"`
+	TMDBKeySet       bool                    `json:"tmdbKeySet"`
+	OMDbKeySet       bool                    `json:"omdbKeySet"`
+	Fingerprint      bool                    `json:"markerFingerprinting"`
+	Community        bool                    `json:"markerCommunity"`
+	Subtitles        subtitlesView           `json:"subtitles"`
+	Streaming        streamingView           `json:"streaming"`
+	UserDefaults     config.UserLimitsConfig `json:"userDefaults"`
+	Webhooks         []config.WebhookConfig  `json:"webhooks"`
+	IntegrationKey   string                  `json:"integrationKey"`
+	SimklClientID    string                  `json:"simklClientId"`
+	SimklSecret      string                  `json:"simklClientSecret"`
+	TraktClientID    string                  `json:"traktClientId"`
+	TraktSecret      string                  `json:"traktClientSecret"`
+	MDBListClientID  string                  `json:"mdblistClientId"`
+	BingecatClientID string                  `json:"bingecatClientId"`
+	BingecatSecret   string                  `json:"bingecatClientSecret"`
+	RemoteAccess     *remoteAccessView       `json:"remoteAccess,omitempty"`
+	LiveTV           liveTVView              `json:"liveTv"`
+	RestartRequired  bool                    `json:"restartRequired,omitempty"`
 	opsSettings
 }
 
@@ -211,7 +214,9 @@ func (s *Server) settings() settingsView {
 		Subtitles: subtitlesView{OpenSubtitlesKeySet: c.Subtitles.OpenSubtitles.APIKey != "", OpenSubtitlesUsername: c.Subtitles.OpenSubtitles.Username,
 			OpenSubtitlesPasswordSet: c.Subtitles.OpenSubtitles.Password != "", SubDLKeySet: c.Subtitles.SubDL.APIKey != "", First: cmp.Or(c.Subtitles.First, config.SubsBest)}, UserDefaults: c.Users,
 		Webhooks: hooks, IntegrationKey: c.IntegrationKey, SimklClientID: c.Simkl.ClientID, SimklSecret: maskSecret(c.Simkl.ClientSecret),
-		TraktClientID: c.Trakt.ClientID, TraktSecret: maskSecret(c.Trakt.ClientSecret), RemoteAccess: s.remoteAccess(), LiveTV: s.liveTVView(),
+		TraktClientID: c.Trakt.ClientID, TraktSecret: maskSecret(c.Trakt.ClientSecret),
+		MDBListClientID: c.MDBList.ClientID, BingecatClientID: c.Bingecat.ClientID, BingecatSecret: maskSecret(c.Bingecat.ClientSecret),
+		RemoteAccess: s.remoteAccess(), LiveTV: s.liveTVView(),
 	}
 }
 
@@ -551,23 +556,26 @@ func (s *Server) applyStreaming(r *http.Request, c *config.StreamingConfig, p *s
 
 func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ServerName   *string                  `json:"serverName"`
-		PublicURL    *string                  `json:"publicUrl"`
-		HWAccel      *string                  `json:"hwaccel"`
-		TMDBAPIKey   *string                  `json:"tmdbApiKey"`
-		OMDbAPIKey   *string                  `json:"omdbApiKey"`
-		Fingerprint  *bool                    `json:"markerFingerprinting"`
-		Community    *bool                    `json:"markerCommunity"`
-		Subtitles    *subtitlesPatch          `json:"subtitles"`
-		Streaming    *streamingPatch          `json:"streaming"`
-		LiveTV       *liveTVPatch             `json:"liveTv"`
-		UserDefaults *config.UserLimitsConfig `json:"userDefaults"`
-		Webhooks     *[]config.WebhookConfig  `json:"webhooks"`
-		SimklID      *string                  `json:"simklClientId"`
-		SimklSecret  *string                  `json:"simklClientSecret"`
-		TraktID      *string                  `json:"traktClientId"`
-		TraktSecret  *string                  `json:"traktClientSecret"`
-		RemoteAccess *struct {
+		ServerName     *string                  `json:"serverName"`
+		PublicURL      *string                  `json:"publicUrl"`
+		HWAccel        *string                  `json:"hwaccel"`
+		TMDBAPIKey     *string                  `json:"tmdbApiKey"`
+		OMDbAPIKey     *string                  `json:"omdbApiKey"`
+		Fingerprint    *bool                    `json:"markerFingerprinting"`
+		Community      *bool                    `json:"markerCommunity"`
+		Subtitles      *subtitlesPatch          `json:"subtitles"`
+		Streaming      *streamingPatch          `json:"streaming"`
+		LiveTV         *liveTVPatch             `json:"liveTv"`
+		UserDefaults   *config.UserLimitsConfig `json:"userDefaults"`
+		Webhooks       *[]config.WebhookConfig  `json:"webhooks"`
+		SimklID        *string                  `json:"simklClientId"`
+		SimklSecret    *string                  `json:"simklClientSecret"`
+		TraktID        *string                  `json:"traktClientId"`
+		TraktSecret    *string                  `json:"traktClientSecret"`
+		MDBListID      *string                  `json:"mdblistClientId"`
+		BingecatID     *string                  `json:"bingecatClientId"`
+		BingecatSecret *string                  `json:"bingecatClientSecret"`
+		RemoteAccess   *struct {
 			Enabled    *bool `json:"enabled"`
 			UPnP       *bool `json:"upnp"`
 			PublicPort *int  `json:"publicPort"`
@@ -704,6 +712,19 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.TraktSecret != nil && *req.TraktSecret != maskedPassword {
 			c.Trakt.ClientSecret = strings.TrimSpace(*req.TraktSecret)
+		}
+		if req.MDBListID != nil {
+			c.MDBList.ClientID = strings.TrimSpace(*req.MDBListID)
+		}
+		if req.BingecatID != nil {
+			id := strings.TrimSpace(*req.BingecatID)
+			if id != c.Bingecat.ClientID {
+				c.Bingecat.ClientSecret = "" // it belonged to the other app
+			}
+			c.Bingecat.ClientID = id
+		}
+		if req.BingecatSecret != nil && *req.BingecatSecret != maskedPassword {
+			c.Bingecat.ClientSecret = strings.TrimSpace(*req.BingecatSecret)
 		}
 		if ra := req.RemoteAccess; ra != nil {
 			if ra.Enabled != nil {

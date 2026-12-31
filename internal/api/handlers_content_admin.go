@@ -148,7 +148,7 @@ func (s *Server) handleCollectionPreview(w http.ResponseWriter, r *http.Request)
 	// Editing a saved collection sends its addresses back masked.
 	var before []db.CollectionSource
 	if id := r.URL.Query().Get("id"); id != "" {
-		if old, err := s.DB.GetCollection(ctx, id); err == nil {
+		if old, err := s.DB.GetCollection(ctx, id); err == nil && old.OwnerID == "" {
 			before = allSources(old)
 		}
 	}
@@ -448,6 +448,7 @@ func (s *Server) layoutUser(w http.ResponseWriter, r *http.Request) (vr *http.Re
 		}
 		uid = user
 	}
+	vr = lookAt(vr)
 	sc, ok = s.pageScope(w, vr)
 	return
 }
@@ -482,6 +483,9 @@ func (s *Server) handleAdminSetLayout(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if uid != "" {
+		entries = s.keepCatalogs(r.Context(), sc.key, uid, entries)
 	}
 	if err := s.DB.SetLayout(r.Context(), sc.key, uid, entries); err != nil {
 		writeErr(w, 500, err.Error())
@@ -538,7 +542,7 @@ func (s *Server) handlePreviewLayout(w http.ResponseWriter, r *http.Request) {
 	entries, custom := []db.LayoutEntry{}, false
 	def, hasDefault, _ := s.DB.Layout(ctx, sc.key, "")
 	newCols := func() []db.LayoutEntry {
-		return s.scopeCollections(ctx, sc, func(c *db.Collection) bool { return rowCollection(vr, c) })
+		return s.scopeCollections(ctx, vr, sc, func(c *db.Collection) bool { return rowCollection(vr, c) })
 	}
 	switch {
 	case draft != nil && uid != "":

@@ -551,6 +551,7 @@ var migrations = []string{
 	// Several people on one account; see profiles.go.
 	profilesSQL,
 	adultSQL,
+	viewerRequestsSQL,
 }
 
 // fkOff lists migrations (1-based) that rebuild tables. They run with

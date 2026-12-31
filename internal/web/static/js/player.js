@@ -41,6 +41,54 @@ const unreachable = (e) => !e.status || e.status === 502 || e.status === 504 || 
 
 const pb = (name, icon, label, cls = '') => `<button type="button" class="pb ${cls}" data-b="${name}" data-tip="${label}" aria-label="${label}">${ic[icon]}</button>`;
 
+// FileSpeed tells how fast a file played as it is comes in, for the stats. The
+// browser doesn't say, so it goes by how much more of the film is loaded each
+// time. Once enough is, the browser only reads as fast as the film plays, which
+// says nothing about the connection: the last speed seen while it was filling
+// stays. A fast line fills up in a moment, so it looks often at the start and
+// after a jump.
+class FileSpeed {
+  speed = 0; // bits a second; 0 until enough has come in to tell
+
+  constructor(video, bitrate) {
+    this.video = video;
+    this.bitrate = bitrate;
+    this.watch();
+  }
+
+  // watch looks often for a while.
+  watch() {
+    this.until = performance.now() + 3000;
+    this.timer ||= setInterval(() => {
+      this.sample();
+      if (performance.now() > this.until) this.stop();
+    }, 20);
+  }
+
+  stop() { clearInterval(this.timer); this.timer = 0; }
+
+  sample() {
+    const v = this.video, now = performance.now(), last = this.last;
+    let start = -1, end = 0;
+    for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + 1) { start = v.buffered.start(i); end = v.buffered.end(i); }
+    if (last && start >= 0 && end === last.end) return;
+    this.last = { now, end };
+    const bits = this.bitrate();
+    // Somewhere else in the film, or nothing asked for in between.
+    if (!bits || start < 0 || !last || start > last.end || end < last.end || now - last.now > 1500) { this.media = this.ms = 0; return; }
+    // Topped up after a wait, with plenty loaded.
+    const took = now - last.now;
+    if (last.end - v.currentTime > 10 && took > 100) { this.media = this.ms = 0; return; }
+    this.media += end - last.end;
+    this.ms += took;
+    // The first figure is shown as it settles; after that, only whole ones.
+    const whole = this.ms >= 1000;
+    if (!whole && (this.settled || this.media * bits < 8e6)) return;
+    this.speed = (this.media * bits * 1000) / this.ms;
+    if (whole) { this.settled = true; this.media = this.ms = 0; }
+  }
+}
+
 class Player {
   constructor(itemId, opts) {
     this.itemId = itemId;
@@ -50,7 +98,7 @@ class Player {
     // A version the viewer picked sticks; otherwise the server picks the best
     // one for the quality setting (e.g. the 1080p file rather than transcoding 4K).
     this.fileId = opts.fileId;
-    this.pinnedFile = !!opts.fileId;
+    this.pinnedFile = !!opts.fileId && opts.fileId !== 'auto';
     this.sid = null;
     this.hls = null;
     this.lastReport = 0;
@@ -151,13 +199,13 @@ class Player {
     this.onFull();
 
     v.addEventListener('timeupdate', () => { this.report(false); this.update(); });
-    v.addEventListener('progress', () => this.update());
+    v.addEventListener('progress', () => { this.update(); this.fileSpeed?.sample(); });
     v.addEventListener('durationchange', () => this.drawMarks());
     v.addEventListener('play', () => { this.update(); this.poke(); });
     v.addEventListener('pause', () => { r.classList.remove('idle'); this.report(true); this.update(); });
     v.addEventListener('volumechange', loud);
     let waiting = 0, sought = 0;
-    v.addEventListener('seeking', () => { sought = performance.now(); });
+    v.addEventListener('seeking', () => { sought = performance.now(); this.fileSpeed?.watch(); });
     // The spot asked for is held until the picture gets there.
     v.addEventListener('seeked', () => { this.asked = null; this.update(); });
     v.addEventListener('playing', () => {
@@ -279,6 +327,8 @@ class Player {
     const v = this.video;
     this.hls?.destroy();
     this.hls = null;
+    this.fileSpeed?.stop();
+    this.fileSpeed = null;
     v.removeAttribute('src');
     const hlsUrl = url.endsWith('.m3u8');
     const nativeHls = v.canPlayType('application/vnd.apple.mpegurl') && /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
@@ -311,6 +361,7 @@ class Player {
       hls.loadSource(url);
       hls.attachMedia(v);
     } else {
+      if (this.res?.decision?.method === 'direct') this.fileSpeed = new FileSpeed(v, () => this.res?.info?.bitrate);
       v.src = url;
       if (startAt) v.addEventListener('loadedmetadata', () => (v.currentTime = startAt), { once: true });
     }
@@ -979,7 +1030,7 @@ class Player {
       ['Showing', vid.videoWidth ? `${vid.videoWidth}×${vid.videoHeight}` : ''],
       ['Buffer ahead', `${ahead.toFixed(1)} s`],
       ['Dropped frames', q ? `${q.droppedVideoFrames} of ${q.totalVideoFrames}` : ''],
-      ['Connection', this.hls?.bandwidthEstimate ? mbps(this.hls.bandwidthEstimate) : ''],
+      ['Connection', mbps(this.hls ? this.hls.bandwidthEstimate : this.fileSpeed?.speed)],
       ['Subtitles', this.subs ? trackLabel(this.subs) : 'Off'],
       ['Skip markers', r.markers?.source || 'none'],
       ['Why', (d.reasons || []).join('; ')],

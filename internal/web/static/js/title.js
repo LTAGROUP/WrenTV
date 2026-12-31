@@ -65,7 +65,7 @@ export function episodeCard(e, { tag } = {}) {
   remember(e);
   const pic = e.stillPath || e.backdropPath, seen = e.progress?.watched, p = e.progress;
   return `<a class="card${tag ? ' next' : ''}${seen && !tag ? ' seen' : ''}" href="/item/${esc(e.id)}" data-id="${esc(e.id)}"${tag ? ' data-current' : ''}><span class="pic">${pic ? lazyImg(img(pic, 'w500'), e.title) : `<span class="ph">${esc(e.title)}</span>`}
-    ${tag ? `<span class="tag">${esc(tag)}</span>` : ''}${seen ? `<span class="tick" title="Watched">${ic.check}</span>` : ''}${p && !seen && p.position > 0 && p.duration ? `<span class="bar"><i style="width:${Math.min(100, (p.position / p.duration) * 100)}%"></i></span>` : ''}
+    ${tag ? `<span class="tag">${esc(tag)}</span>` : ''}${seen ? `<span class="tick" title="Watched">${ic.check}</span>` : ''}${p && p.position > 0 && p.duration ? `<span class="bar"><i style="width:${Math.min(100, (p.position / p.duration) * 100)}%"></i></span>` : ''}
     <button type="button" class="go" data-play="${esc(e.id)}" tabindex="-1" aria-label="Play ${esc(e.title)}">${ic.play}</button></span>
     <span class="tx"><span class="t">${e.episodeNumber}. ${esc(e.title)}</span><span class="s">${esc((resumeAt(e) && timeLeft(p)) || (e.runtimeMin ? `${e.runtimeMin} min` : ''))}</span>${e.overview ? `<span class="o">${esc(e.overview)}</span>` : ''}</span></a>`;
 }
@@ -133,7 +133,7 @@ export async function viewItem(id) {
   setTitle(it.kind === 'episode' || it.kind === 'season' ? show?.title || it.title : it.title);
   const heading = it.kind === 'season' ? seasonName(it) : it.kind === 'episode' ? `${epLabel(it)} · ${it.title}` : it.title;
   const logo = it.logoPath || show?.logoPath;
-  let version = '', trailer = null, looking = !!d.looking, note = '';
+  let picked = null, trailer = null, looking = !!d.looking, note = '';
 
   const node = el(`<div><section class="title-hero">${artHtml(it.backdropPath || show?.backdropPath || it.stillPath)}<div class="title-in${top ? '' : ' sub'}">
     ${top ? (logo ? `<img class="logo" src="${img(logo, 'w500')}" alt="${esc(it.title)}">` : `<h1>${esc(it.title)}</h1>`)
@@ -143,8 +143,10 @@ export async function viewItem(id) {
     <div class="actions"></div><p class="note" role="status"></p></div></section><div class="below"></div></div>`);
   const acts = $('.actions', node), below = $('.below', node);
 
+  // The version chosen here, else the one chosen last time ('' is Auto).
+  const version = () => picked ?? (d.files?.some((f) => f.id === d.pickedFileId) ? d.pickedFileId : '');
   const meta = () => {
-    const f = d.files?.find((x) => x.id === version) || d.files?.[0];
+    const f = d.files?.find((x) => x.id === version()) || d.files?.[0];
     $('.meta', node).innerHTML = `<span>${metaText(it, it.kind === 'show' && d.children?.length ? `${d.children.length} season${d.children.length === 1 ? '' : 's'}` : '')}</span>
       ${top ? (it.genres || []).slice(0, 3).map((g) => `<a class="gchip" href="/genre?g=${encodeURIComponent(g)}" title="More ${esc(g)}">${esc(g)}</a>`).join('') : ''}
       ${f ? badgesFor(f).map((b) => `<span class="q">${esc(b)}</span>`).join('') : ''}`;
@@ -166,17 +168,17 @@ export async function viewItem(id) {
     h += `${round('more', 'More', 'data-a="more"', 'phone-only')}</span>`;
     if (d.comingSoon) { if (canLook) h += `<button type="button" class="btn lg" data-a="look"${looking ? ' disabled' : ''}>${ic.refresh}${looking ? 'Checking…' : 'Check again'}</button>`; }
     else if (playable && (d.files?.length > 1 || canLook)) {
-      const f = d.files?.find((x) => x.id === version);
+      const f = d.files?.find((x) => x.id === version());
       h += `<button type="button" class="btn lg ver" data-a="version" aria-haspopup="menu"><span class="muted">Version</span><span class="vn">${esc(f ? versionName(f) : 'Auto')}</span>${looking ? '<span class="spinner tiny"></span>' : ic.down}</button>`;
     }
     acts.innerHTML = h;
   };
   const draw = () => { meta(); actions(); say(note); };
 
-  const opts = () => ({ fileId: version || undefined });
+  const opts = () => ({ fileId: version() || (picked === '' && d.pickedFileId ? 'auto' : undefined) });
   const versionMenu = (b) => menu(b, [
-    { label: 'Auto', detail: 'Picks what plays best on this device', on: !version, run: () => { version = ''; draw(); } },
-    ...(d.files || []).map((f) => ({ label: versionName(f), detail: f.label ? '' : f.fileName, on: f.id === version, badge: fresh.has(f.id) ? 'New' : '', run: () => { version = f.id; draw(); } })),
+    { label: 'Auto', detail: 'Picks what plays best on this device', on: !version(), run: () => { picked = ''; draw(); } },
+    ...(d.files || []).map((f) => ({ label: versionName(f), detail: f.label ? '' : f.fileName, on: f.id === version(), badge: fresh.has(f.id) ? 'New' : '', run: () => { picked = f.id; draw(); } })),
     ...(canLook ? ['-', { label: looking ? 'Looking for new versions…' : 'Look for new versions', detail: 'If none of these is right, or won’t play', icon: 'refresh', disabled: looking, run: look }] : []),
   ], { width: 300, title: 'Version' });
   const fresh = new Set();
@@ -211,7 +213,7 @@ export async function viewItem(id) {
         case 'trailer': return openTrailer(trailer);
         case 'list': d.onWatchlist = !d.onWatchlist; draw(); await setWatchlist(it, d.onWatchlist); return;
         case 'seen': await setWatched(it, !isWatched(it)); return refresh();
-        case 'save': return download(it, version || undefined, (t) => (/^Downloading/.test(t) ? (say(''), toast(t)) : say(t)));
+        case 'save': return download(it, version() || undefined, (t) => (/^Downloading/.test(t) ? (say(''), toast(t)) : say(t)));
         case 'coll': return addToCollection(it, b);
         case 'look': return look();
         case 'version': return versionMenu(b);

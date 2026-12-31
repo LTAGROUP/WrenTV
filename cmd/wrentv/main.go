@@ -29,6 +29,7 @@ import (
 	"github.com/LTAGROUP/wrentv/internal/api"
 	"github.com/LTAGROUP/wrentv/internal/auth"
 	"github.com/LTAGROUP/wrentv/internal/backup"
+	"github.com/LTAGROUP/wrentv/internal/bingecat"
 	"github.com/LTAGROUP/wrentv/internal/config"
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/direct"
@@ -38,6 +39,7 @@ import (
 	"github.com/LTAGROUP/wrentv/internal/livetv"
 	"github.com/LTAGROUP/wrentv/internal/logbuf"
 	"github.com/LTAGROUP/wrentv/internal/markers"
+	"github.com/LTAGROUP/wrentv/internal/mdblist"
 	"github.com/LTAGROUP/wrentv/internal/metadata/omdb"
 	"github.com/LTAGROUP/wrentv/internal/metadata/tmdb"
 	"github.com/LTAGROUP/wrentv/internal/onlinesubs"
@@ -277,14 +279,14 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 	simklApp.ClientSecret = func() string { return cfg.Snapshot().Simkl.ClientSecret }
 	tracker := tracking.New(d, simklApp, hooks, serverInfo)
 	tracker.Trakt = trakt.New(func() string { return cfg.Snapshot().Trakt.ClientID }, func() string { return cfg.Snapshot().Trakt.ClientSecret }, version)
-	tracker.AddTitle = func(ctx context.Context, userID, kind string, tmdbID int) error {
+	tracker.MDBList = mdblist.New(func() string { return cfg.Snapshot().MDBList.ClientID }, version)
+	tracker.Bingecat = bingecat.New(func() string { return cfg.Snapshot().Bingecat.ClientID }, func() string { return cfg.Snapshot().Bingecat.ClientSecret }, version)
+	tracker.AddTitle = func(ctx context.Context, userID, kind string, tmdbID int) (*db.Item, error) {
 		if u, err := d.UserByID(ctx, userID); err != nil || !u.AllowStreaming || !streamer.Active() {
-			return err
+			return nil, err
 		}
-		_, err := streamer.AddTitle(ctx, kind, tmdbID)
-		return err
+		return streamer.AddTitle(ctx, kind, tmdbID)
 	}
-	tracker.Start(ctx)
 	marksEvents, _ := hub.Subscribe()
 	tracker.ApplyMarksOn(ctx, marksEvents)
 	if cfg.Streaming.Enabled && !streamer.Active() {
@@ -355,6 +357,8 @@ func run(ctx context.Context, dataDir string, ready chan<- error) error {
 	// TVs and other devices linked by code or QR code from a signed-in device.
 	srv.Devices = auth.NewDevices(d, cfg.Auth.SigningKey, srv.Local, srv.Supa)
 	srv.Auth = auth.WithDevices(srv.Auth, srv.Devices)
+	tracker.CanSee = srv.LibrariesOf
+	tracker.Start(ctx)
 
 	// Startup scan of every library (incremental: unchanged files are skipped).
 	safe.Go("startup scan", func() {

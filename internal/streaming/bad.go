@@ -256,7 +256,7 @@ func (s *Service) Block(ctx context.Context, key, kind, name, reason, itemID str
 	}
 	for _, st := range sts {
 		if StreamDigest(st) == key {
-			s.discard(ctx, st)
+			s.remove(ctx, st, "")
 		}
 	}
 	return nil
@@ -274,17 +274,6 @@ func (s *Service) BlockStream(ctx context.Context, streamID, reason string) erro
 // Unblock takes a release off the list.
 func (s *Service) Unblock(ctx context.Context, key string) (bool, error) {
 	return s.bad.remove(ctx, key)
-}
-
-// discard deletes a stored stream and lets its title be looked up again.
-func (s *Service) discard(ctx context.Context, st *db.Stream) {
-	ctx = context.WithoutCancel(ctx)
-	s.mu.Lock()
-	delete(s.links, st.ID)
-	delete(s.cdnFails, st.ID)
-	s.mu.Unlock()
-	_ = s.DB.DeleteStream(ctx, st.ID)
-	_ = s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: st.ItemID, LookedAt: 0})
 }
 
 // ---------- pinned releases ----------
@@ -358,7 +347,7 @@ func (s *Service) Pin(ctx context.Context, itemID, key, name, mode string) error
 	if ids, _ := s.PinnedStreams(ctx, itemID); len(ids) > 0 && mode == PinPrefer {
 		return nil
 	}
-	if err := s.DB.ClearStreams(ctx, itemID); err != nil {
+	if err := s.clear(ctx, itemID); err != nil {
 		return err
 	}
 	if s.Active() {

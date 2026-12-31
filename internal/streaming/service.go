@@ -70,6 +70,7 @@ type Service struct {
 	provKey   string
 	provs     []Provider
 	sources   map[string]http.Handler // open sources, served to ffmpeg
+	leaving   map[string]bool         // streams to delete once nothing reads them
 	streaming int                     // open debrid and Usenet sources
 	usenet    usenetState
 	newsUsage *newsTally
@@ -932,7 +933,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 	t0 := time.Now()
 	hist := newLookupLog()
 	ctx = context.WithValue(ctx, historyKey{}, hist)
-	pinned := s.pinFor(ctx, it.ID)
+	pinned, liked := s.pinFor(ctx, it.ID), s.wantedFor(ctx, it)
 	rels, nzbs, err := s.search(ctx, s.usenetQuery(ctx, it, imdb, season, episode))
 	searched := time.Since(t0)
 	if err != nil && len(rels) == 0 && len(nzbs) == 0 {
@@ -1129,7 +1130,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 					}
 					tierAt = time.Now()
 				}
-				for _, order := range s.tiers(pinned, s.rank(nzbs, q, maxSize, season)) {
+				for _, order := range s.tiers(pinned, liked, s.rank(nzbs, q, maxSize, season)) {
 					qmu.Lock()
 					short := need > 0 && ctx.Err() == nil
 					from, since := len(tried), tierAt
@@ -1238,7 +1239,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 			// Torrents are tried in rank order. While someone waits, one that
 			// is slow to prove itself gets company: the next is started
 			// beside it and the first to work plays.
-			ranked := applyPin(pinned, s.rank(rels, q, maxSize, season))
+			ranked := applyPin(pinned, liked.first(s.rank(rels, q, maxSize, season)))
 			actx, stopAll := context.WithCancel(ctx)
 			var awg sync.WaitGroup
 			defer func() {
@@ -1405,16 +1406,20 @@ func applyPin(p *pin, ranked []Release) []Release {
 	return append(first, rest...)
 }
 
-// tiers is byIndexer with the pinned release read ahead of everything.
-func (s *Service) tiers(p *pin, ranked []Release) [][]Release {
-	if p == nil {
+// tiers is byIndexer with the pinned release read ahead of everything, then
+// those people would have again.
+func (s *Service) tiers(p *pin, w *wanted, ranked []Release) [][]Release {
+	if p == nil && w == nil {
 		return s.byIndexer(ranked)
 	}
-	var first, rest []Release
+	var first, liked, rest []Release
 	for _, r := range ranked {
-		if p.matches(ReleaseDigest(r), r.Name) {
+		switch {
+		case p != nil && p.matches(ReleaseDigest(r), r.Name):
 			first = append(first, r)
-		} else {
+		case w.has(r):
+			liked = append(liked, r)
+		default:
 			rest = append(rest, r)
 		}
 	}
@@ -1422,10 +1427,13 @@ func (s *Service) tiers(p *pin, ranked []Release) [][]Release {
 	if len(first) > 0 {
 		out = append(out, first)
 	}
-	if p.Mode != PinStrict {
-		out = append(out, s.byIndexer(rest)...)
+	if p != nil && p.Mode == PinStrict {
+		return out
 	}
-	return out
+	if len(liked) > 0 {
+		out = append(out, liked)
+	}
+	return append(out, s.byIndexer(rest)...)
 }
 
 func (s *Service) recordLookup(ctx context.Context, itemID string, found int, err error) {
@@ -1713,6 +1721,9 @@ func (s *Service) PrefetchWatchlist(userID string, it *db.Item) {
 	})
 }
 
+// maxWatchlistLookups is how much of each user's watchlist is kept looked up.
+const maxWatchlistLookups = 100
+
 // watchlistLoop looks up watchlisted titles a little after start and then
 // every few hours, so new posts and dropped streams are caught up on.
 func (s *Service) watchlistLoop(ctx context.Context) {
@@ -1726,7 +1737,13 @@ func (s *Service) watchlistLoop(ctx context.Context) {
 		}
 		users, items, err := s.DB.Watchlisted(ctx)
 		if err == nil {
+			// Newest first; a long list synced from a tracker isn't all looked
+			// up over and over.
+			looked := map[string]int{}
 			for k, id := range items {
+				if looked[users[k]]++; looked[users[k]] > maxWatchlistLookups {
+					continue
+				}
 				if it, err := s.DB.GetItem(ctx, id); err == nil {
 					s.PrefetchWatchlist(users[k], it)
 				}
@@ -1794,15 +1811,16 @@ func (s *Service) prefetchWorker(ctx context.Context, n int) {
 const idleRecheck = 5 * time.Second
 
 // dropStream forgets a stream that can't play any more, so the next play
-// uses another version and the title is looked up again.
-func (s *Service) dropStream(ctx context.Context, streamID, why string) {
+// uses another version and the title is looked up again. by is the token of
+// the open source that found out, if one did.
+func (s *Service) dropStream(ctx context.Context, streamID, why, by string) {
 	st, err := s.DB.GetStream(context.WithoutCancel(ctx), streamID)
 	if err != nil {
 		return
 	}
 	slog.Warn("dropping stream", "stream", streamID, "file", st.FileName, "why", why)
 	s.markBad(st, BadFailedPlayback, why)
-	s.discard(ctx, st)
+	s.remove(ctx, st, by)
 }
 
 // ---------- playback ----------
@@ -1931,11 +1949,11 @@ func (s *Service) cdnFailed(ctx context.Context, st *db.Stream, err error) {
 	}
 	slog.Info("dropping stream its CDN won't serve", "stream", st.ID, "file", st.FileName)
 	_, _ = s.bad.remove(ctx, cdnMark(st.ID))
-	if lasting {
+	// Playing elsewhere, the file is fine: its CDN only wouldn't serve it twice over.
+	if lasting && !s.held(st.ID) {
 		s.markBad(st, BadFailedPlayback, "its CDN won't serve it")
 	}
-	_ = s.DB.DeleteStream(ctx, st.ID)
-	_ = s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: st.ItemID, LookedAt: 0})
+	s.remove(ctx, st, "")
 }
 
 func (s *Service) acquireStream() (func(), error) {
@@ -2029,8 +2047,7 @@ func (s *Service) linkFor(ctx context.Context, streamID string, force bool) (str
 		if !errors.Is(err, errBadLink) {
 			return "", 0, cantAsk(err)
 		}
-		_ = s.DB.DeleteStream(ctx, st.ID)
-		_ = s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: st.ItemID, LookedAt: 0})
+		s.remove(ctx, st, "")
 		return "", 0, ErrUnavailable
 	}
 	// The stream only counts as failed once a service has answered about it,
@@ -2151,8 +2168,7 @@ func (s *Service) linkFor(ctx context.Context, streamID string, force bool) (str
 		return "", 0, ErrUnavailable // there was no service to ask
 	}
 	if n, _ := s.DB.StreamFailed(ctx, st.ID); n >= 2 {
-		_ = s.DB.DeleteStream(ctx, st.ID)
-		_ = s.DB.PutStreamLookup(ctx, db.StreamLookup{ItemID: st.ItemID, LookedAt: 0})
+		s.remove(ctx, st, "")
 	}
 	return "", 0, ErrUnavailable
 }
@@ -2212,15 +2228,15 @@ func (s *Service) PlaybackFailed(ctx context.Context, streamID string) (dropped 
 		n, err = s.DB.StreamFailed(ctx, st.ID)
 	}
 	if err != nil || n >= 2 {
-		s.dropStream(ctx, streamID, "failed during playback")
+		s.dropStream(ctx, streamID, "failed during playback", "")
 		return true
 	}
 	return false
 }
 
-// Forget drops an item's streams so the next play looks them up again.
+// Forget drops an item's streams, but those being played, so the next play looks them up again.
 func (s *Service) Forget(ctx context.Context, itemID string) error {
-	return s.DB.ClearStreams(ctx, itemID)
+	return s.clear(ctx, itemID)
 }
 
 func (s *Service) notify(event string, data any) {

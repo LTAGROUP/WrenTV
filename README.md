@@ -30,7 +30,7 @@ Wren TV accounts for Plex-style sharing and automatic remote access. Open source
   optional extra (sharing by email, signing in a TV with a QR code, remote HTTPS without a domain).
 - **Apps for every screen.** Web, iPhone/iPad, Apple TV, Android, Android TV, macOS and Windows, with offline
   downloads on phones, tablets and the Mac.
-- **Profiles.** Everyone sharing an account gets their own history, watchlist, Simkl link and downloads, with a monster
+- **Profiles.** Everyone sharing an account gets their own history, watchlist, trackers and downloads, with a monster
   for a face. Add a PIN, or make a kids' profile with a highest rating. On the Mac now, with iPhone and iPad next.
 - **Live TV.** Add an M3U playlist, an Xtream login or a Stremio addon for a channel guide, favorites, and what's on now.
 - **Fast scans.** New episodes show up in seconds, and metadata fills in while you browse.
@@ -146,7 +146,7 @@ Both work on every server, so there's nothing to switch.
 
 Several people can share one account, each with their own profile. Profiles need server 1.8.1 or later.
 
-- **What's separate:** history, Continue Watching, watchlist, Simkl and Trakt links, home screen layouts, Live TV
+- **What's separate:** history, Continue Watching, watchlist, tracker links, catalogs, home screen layouts, Live TV
   favorites, settings and downloads. What was watched before profiles stays with the main profile.
 - **The main profile** adds, edits and removes the others. Everyone else can change their own name, monster and PIN.
 - **PINs** are optional and have four digits. The server checks them, and slows down after wrong tries.
@@ -279,8 +279,8 @@ Upgrading from a version with torrent support removes the torrent engine and its
   list, the logs and a record of who changed what.
 - **Notifications** tells you by Discord, Telegram, ntfy, email or a webhook.
 - **Maintenance → Backups** saves the database and settings every night (not your media). Restoring one can be undone.
-- **Integrations** connects Sonarr, Radarr, Overseerr, Jellyseerr or Seerr, Trakt and Simkl, and makes API keys with only
-  the access you choose.
+- **Integrations** connects Sonarr, Radarr, Overseerr, Jellyseerr or Seerr, Simkl, Trakt, MDBList and BingeCat, and
+  makes API keys with only the access you choose.
 
 ![Services the console can connect](docs/screenshots/integrations.webp)
 

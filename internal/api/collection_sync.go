@@ -58,6 +58,9 @@ func (s *Server) readSource(ctx context.Context, src db.CollectionSource, n int)
 		s.withPosters(ctx, ts)
 		return sourceResult{name: name, titles: ts, unmatched: unmatched}, nil
 	}
+	if ru := rulesOf(src); ru.IsWatchlist() && (src.Source == db.MDBList || src.Source == db.Bingecat) {
+		return fromEntries(s.trackerList(ctx, src, listCap))
+	}
 	switch src.Source {
 	case "mdblist", "simkl", "trakt":
 		var ts []db.CollectionTitle
@@ -148,6 +151,9 @@ func (s *Server) readTMDB(ctx context.Context, src db.CollectionSource, mt strin
 // and the collection already has titles, they're kept as they were; a new
 // collection takes what did answer, with a warning.
 func (s *Server) syncSources(ctx context.Context, c *db.Collection) (warnings []string, err error) {
+	if c.OwnerID != "" && !s.homeOwner(ctx, c.OwnerID) {
+		ctx = publicOnly(ctx)
+	}
 	if !s.TMDB.Enabled() {
 		return nil, errors.New("TMDB collections need a TMDB key (Settings)")
 	}
@@ -230,6 +236,9 @@ func (s *Server) refreshNow(ctx context.Context, c *db.Collection) {
 }
 
 func (s *Server) recordSync(c *db.Collection, before string) {
+	if c.OwnerID != "" {
+		return // whoever added it sees this among their catalogs
+	}
 	switch {
 	case c.SyncError != "":
 		s.Ops.Record(ops.Event{Level: ops.Warn, Area: ops.Library, Kind: collectionSyncFailed, Key: c.ID,
@@ -270,7 +279,7 @@ var collectionSyncRunning atomic.Bool
 
 // syncDue refreshes every list collection that's due, one at a time.
 func (s *Server) syncDue(ctx context.Context) {
-	cs, err := s.DB.ListCollections(ctx)
+	cs, err := s.DB.AllCollections(ctx)
 	if err != nil {
 		return
 	}

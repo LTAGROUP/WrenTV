@@ -290,7 +290,7 @@ func (s *Server) handleDiscoverBrowse(w http.ResponseWriter, r *http.Request) {
 // homeCollectionRows are the collections promoted to the home screen, as
 // rows of titles. A TMDB collection holds every title in it.
 func (s *Server) homeCollectionRows(ctx context.Context, r *http.Request) []discoverRow {
-	cs, err := s.DB.ListCollections(ctx)
+	cs, err := s.DB.CollectionsFor(ctx, principal(r).User.ID)
 	if err != nil {
 		return nil
 	}

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/LTAGROUP/wrentv/internal/db"
 )
 
 // SyncEvery is how often linked trackers are checked for what their users
@@ -17,6 +19,9 @@ var SyncEvery = 10 * time.Minute
 // historyEvery re-reads the whole watch history even when the tracker's
 // activity time hasn't moved (or it gave none).
 const historyEvery = 6 * time.Hour
+
+// blindEvery is historyEvery for a tracker that has no activity time.
+const blindEvery = time.Hour
 
 // syncState is what the last sync saw of one account.
 type syncState struct {
@@ -36,7 +41,8 @@ func (s *Service) syncLoop(ctx context.Context) {
 		case <-time.After(wait):
 		}
 		wait = SyncEvery
-		for _, t := range []tracker{simklTracker{s.Simkl}, traktTracker{s.Trakt}} {
+		for _, id := range db.Trackers {
+			t := s.tracker(id)
 			if !t.on() {
 				continue
 			}
@@ -83,9 +89,12 @@ func (s *Service) syncOne(ctx context.Context, t tracker, userID string) {
 		slog.Warn(t.id()+" sync", "user", userID, "err", err)
 		return
 	}
-	readHistory := activity == "" && s.now().Sub(last.history) >= historyEvery ||
-		activity != "" && (activity != last.activity || s.now().Sub(last.history) >= historyEvery)
-	if readHistory {
+	every := historyEvery
+	if activity == "" {
+		every = blindEvery
+	}
+	changed := activity != last.activity || s.now().Sub(last.history) >= every
+	if changed {
 		movies, episodes, err := r.history(ctx)
 		if err != nil {
 			slog.Warn(t.id()+" sync", "user", userID, "err", err)
@@ -95,6 +104,18 @@ func (s *Service) syncOne(ctx context.Context, t tracker, userID string) {
 		if movies+episodes > 0 {
 			slog.Info(t.id()+" sync", "user", userID, "movies", movies, "episodes", episodes)
 		}
+	}
+	// A title watched there has left its watchlist, so this comes after the
+	// history that says so.
+	if s.listsDue(k, changed || activity == "") {
+		s.syncWatchlist(ctx, t, userID)
+	}
+	// MDBList allows so many calls a day, and its activity covers pauses.
+	if t.id() == db.MDBList && !changed {
+		s.mu.Lock()
+		s.synced[k] = next
+		s.mu.Unlock()
+		return
 	}
 	paused, err := t.paused(ctx, r.call)
 	if err != nil {
