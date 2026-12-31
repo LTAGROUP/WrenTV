@@ -227,24 +227,28 @@ sealed class MainWindow : Window
     {
         if (on == IsFullScreen) return;
         AppWindow.SetPresenter(on ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
-        root.Margin = default;
         if (on) App.OnUi(async () => { for (var i = 0; i < 4 && IsFullScreen; i++) { await Task.Delay(i == 0 ? 50 : 250); ToEdges(); } });
     }
 
-    /// WinUI keeps a line at the top and sides of a window whose title bar is
-    /// the app's own, and forgets to let go of it in full screen, where it shows
-    /// as a black edge. The page is made that much bigger.
+    /// WinUI puts the page a pixel down in a window whose title bar is the
+    /// app's own, for the window's line, and in full screen too, where it's a
+    /// black edge along the top. This puts it back over the whole window; WinUI
+    /// places it again by itself when the window changes size.
     void ToEdges()
     {
-        if (!IsFullScreen || root.XamlRoot is not { } x) return;
-        var at = root.TransformToVisual(null).TransformPoint(default);
-        double right = x.Size.Width - at.X - root.ActualWidth, bottom = x.Size.Height - at.Y - root.ActualHeight;
-        var m = root.Margin;
-        var now = new Thickness(m.Left - at.X, m.Top - at.Y, m.Right - right, m.Bottom - bottom);
-        Log.Write($"full screen: page at {at.X:0.##},{at.Y:0.##}, {root.ActualWidth:0.##}x{root.ActualHeight:0.##} of {x.Size.Width:0.##}x{x.Size.Height:0.##}");
-        // Only ever the line: anything more is a window still changing size.
-        if (new[] { now.Left, now.Top, now.Right, now.Bottom }.All(v => v is > -3 and < 0.01) && now != m) root.Margin = now;
+        var window = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var page = FindWindowEx(window, IntPtr.Zero, "Microsoft.UI.Content.DesktopChildSiteBridge", null);
+        if (!IsFullScreen || page == IntPtr.Zero || !GetClientRect(window, out var all) || !GetWindowRect(page, out var now) || !GetWindowRect(window, out var outer)) return;
+        if (now.Left == outer.Left && now.Top == outer.Top && now.Right - now.Left == all.Right && now.Bottom - now.Top == all.Bottom) return;
+        SetWindowPos(page, IntPtr.Zero, 0, 0, all.Right, all.Bottom, 0x0014); // as it is in the order, without taking the keyboard
+        Log.Write($"full screen: page moved from {now.Left - outer.Left},{now.Top - outer.Top}, {now.Right - now.Left}x{now.Bottom - now.Top} to {all.Right}x{all.Bottom}");
     }
+
+    struct Box { public int Left, Top, Right, Bottom; }
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string kind, string? name);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Box box);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Box box);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint how);
 
     /// What the window is dragged by just now.
     void Dragged() => SetTitleBar(Covered || menu.Visibility == Visibility.Collapsed ? strip : menu.DragArea);

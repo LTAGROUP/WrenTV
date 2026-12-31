@@ -109,6 +109,8 @@ def styles():
     step('wide-fill-controls', lambda: wake(), .4)
     step('wide-whole', lambda: click('Show the whole picture'), .6); shot('wide-whole-later', 5)
     step('full-again', lambda: (key('f'), time.sleep(4.5), key('z'), time.sleep(2), edges('full again')), 0)
+    step('full-controls', lambda: wake(), .5)
+    step('not-full', lambda: key('f'), 2)
 
 def pages():
     step('home', lambda: None)
