@@ -18,6 +18,9 @@ on:
       release_tag:
         description: 'Attach the installer to this release (e.g. v0.1.3); leave empty to only build'
         required: false
+      parts:
+        description: 'Parts of the app to try when only building, as a list (["player"])'
+        required: false
 
 permissions:
   contents: write
@@ -173,7 +176,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [pages, rest, player, live]
+        part: ${{ fromJSON(inputs.parts || '["pages","rest","player","live"]') }}
     defaults:
       run:
         shell: pwsh

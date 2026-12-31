@@ -3,7 +3,24 @@
 import ctypes, os, subprocess, sys, time, traceback
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 from PIL import ImageGrab
-from pywinauto import Application, keyboard, mouse
+from pywinauto import Application, keyboard
+class mouse:
+    '''The mouse as Windows itself would hear it: WinUI doesn't notice a cursor that's only been put somewhere.'''
+    user = ctypes.windll.user32
+    at = (0, 0)
+    @classmethod
+    def move(c, coords):
+        x, y = coords; c.at = coords
+        c.user.mouse_event(0x8001, int(x * 65535 / (c.user.GetSystemMetrics(0) - 1)), int(y * 65535 / (c.user.GetSystemMetrics(1) - 1)), 0, 0)
+    @classmethod
+    def click(c, button='left', coords=None):
+        if coords: c.move(coords)
+        time.sleep(.06); down, up = (2, 4) if button == 'left' else (8, 16)
+        c.user.mouse_event(down, 0, 0, 0, 0); time.sleep(.05); c.user.mouse_event(up, 0, 0, 0, 0)
+    @classmethod
+    def scroll(c, coords, wheel_dist):
+        c.move(coords)
+        for _ in range(abs(wheel_dist)): c.user.mouse_event(0x800, 0, 0, 120 if wheel_dist > 0 else -120 & 0xffffffff, 0); time.sleep(.02)
 EXE, OUT, PART = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3]
 os.makedirs(OUT, exist_ok=True)
 count, failed = 0, []
@@ -42,7 +59,7 @@ def find(name, nth=0, tries=20):
 def click(name, nth=0, button='left', double=False):
     p = find(name, nth)
     mouse.move((p.x - 3, p.y - 3)); time.sleep(.1)
-    (mouse.double_click if double else mouse.click)(button=button, coords=(p.x, p.y))
+    mouse.click(button=button, coords=(p.x, p.y))
 class Cursor(ctypes.Structure): _fields_ = [('size', ctypes.c_uint), ('flags', ctypes.c_uint), ('h', ctypes.c_void_p), ('x', ctypes.c_long), ('y', ctypes.c_long)]
 def pointer(when):
     c = Cursor(); c.size = ctypes.sizeof(c); ctypes.windll.user32.GetCursorInfo(ctypes.byref(c)); print(f'pointer {when}: flags {c.flags} shape {c.h} at {c.x},{c.y}')
@@ -96,9 +113,11 @@ def player():
     step('style', lambda: (wake(), click('Subtitles'), time.sleep(.5), click('Subtitle style')))
     step('timing', lambda: (click('Subtitle style'), time.sleep(.4), click('Subtitle timing')))
     step('stats', lambda: (key('{ESC}'), key('i')), 2)
-    step('hidden', lambda: key('i'), 5)
+    step('hidden', lambda: (key('i'), time.sleep(4.5), pointer('hidden')), .3)
     step('timeline', lambda: (wake(), hover_line(.5)))
     step('sought', lambda: mouse.click(coords=line(.5)), 3)
+    step('click-pause', lambda: mouse.click(coords=(900, 400)), 1)
+    step('click-play', lambda: mouse.click(coords=(900, 400)), 1)
     step('full', lambda: key('f'), 3)
     step('version-720', lambda: (wake(), click('Version'), time.sleep(.5), click('720p')), 8)
     step('not-full', lambda: key('{ESC}'), 2)
@@ -108,7 +127,7 @@ def player():
     step('episode', lambda: click('Play S1'), 8)
     step('episodes', lambda: key('e'), 3)
     step('next-card', lambda: (key('e'), wake(), mouse.click(coords=line(.9))), 3)
-    step('after-end', lambda: mouse.click(coords=line(.985)), 8)
+    step('after-end', lambda: (wake(), mouse.click(coords=line(.985))), 9)
     step('next-playing', lambda: None, 12)
     step('left', lambda: key('{ESC}'), 3)
 def line(f):
@@ -126,7 +145,7 @@ def live():
     step('later', lambda: click('Later'))
     step('sports', lambda: click('Sports'), 2)
     step('search', lambda: (click('Search channels'), keyboard.send_keys('desk')), 2)
-    step('watch', lambda: click('Watch live'), 12)
+    step('watch', lambda: (click('Watch live'), time.sleep(12), pointer('hidden')), .3)
     step('controls', lambda: wake(), .5)
     step('channels', lambda: key('l'), 2)
     step('up', lambda: (key('l'), key('{DOWN}')), 10)
