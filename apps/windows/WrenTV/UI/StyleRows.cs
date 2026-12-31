@@ -24,7 +24,14 @@ sealed class SubtitleStyleRows : StackPanel
 
     static SubtitleStyle Look { get => SubtitleStyle.Current; set => SubtitleStyle.Current = value; }
 
-    void Moved() => reset.Visibility = Look == new SubtitleStyle() ? Visibility.Collapsed : Visibility.Visible;
+    /// Its room is kept while there's nothing to reset, so the rows don't move
+    /// from under the pointer with the first change.
+    void Moved()
+    {
+        var changed = Look != new SubtitleStyle();
+        reset.Opacity = changed ? 1 : 0;
+        if (reset.Child is Control c) c.IsEnabled = changed;
+    }
 
     static string Key(double v) => v.ToString(System.Globalization.CultureInfo.InvariantCulture);
 

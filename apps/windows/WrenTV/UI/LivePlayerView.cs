@@ -55,7 +55,7 @@ sealed class LivePlayerView : PlayerScreen
         list = Bar(Glyph.Stack, "Channels (L)", ToggleList);
         full = Bar(Glyph.FullScreen, "Full screen (F)", ToggleFullScreen);
         next.MaxWidth = 340;
-        foreach (var e in new UIElement[] { through, Controls(Ui.Row(10, volume, next), Ui.Row(14, up, play, down), Ui.Row(10, list, full)), shelf }) Bottom.Children.Add(e);
+        foreach (var e in new UIElement[] { through, Controls(Ui.Row(10, volume, next), Ui.Row(14, up, play, down), Ui.Row(10, list, fill, full)), shelf }) Bottom.Children.Add(e);
         clock.Tick += (_, _) =>
         {
             full.Content = Ui.Icon(App.Shell!.IsFullScreen ? Glyph.SmallScreen : Glyph.FullScreen, 16);

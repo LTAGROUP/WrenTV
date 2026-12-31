@@ -198,7 +198,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.parts || '["pages","rest","player","live","update"]') }}
+        part: ${{ fromJSON(inputs.parts || '["pages","rest","player","styles","live","update"]') }}
     defaults:
       run:
         shell: pwsh

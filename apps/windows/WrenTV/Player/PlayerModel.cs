@@ -600,9 +600,12 @@ public sealed class PlayerModel
         ApplyStyle();
     }
 
+    /// The picture fills the window, its edges cut off.
+    public bool Filling { get; set; }
+
     public void ApplyStyle()
     {
-        foreach (var (k, v) in SubtitleStyle.Current.Mpv(covered)) mpv.SetSoon(k, v);
+        foreach (var (k, v) in SubtitleStyle.Current.Mpv(covered, Filling)) mpv.SetSoon(k, v);
     }
 
     /// The viewer turned on one of mpv's tracks, or subtitles off.

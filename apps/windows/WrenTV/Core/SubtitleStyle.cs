@@ -50,8 +50,9 @@ public sealed record SubtitleStyle
     }
 
     /// The same look in mpv's words. clear is the room the controls need under
-    /// a line, as a part of the window's height.
-    public IEnumerable<(string, string)> Mpv(double clear = 0)
+    /// a line, as a part of the window's height. filling: the picture runs past
+    /// the window's edges, and its own foot may be out of sight.
+    public IEnumerable<(string, string)> Mpv(double clear = 0, bool filling = false)
     {
         var (r, g, b) = Rgb;
         bool boxed = Background > 0.005, onEdge = Place == "screen";
@@ -71,7 +72,7 @@ public sealed record SubtitleStyle
             // In 720ths of the window's height; 34 is mpv's own.
             ("sub-margin-y", ((int)margin).ToString()),
             // Styled ones go into the black under a wide picture too.
-            ("sub-ass-force-margins", onEdge ? "yes" : "no"),
+            ("sub-ass-force-margins", onEdge || filling ? "yes" : "no"),
             ("sub-pos", Math.Max(0, (int)Math.Round(100 - (Raised + up) * 100)).ToString()),
         ];
     }

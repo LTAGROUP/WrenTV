@@ -225,8 +225,16 @@ sealed class MainWindow : Window
 
     public void FullScreen(bool on)
     {
-        if (on != IsFullScreen) AppWindow.SetPresenter(on ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
+        if (on == IsFullScreen) return;
+        AppWindow.SetPresenter(on ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
+        // Windows 11 draws a line and round corners on a window, full screen or not.
+        var window = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        uint line = on ? 0xFFFFFFFE : 0xFFFFFFFF, corners = on ? 1u : 0u;
+        DwmSetWindowAttribute(window, 34, ref line, 4);
+        DwmSetWindowAttribute(window, 33, ref corners, 4);
     }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int what, ref uint value, int size);
 
     /// What the window is dragged by just now.
     void Dragged() => SetTitleBar(Covered || menu.Visibility == Visibility.Collapsed ? strip : menu.DragArea);

@@ -44,6 +44,11 @@ abstract class PlayerScreen : Cover
     UIElement? keySource;
     Windows.Foundation.Point pointer;
     bool clickPaused, awake;
+    /// Takes the black off a picture of another shape than the screen, by
+    /// cutting off what doesn't fit. Kept on this PC.
+    protected readonly Button fill;
+    static bool fills = Store.GetString("playerFill") == "yes";
+    protected static bool Fills => fills;
     protected bool Ended { get; private set; }
     /// The controls are showing.
     protected bool Up { get; private set; } = true;
@@ -52,7 +57,9 @@ abstract class PlayerScreen : Cover
     {
         Background = Kit.Black(1);
         IsTabStop = true;
-        surface = new VideoSurface(Window.Id, Begin, why => ShowProblem("The player couldn’t start", why));
+        surface = new VideoSurface(Window.Id, mpv => { Fit(); Begin(mpv); }, why => ShowProblem("The player couldn’t start", why));
+        fill = Bar(Glyph.Fill, "", ToggleFill);
+        Overlay.Tip(fill, () => fills ? "Show the whole picture (Z)" : "Fill the screen (Z)");
         title.MaxLines = 1;
         var names = Ui.Column(2, title, subtitle);
         names.VerticalAlignment = VerticalAlignment.Center;
@@ -119,6 +126,7 @@ abstract class PlayerScreen : Cover
         switch (k)
         {
             case VirtualKey.F or VirtualKey.F11: ToggleFullScreen(); return true;
+            case VirtualKey.Z: ToggleFill(); return true;
             case VirtualKey.Escape:
                 if (Press(k)) return true;
                 if (App.Shell!.IsFullScreen) ToggleFullScreen(); else Close();
@@ -126,6 +134,23 @@ abstract class PlayerScreen : Cover
             default: return Press(k);
         }
     }
+
+    void ToggleFill()
+    {
+        fills = !fills;
+        Store.Set("playerFill", fills ? "yes" : null);
+        Fit();
+        Filled();
+    }
+
+    void Fit()
+    {
+        surface.Mpv?.SetSoon("panscan", fills ? "1" : "0");
+        fill.SetOn(fills);
+        Kit.Named(fill, fills ? "Show the whole picture" : "Fill the screen");
+    }
+
+    protected virtual void Filled() { }
 
     protected static void ToggleFullScreen() => App.Shell!.FullScreen(!App.Shell.IsFullScreen);
 

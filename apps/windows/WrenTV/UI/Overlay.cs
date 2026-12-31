@@ -219,20 +219,24 @@ static class Menu
         scroll = new ScrollViewer
         {
             Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            MaxHeight = above ? Math.Min(460, size.Y * 0.62) : Math.Min(560, size.Y * 0.8),
+            MaxHeight = above ? Math.Min(520, size.Y * 0.75) : Math.Min(560, size.Y * 0.8),
         };
         panel = new Border
         {
             Child = scroll, Padding = new Thickness(6), CornerRadius = new CornerRadius(above ? 16 : 12), Background = new SolidColorBrush(Color.FromArgb(247, 32, 29, 37)),
-            BorderBrush = Kit.White(0.1), BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Opacity = 0,
-            TabFocusNavigation = KeyboardNavigationMode.Cycle, Shadow = new ThemeShadow(), Translation = new Vector3(0, 0, 40),
+            BorderBrush = Kit.White(0.1), BorderThickness = new Thickness(1), Opacity = 0, TabFocusNavigation = KeyboardNavigationMode.Cycle,
         };
+        // Over the picture the shadow would be drawn again with every frame.
+        if (!above) (panel.Shadow, panel.Translation) = (new ThemeShadow(), new Vector3(0, 0, 40));
         var behind = new Grid { Background = Kit.Clear };
         behind.PointerPressed += (_, e) => { e.Handled = true; Close(); };
         behind.RightTapped += (_, e) => e.Handled = true;
         behind.PointerWheelChanged += (_, _) => { if (point != null) Close(); };
         Overlay.Menus.Children.Add(behind);
-        Overlay.Menus.Children.Add(panel);
+        // A canvas lets it be as big as it needs before it's put in place. Anything
+        // else holds it to the room between where it is and the window's edge, and
+        // one that grows is cut off there.
+        Overlay.Menus.Children.Add(new Canvas { Children = { panel } });
         panel.SizeChanged += (_, _) => Place();
         panel.PreviewKeyDown += Keys;
         Fill();
@@ -268,6 +272,7 @@ static class Menu
         var at = scroll!.VerticalOffset;
         Fill();
         panel.UpdateLayout();
+        Place();
         scroll.ChangeView(null, at, null, true);
         if (list.Children.Count == 0) return;
         var next = list.Children.Skip(Math.Max(0, focused)).OfType<Button>().FirstOrDefault() ?? list.Children.OfType<Button>().FirstOrDefault();
@@ -287,7 +292,8 @@ static class Menu
             if (!above && y + h > H - 12) y = a.Y - 8 - h;
         }
         else return;
-        panel.Margin = new Thickness(Math.Max(12, Math.Min(x, W - w - 12)), Math.Max(12, y), 0, 0);
+        Canvas.SetLeft(panel, Math.Round(Math.Max(12, Math.Min(x, W - w - 12))));
+        Canvas.SetTop(panel, Math.Round(Math.Max(12, y)));
     }
 
     static void Keys(object sender, KeyRoutedEventArgs e)

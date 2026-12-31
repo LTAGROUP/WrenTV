@@ -58,7 +58,7 @@ sealed class PlayerView : PlayerScreen
         full = Bar(Glyph.FullScreen, "Full screen (F)", ToggleFullScreen);
         left.Opacity = 0.6;
         var row = Controls(Ui.Row(10, Ui.Row(6, time, left), volume),
-            Ui.Row(14, Ten(-10), play, Ten(10)), Ui.Row(10, episodes, chapters, audio, subtitles, versions, stats, full));
+            Ui.Row(14, Ten(-10), play, Ten(10)), Ui.Row(10, episodes, chapters, audio, subtitles, versions, stats, fill, full));
         foreach (var e in new UIElement[] { timeline, row, shelf }) Bottom.Children.Add(e);
         shelf.TranslationTransition = Kit.Moves ? new Vector3Transition { Duration = TimeSpan.FromMilliseconds(300) } : null;
 
@@ -95,7 +95,7 @@ sealed class PlayerView : PlayerScreen
 
     protected override void Begin(Mpv mpv)
     {
-        model = new PlayerModel(target, api, mpv);
+        model = new PlayerModel(target, api, mpv) { Filling = Fills };
         var who = State.Downloads.Viewer;
         // One that's been seen to the end starts over next time.
         model.OnLocalProgress = (id, at, length) => State.Downloads.SavePlace(id, length > 0 && at > length * 0.97 ? 0 : at, length, who);
@@ -150,6 +150,13 @@ sealed class PlayerView : PlayerScreen
     }
 
     protected override void Shown(bool up) => Room();
+
+    protected override void Filled()
+    {
+        if (model == null) return;
+        model.Filling = Fills;
+        model.ApplyStyle();
+    }
 
     // The row
 

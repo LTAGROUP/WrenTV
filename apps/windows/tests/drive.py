@@ -1,5 +1,5 @@
 # Opens the Windows app, clicks through it and takes a picture of each step.
-#   python drive.py <WrenTV.exe> <pictures folder> <part: pages | player | live | rest>
+#   python drive.py <WrenTV.exe> <pictures folder> <part: pages | player | styles | live | rest | update>
 import ctypes, os, subprocess, sys, time, traceback
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 from PIL import ImageGrab
@@ -84,6 +84,30 @@ def in_view(name):
     w = win.rectangle(); b = next((b for n, b in seen(('Button',)) if n.startswith(name)), None)
     print(f'{name}: {b} in {w}')
     if b is None or b.bottom > w.bottom - 10: raise AssertionError(f'{name} is off the screen: {b} in {w}')
+
+def edges(when):
+    '''Full screen leaves nothing of its own around the picture.'''
+    im = ImageGrab.grab().convert('RGB'); w, h = im.size
+    at = {'left': [im.getpixel((x, h // 3)) for x in range(3)], 'right': [im.getpixel((w - 1 - x, h // 3)) for x in range(3)], 'top': [im.getpixel((w // 3, y)) for y in range(3)], 'bottom': [im.getpixel((w // 3, h - 1 - y)) for y in range(3)]}
+    import win32gui
+    print(f'{when}: window {win32gui.GetWindowRect(win.handle)} client {win32gui.GetClientRect(win.handle)} from {win32gui.ClientToScreen(win.handle, (0, 0))} style {win32gui.GetWindowLong(win.handle, -16) & 0xffffffff:08x}', at)
+    dark = [k for k, v in at.items() if sum(v[0]) < 30 and sum(v[2]) > 60]
+    if dark: raise AssertionError(f'a black line at the {dark}')
+def styles():
+    '''Changes everything on the subtitle style page, with a picture straight after each and one a little later.'''
+    click('Movies'); time.sleep(3); click('Harbor Lights'); time.sleep(3); click('Play'); time.sleep(7)
+    step('list', lambda: (wake(), click('Subtitles')), .3)
+    step('style', lambda: click('Subtitle style'), 0); shot('style-later', 1)
+    for n in ('Extra large', 'Bold', 'Yellow', 'Shadow', 'Screen edge', 'None', 'Picture', 'Tiny', 'Outline', 'Reset'):
+        step(n.lower().replace(' ', '-'), lambda n=n: click(n), 0); shot(n.lower().replace(' ', '-') + '-later', .7)
+    step('back', lambda: click('Subtitle style'), 0); shot('back-later', .7)
+    key('{ESC}')
+    step('full', lambda: (key('f'), time.sleep(4.5), edges('full')), 0)
+    key('f'); time.sleep(1.5); size(1900, 780)
+    step('wide', lambda: time.sleep(4.5), 0)
+    step('wide-fill', lambda: (key('z'), time.sleep(4.5)), 0)
+    step('wide-fill-controls', lambda: wake(), .4)
+    step('wide-whole', lambda: click('Show the whole picture'), .6)
 
 def pages():
     step('home', lambda: None)

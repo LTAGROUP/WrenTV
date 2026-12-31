@@ -31,7 +31,7 @@ static class Glyph
         Sound = "\uE8D6", Clock = "\uE823", History = "\uE81C", Link = "\uE71B", Video = "\uE714", Library = "\uE8F1", MoveUp = "\uE74A", MoveDown = "\uE74B",
         Person = "\uE77B", People = "\uE716", Folder = "\uE838", FullScreen = "\uE740", SmallScreen = "\uE73F", Undo = "\uE7A7", Speed = "\uE916",
         Text = "\uE8D2", Live = "\uE93E", Remove = "\uE738", Gauge = "\uE9D9", Grip = "\uE76F", Heart = "\uEB51", Globe = "\uE774", Dislike = "\uE8E0",
-        Layout = "\uE80A", Home = "\uE80F", Phone = "\uE8EA", Color = "\uE790", Stack = "\uE8F1", Cloud = "\uE753", Bolt = "\uE945";
+        Layout = "\uE80A", Home = "\uE80F", Phone = "\uE8EA", Color = "\uE790", Stack = "\uE8F1", Cloud = "\uE753", Bolt = "\uE945", Fill = "\uE799";
 }
 
 enum Look
