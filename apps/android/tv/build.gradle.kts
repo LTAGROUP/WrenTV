@@ -16,8 +16,8 @@ android {
         applicationId = "com.wrentv.tv"
         minSdk = 26
         targetSdk = 37
-        versionCode = 29
-        versionName = "1.8.3"
+        versionCode = 30
+        versionName = "1.8.4"
     }
 
     // The release key lives beside the project, uncommitted (see keystore.properties).
