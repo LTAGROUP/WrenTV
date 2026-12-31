@@ -137,6 +137,7 @@ sealed class MainWindow : Window
         // Limits, live TV and the profiles may have changed while it was away.
         Activated += (_, a) =>
         {
+            if (IsFullScreen) OnTop(ShortOfScreen && a.WindowActivationState != WindowActivationState.Deactivated);
             if (a.WindowActivationState == WindowActivationState.Deactivated || State.User == null || Environment.TickCount64 - checkedAt < 30_000) return;
             checkedAt = Environment.TickCount64;
             App.OnUi(async () => { await State.RefreshStatus(); if (State.User != null) RefreshMenu(); });
@@ -226,9 +227,38 @@ sealed class MainWindow : Window
     public void FullScreen(bool on)
     {
         if (on == IsFullScreen) return;
+        if (!on) OnTop(false);
         AppWindow.SetPresenter(on ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
-        if (on) App.OnUi(async () => { for (var i = 0; i < 4 && IsFullScreen; i++) { await Task.Delay(i == 0 ? 50 : 250); ToEdges(); } });
+        if (on) App.OnUi(async () => { for (var i = 0; i < 4 && IsFullScreen; i++) { await Task.Delay(i == 0 ? 50 : 250); if (IsFullScreen) { ToHeight(); ToEdges(); } } });
     }
+
+    /// Full screen leaves out the screen's last row. A window that covers a
+    /// screen exactly can skip Windows' own drawing and go straight to the
+    /// graphics card, and there parts of the controls were left behind or
+    /// missing over the video. In a window it never happened.
+    public bool ShortOfScreen { get; private set; } = true;
+
+    public void SetShort(bool on)
+    {
+        ShortOfScreen = on;
+        if (!IsFullScreen) return;
+        OnTop(on);
+        ToHeight();
+        ToEdges();
+    }
+
+    void ToHeight()
+    {
+        var screen = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).OuterBounds;
+        var height = screen.Height - (ShortOfScreen ? 1 : 0);
+        if (AppWindow.Position.X == screen.X && AppWindow.Position.Y == screen.Y && AppWindow.Size.Width == screen.Width && AppWindow.Size.Height == height) return;
+        OnTop(ShortOfScreen);
+        SetWindowPos(WinRT.Interop.WindowNative.GetWindowHandle(this), IntPtr.Zero, screen.X, screen.Y, screen.Width, height, 0x0014);
+        Log.Write($"full screen: {AppWindow.Size.Width}x{AppWindow.Size.Height} at {AppWindow.Position.X},{AppWindow.Position.Y} on {screen.Width}x{screen.Height}");
+    }
+
+    /// The taskbar only makes way by itself for a window that covers the screen.
+    void OnTop(bool on) => SetWindowPos(WinRT.Interop.WindowNative.GetWindowHandle(this), on ? -1 : -2, 0, 0, 0, 0, 0x0013);
 
     /// WinUI puts the page a pixel down in a window whose title bar is the
     /// app's own, for the window's line, and in full screen too, where it's a

@@ -91,6 +91,8 @@ def edges(when):
     at = {'left': [im.getpixel((x, h // 3)) for x in range(3)], 'right': [im.getpixel((w - 1 - x, h // 3)) for x in range(3)], 'top': [im.getpixel((w // 3, y)) for y in range(3)], 'bottom': [im.getpixel((w // 3, h - 1 - y)) for y in range(3)]}
     import win32gui
     print(f'{when}: window {win32gui.GetWindowRect(win.handle)} client {win32gui.GetClientRect(win.handle)} from {win32gui.ClientToScreen(win.handle, (0, 0))} style {win32gui.GetWindowLong(win.handle, -16) & 0xffffffff:08x}', at)
+    # Full screen leaves out the last row on purpose.
+    at['bottom'] = [im.getpixel((w // 3, h - 2 - y)) for y in range(3)]
     dark = [k for k, v in at.items() if sum(v[0]) < 30 and sum(v[2]) > 60]
     if dark: raise AssertionError(f'a black line at the {dark}')
 def styles():
@@ -103,6 +105,7 @@ def styles():
     step('back', lambda: click('Subtitle style'), 0); shot('back-later', .7)
     key('{ESC}')
     step('full', lambda: (key('f'), time.sleep(4.5), edges('full')), 0)
+    for i in (2, 3, 4, 1): step(f'full-way-{i}', lambda: (key('{F8}'), wake(), time.sleep(.6), edges(f'way {i}')), 0)
     key('f'); time.sleep(1.5); size(1900, 780)
     step('wide', lambda: time.sleep(4.5), 0)
     step('wide-fill', lambda: (key('z'), time.sleep(4.5)), 0)
