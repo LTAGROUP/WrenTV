@@ -83,7 +83,7 @@ function Settings({ settings, save, onSaved }) {
   const saved = useMemo(() => ({
     ...Object.fromEntries(Object.entries(LIMITS).map(([k, [group]]) => [k, (group === 'storage' ? settings.storage[k] : st[k]) || ''])),
     downloadQuotaGB: st.limits?.downloadQuotaGB || '', downloadFreeGB: st.limits?.minFreeGB || '',
-    mode: st.mode === 'download' ? 'download' : 'stream', movieLibrary: st.movieLibrary || '', showLibrary: st.showLibrary || '', downloadQuality: st.downloadQuality || '1080p',
+    mode: st.mode === 'download' ? 'download' : 'stream', movieLibrary: st.movieLibrary || '', showLibrary: st.showLibrary || '', downloadQuality: st.downloadQuality || '1080p', downloadWhilePlaying: !!st.downloadWhilePlaying,
   }), [settings]);
   const form = useForm(saved, async (changed) => {
     const storage = {}, streaming = {};
@@ -104,6 +104,7 @@ function Settings({ settings, save, onSaved }) {
       <${Field} row label="Save what's watched" hint=${form.value.mode === 'download' ? 'Each streamed title is also downloaded and becomes a normal file.' : 'Nothing is written to your media folders. Admins can still download single titles.'}><${Toggle} label="Save what's watched" value=${form.value.mode === 'download'} onChange=${(on) => form.set('mode', on ? 'download' : 'stream')} /></${Field}>
       ${library('movieLibrary', 'Movies go to', 'movies')}${library('showLibrary', 'Shows go to', 'shows')}
       <${Field} row label="Quality to download"><${Select} value=${form.value.downloadQuality} onChange=${(v) => form.set('downloadQuality', v)} options=${QUALITIES} /></${Field}>
+      <${Field} row label="Download while people are watching" hint=${form.value.downloadWhilePlaying ? 'Downloads start right away. A title that is being watched is fetched once and shared with its viewer where possible.' : 'New downloads wait until nobody is watching.'}><${Toggle} label="Download while people are watching" value=${form.value.downloadWhilePlaying} onChange=${(on) => form.set('downloadWhilePlaying', on)} /></${Field}>
       ${COPIES.map(([k, label, hint, empty]) => number(k, label, hint, 'GB', empty))}</${Panel}>
     <${SaveBar} form=${form} />`;
 }

@@ -2,6 +2,7 @@ package streaming
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,14 +10,18 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/LTAGROUP/wrentv/internal/db"
 	"github.com/LTAGROUP/wrentv/internal/library"
 	"github.com/LTAGROUP/wrentv/internal/safe"
+	"github.com/LTAGROUP/wrentv/internal/usenet"
 )
 
 // Server downloads save a stream as a real file in a library (download
@@ -25,7 +30,118 @@ import (
 
 type runningDownload struct {
 	cancel context.CancelFunc
-	bytes  atomic.Int64
+	// dropped is set when it was canceled by hand, not by the server stopping.
+	dropped atomic.Bool
+	// bytes is how much of the file is written, from its start.
+	bytes atomic.Int64
+
+	mu     sync.Mutex
+	stream string // what's being downloaded, and to where
+	path   string
+	// lost are the articles written as zeros, and gaps where those are.
+	lost []usenet.Article
+	gaps [][2]int64
+}
+
+// lose notes an article that's gone; false when it was known.
+func (r *runningDownload) lose(lay *usenet.Layout, a usenet.Article) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if slices.Contains(r.lost, a) {
+		return false
+	}
+	r.lost = append(r.lost, a)
+	r.gaps = append(r.gaps, lay.Ranges(a)...)
+	return true
+}
+
+func (r *runningDownload) missing() []usenet.Article {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.lost)
+}
+
+// good is how many bytes can be read from off on.
+func (r *runningDownload) good(off int64) int64 {
+	end := r.bytes.Load()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, g := range r.gaps {
+		if g[1] > off {
+			end = min(end, g[0])
+		}
+	}
+	return max(end-off, 0)
+}
+
+// copyTo writes what's downloaded of n bytes from off to w.
+func (r *runningDownload) copyTo(ctx context.Context, w io.Writer, off, n int64) (int64, error) {
+	r.mu.Lock()
+	path := r.path
+	r.mu.Unlock()
+	if path == "" || r.good(off) == 0 {
+		return 0, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, nil // finished and renamed: the network has it still
+	}
+	defer f.Close()
+	var done int64
+	for done < n && ctx.Err() == nil {
+		c := min(n-done, r.good(off+done), 4<<20)
+		if c == 0 {
+			break
+		}
+		m, err := io.Copy(w, io.NewSectionReader(f, off+done, c))
+		done += m
+		if err != nil {
+			return done, err
+		}
+		if m < c {
+			break
+		}
+	}
+	return done, ctx.Err()
+}
+
+// downloading is the download under way of a stream that's being watched, so
+// what it has needn't be fetched twice; nil when there's none.
+func (s *Service) downloading(stream string) *runningDownload {
+	// An open file can't be renamed on Windows, which would fail the download.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.dlRunning {
+		r.mu.Lock()
+		same := r.stream == stream && r.path != ""
+		r.mu.Unlock()
+		if same {
+			return r
+		}
+	}
+	return nil
+}
+
+// watched reports whether a stream is open for someone.
+func (s *Service) watched(stream string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, h := range s.sources {
+		switch src := h.(type) {
+		case *usenetSource:
+			if src.st.ID == stream {
+				return true
+			}
+		case *debridSource:
+			if src.streamID == stream {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // DownloadLibrary is the real library a streamed item downloads into.
@@ -78,6 +194,7 @@ func (s *Service) QueueDownload(ctx context.Context, it *db.Item, by string) (*d
 }
 
 // pickDownloadStream prefers the configured quality, else the best stored.
+// Of several alike, the one someone is watching is fetched only once.
 func (s *Service) pickDownloadStream(ctx context.Context, it *db.Item) (*db.Stream, error) {
 	sts, err := s.Fit(ctx, it)
 	if err != nil || len(sts) == 0 {
@@ -85,6 +202,11 @@ func (s *Service) pickDownloadStream(ctx context.Context, it *db.Item) (*db.Stre
 	}
 	want := s.cfg().DownloadQuality
 	best := sts[0]
+	for _, st := range sts {
+		if st.Quality == want && s.watched(st.ID) {
+			return st, nil
+		}
+	}
 	for _, st := range sts {
 		if st.Quality == want {
 			return st, nil
@@ -106,7 +228,10 @@ func (s *Service) CancelDownload(ctx context.Context, id string) error {
 	run := s.dlRunning[id]
 	s.mu.Unlock()
 	if run != nil {
+		run.dropped.Store(true)
 		run.cancel()
+	} else if dl.Path != "" && dl.Status != "done" {
+		removePartial(dl.Path)
 	}
 	switch dl.Status {
 	case "queued", "downloading", "failed":
@@ -116,6 +241,11 @@ func (s *Service) CancelDownload(ctx context.Context, id string) error {
 		return s.DB.DeleteDownload(ctx, id) // clears finished entries from the list
 	}
 	return nil
+}
+
+func removePartial(dest string) {
+	_ = os.Remove(dest + ".partial")
+	_ = os.Remove(dest + ".partial" + gapsExt)
 }
 
 // RetryDownload requeues a failed download.
@@ -171,8 +301,9 @@ func (s *Service) downloadLoop(ctx context.Context) {
 }
 
 func (s *Service) startDownloads(ctx context.Context) {
-	// New downloads wait for whoever is watching; the next tick looks again.
-	if !s.Active() || s.idleGate().Busy() {
+	// New downloads wait for whoever is watching, unless they needn't; the
+	// next tick looks again.
+	if !s.Active() || !s.cfg().DownloadWhilePlaying && s.idleGate().Busy() {
 		return
 	}
 	limit := max(s.cfg().Limits.MaxDownloads, 1)
@@ -255,7 +386,8 @@ func (s *Service) runDownload(ctx context.Context, dl *db.Download, run *running
 		return
 	}
 	st, err := s.DB.GetStream(ctx, dl.StreamID)
-	if err != nil {
+	other := err != nil
+	if other {
 		if st, err = s.pickDownloadStream(ctx, it); err != nil {
 			fail(err)
 			return
@@ -287,7 +419,14 @@ func (s *Service) runDownload(ctx context.Context, dl *db.Download, run *running
 	slog.Info("download started", "title", dl.Title, "quality", st.Quality, "to", dest)
 
 	part := dest + ".partial"
+	if other {
+		// What's there is of another file.
+		removePartial(dest)
+	}
 	if err := s.fetch(ctx, st, part, run); err != nil {
+		if run.dropped.Load() {
+			removePartial(dest)
+		}
 		fail(err)
 		return
 	}
@@ -295,6 +434,7 @@ func (s *Service) runDownload(ctx context.Context, dl *db.Download, run *running
 		fail(err)
 		return
 	}
+	_ = os.Remove(part + gapsExt)
 	info, _ := os.Stat(dest)
 	dl.Status, dl.Bytes = "done", info.Size()
 	dl.Total = dl.Bytes
@@ -311,20 +451,22 @@ func (s *Service) runDownload(ctx context.Context, dl *db.Download, run *running
 func (s *Service) fetch(ctx context.Context, st *db.Stream, path string, run *runningDownload) error {
 	global, dlLimit := s.limiters()
 	t := throttle{global, dlLimit}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	defer func() {
+		run.mu.Lock()
+		run.stream, run.path = "", ""
+		run.mu.Unlock()
+	}()
 	for attempt := 0; ; attempt++ {
 		off, _ := f.Seek(0, io.SeekEnd)
 		run.bytes.Store(off)
-		if st.Size > 0 && off >= st.Size {
-			return nil
-		}
 		if st.Provider == usenetProvider {
 			err := s.fetchPost(ctx, st, f, off, t, run)
-			if err == nil || ctx.Err() != nil || attempt >= 4 {
+			if err == nil || ctx.Err() != nil || attempt >= 4 || errors.Is(err, usenet.ErrBeyondRepair) {
 				return err
 			}
 			slog.Info("download interrupted, resuming", "stream", st.ID, "err", err)
@@ -335,6 +477,10 @@ func (s *Service) fetch(ctx context.Context, st *db.Stream, path string, run *ru
 			}
 			continue
 		}
+		if st.Size > 0 && off >= st.Size {
+			return nil
+		}
+		run.share(st.ID, path)
 		u, _, err := s.linkFor(ctx, st.ID, attempt > 0)
 		if err != nil {
 			return err
@@ -350,6 +496,7 @@ func (s *Service) fetch(ctx context.Context, st *db.Stream, path string, run *ru
 		}
 		if err == nil && off > 0 && resp.StatusCode == http.StatusOK {
 			// No range support: start over.
+			run.bytes.Store(0)
 			if err = f.Truncate(0); err == nil {
 				_, err = f.Seek(0, io.SeekStart)
 			}
@@ -426,16 +573,99 @@ func safeName(s string) string {
 	return strings.TrimSpace(r.Replace(s))
 }
 
-// fetchPost copies a Usenet stream from off to the end of f.
+// share lets players of the stream read what's downloaded.
+func (r *runningDownload) share(stream, path string) {
+	r.mu.Lock()
+	r.stream, r.path = stream, path
+	r.mu.Unlock()
+}
+
+// gapsExt is added to a partial file's name for the list of articles it's
+// missing, so a download picked up after a restart still knows.
+const gapsExt = ".gaps"
+
+// fetchPost copies a Usenet stream from off to the end of f. Articles no news
+// server has any more are left as zeros and worked out at the end from the
+// post's PAR2 files.
 func (s *Service) fetchPost(ctx context.Context, st *db.Stream, f *os.File, off int64, t throttle, run *runningDownload) error {
 	post, err := s.openPost(ctx, st)
 	if err != nil {
 		return err
 	}
-	post.Ahead = 16
-	w := &progressWriter{w: &throttledWriter{ctx: ctx, w: f, t: t}, n: &run.bytes, base: off}
-	_, err = post.WriteRange(ctx, w, off, post.Size()-off)
-	return err
+	nzb, err := s.nzb(ctx, st.NZB)
+	if err != nil {
+		return err
+	}
+	list := f.Name() + gapsExt
+	if off == 0 {
+		_ = os.Remove(list)
+	} else if b, err := os.ReadFile(list); err == nil {
+		var known []usenet.Article
+		if json.Unmarshal(b, &known) != nil {
+			return errors.New("the partial download is damaged")
+		}
+		for _, a := range known {
+			run.lose(post.Layout(), a)
+		}
+	}
+	// A player waiting on an article goes first.
+	bg := usenet.Background(ctx)
+	bg, stop := context.WithCancelCause(bg)
+	defer stop(nil)
+	post.Ahead, post.Bulk = 16, true
+	if nzb.HasRepair() {
+		var mu sync.Mutex
+		post.Lost = func(a usenet.Article) {
+			mu.Lock()
+			defer mu.Unlock()
+			if !run.lose(post.Layout(), a) {
+				return
+			}
+			lost := run.missing()
+			b, _ := json.Marshal(lost)
+			if err := os.WriteFile(list, b, 0o644); err != nil {
+				stop(err)
+				return
+			}
+			var gone int64
+			for _, a := range lost {
+				gone += nzb.ArticleBytes(a)
+			}
+			if gone > nzb.RepairBytes() {
+				stop(usenet.ErrBeyondRepair)
+			}
+		}
+	}
+	run.share(st.ID, f.Name())
+	if off < post.Size() {
+		w := &progressWriter{w: &throttledWriter{ctx: bg, w: f, t: t}, n: &run.bytes, base: off}
+		if _, err = post.WriteRange(bg, w, off, post.Size()-off); err != nil {
+			if why := context.Cause(bg); why != nil && ctx.Err() == nil {
+				return why
+			}
+			return err
+		}
+	}
+	lost := run.missing()
+	if len(lost) == 0 {
+		return nil
+	}
+	slog.Info("repairing download", "stream", st.ID, "file", st.FileName, "articles", len(lost))
+	work, err := os.Create(f.Name() + ".repair")
+	if err != nil {
+		return err
+	}
+	defer func() { work.Close(); _ = os.Remove(work.Name()) }()
+	began := time.Now()
+	if err := usenet.Repair(ctx, s.newsPool(), nzb, post.Layout(), f, work, lost); err != nil {
+		return fmt.Errorf("%d articles are gone from the news servers and couldn't be repaired: %w", len(lost), err)
+	}
+	slog.Info("download repaired", "stream", st.ID, "file", st.FileName, "articles", len(lost), "took", time.Since(began).Round(time.Second))
+	run.mu.Lock()
+	run.lost, run.gaps = nil, nil
+	run.mu.Unlock()
+	_ = os.Remove(list)
+	return nil
 }
 
 type progressWriter struct {

@@ -103,30 +103,31 @@ type subtitlesPatch struct {
 type streamingView struct {
 	Enabled bool `json:"enabled"`
 	// Active: enabled with a debrid key and TMDB, so titles can be played.
-	Active          bool                   `json:"active"`
-	Debrid          []debridView           `json:"debrid"`
-	Addons          []config.AddonConfig   `json:"addons"`
-	Qualities       []string               `json:"qualities"`
-	PerQuality      int                    `json:"perQuality"`
-	Usenet          bool                   `json:"usenet"`
-	PlayFirst       string                 `json:"playFirst"` // usenet, debrid or best
-	MaxSizeGB       map[string]float64     `json:"maxSizeGB"`
-	MinSizeGB       map[string]float64     `json:"minSizeGB"`
-	Prefetch        bool                   `json:"prefetch"`
-	LookupOnOpen    bool                   `json:"lookupOnOpen"`
-	CheckAddonLinks bool                   `json:"checkAddonLinks"`
-	LinkTTLMinutes  map[string]int         `json:"linkTTLMinutes"`
-	Mode            string                 `json:"mode"`
-	MovieLibrary    string                 `json:"movieLibrary"`
-	ShowLibrary     string                 `json:"showLibrary"`
-	DownloadQuality string                 `json:"downloadQuality"`
-	Limits          config.StreamingLimits `json:"limits"`
-	Indexers        []indexerView          `json:"indexers"`
-	NewsServers     []newsServerView       `json:"newsServers"`
-	UsenetCacheMB   int                    `json:"usenetCacheMB"`
-	UsenetDiskGB    float64                `json:"usenetDiskCacheGB"`
-	ExcludeWords    []string               `json:"excludeWords"`
-	PreferWords     []string               `json:"preferWords"`
+	Active               bool                   `json:"active"`
+	Debrid               []debridView           `json:"debrid"`
+	Addons               []config.AddonConfig   `json:"addons"`
+	Qualities            []string               `json:"qualities"`
+	PerQuality           int                    `json:"perQuality"`
+	Usenet               bool                   `json:"usenet"`
+	PlayFirst            string                 `json:"playFirst"` // usenet, debrid or best
+	MaxSizeGB            map[string]float64     `json:"maxSizeGB"`
+	MinSizeGB            map[string]float64     `json:"minSizeGB"`
+	Prefetch             bool                   `json:"prefetch"`
+	LookupOnOpen         bool                   `json:"lookupOnOpen"`
+	DownloadWhilePlaying bool                   `json:"downloadWhilePlaying"`
+	CheckAddonLinks      bool                   `json:"checkAddonLinks"`
+	LinkTTLMinutes       map[string]int         `json:"linkTTLMinutes"`
+	Mode                 string                 `json:"mode"`
+	MovieLibrary         string                 `json:"movieLibrary"`
+	ShowLibrary          string                 `json:"showLibrary"`
+	DownloadQuality      string                 `json:"downloadQuality"`
+	Limits               config.StreamingLimits `json:"limits"`
+	Indexers             []indexerView          `json:"indexers"`
+	NewsServers          []newsServerView       `json:"newsServers"`
+	UsenetCacheMB        int                    `json:"usenetCacheMB"`
+	UsenetDiskGB         float64                `json:"usenetDiskCacheGB"`
+	ExcludeWords         []string               `json:"excludeWords"`
+	PreferWords          []string               `json:"preferWords"`
 }
 
 // indexerView is a Newznab indexer without its API key.
@@ -180,7 +181,7 @@ func (s *Server) settings() settingsView {
 	}
 	st := c.Streaming
 	sv := streamingView{Enabled: st.Enabled, Active: s.Streaming.Active(), Addons: nonNil(st.Addons), Qualities: nonNil(st.Qualities),
-		PerQuality: max(st.PerQuality, 1), Usenet: st.First() == config.FirstUsenet, PlayFirst: st.First(), MaxSizeGB: st.MaxSizeGB, Prefetch: st.Prefetch, LookupOnOpen: st.LookupOnOpen, CheckAddonLinks: st.CheckAddonLinks, LinkTTLMinutes: nonNilMap(st.LinkTTLMinutes), Mode: st.Mode, MovieLibrary: st.MovieLibrary, ShowLibrary: st.ShowLibrary,
+		PerQuality: max(st.PerQuality, 1), Usenet: st.First() == config.FirstUsenet, PlayFirst: st.First(), MaxSizeGB: st.MaxSizeGB, Prefetch: st.Prefetch, LookupOnOpen: st.LookupOnOpen, DownloadWhilePlaying: st.DownloadWhilePlaying, CheckAddonLinks: st.CheckAddonLinks, LinkTTLMinutes: nonNilMap(st.LinkTTLMinutes), Mode: st.Mode, MovieLibrary: st.MovieLibrary, ShowLibrary: st.ShowLibrary,
 		DownloadQuality: st.DownloadQuality, Limits: st.Limits, Debrid: []debridView{},
 		UsenetCacheMB: st.UsenetCacheMB, UsenetDiskGB: st.UsenetDiskCacheGB, ExcludeWords: nonNil(st.ExcludeWords),
 		MinSizeGB: nonNilMap(st.MinSizeGB), PreferWords: nonNil(st.PreferWords)}
@@ -258,33 +259,34 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type streamingPatch struct {
-	Enabled         *bool                   `json:"enabled"`
-	TorBoxKey       *string                 `json:"torboxKey"`
-	AllDebridKey    *string                 `json:"alldebridKey"`
-	RealDebridKey   *string                 `json:"realdebridKey"`
-	ProviderOrder   *[]string               `json:"providerOrder"`
-	Addons          *[]config.AddonConfig   `json:"addons"`
-	Qualities       *[]string               `json:"qualities"`
-	PerQuality      *int                    `json:"perQuality"`
-	Usenet          *bool                   `json:"usenet"`
-	PlayFirst       *string                 `json:"playFirst"`
-	MaxSizeGB       *map[string]float64     `json:"maxSizeGB"`
-	MinSizeGB       *map[string]float64     `json:"minSizeGB"`
-	Prefetch        *bool                   `json:"prefetch"`
-	LookupOnOpen    *bool                   `json:"lookupOnOpen"`
-	CheckAddonLinks *bool                   `json:"checkAddonLinks"`
-	LinkTTLMinutes  *map[string]int         `json:"linkTTLMinutes"`
-	Mode            *string                 `json:"mode"`
-	MovieLibrary    *string                 `json:"movieLibrary"`
-	ShowLibrary     *string                 `json:"showLibrary"`
-	DownloadQuality *string                 `json:"downloadQuality"`
-	Limits          *config.StreamingLimits `json:"limits"`
-	Indexers        *[]indexerPatch         `json:"indexers"`
-	NewsServers     *[]newsServerPatch      `json:"newsServers"`
-	UsenetCacheMB   *int                    `json:"usenetCacheMB"`
-	UsenetDiskGB    *float64                `json:"usenetDiskCacheGB"`
-	ExcludeWords    *[]string               `json:"excludeWords"`
-	PreferWords     *[]string               `json:"preferWords"`
+	Enabled              *bool                   `json:"enabled"`
+	TorBoxKey            *string                 `json:"torboxKey"`
+	AllDebridKey         *string                 `json:"alldebridKey"`
+	RealDebridKey        *string                 `json:"realdebridKey"`
+	ProviderOrder        *[]string               `json:"providerOrder"`
+	Addons               *[]config.AddonConfig   `json:"addons"`
+	Qualities            *[]string               `json:"qualities"`
+	PerQuality           *int                    `json:"perQuality"`
+	Usenet               *bool                   `json:"usenet"`
+	PlayFirst            *string                 `json:"playFirst"`
+	MaxSizeGB            *map[string]float64     `json:"maxSizeGB"`
+	MinSizeGB            *map[string]float64     `json:"minSizeGB"`
+	Prefetch             *bool                   `json:"prefetch"`
+	LookupOnOpen         *bool                   `json:"lookupOnOpen"`
+	DownloadWhilePlaying *bool                   `json:"downloadWhilePlaying"`
+	CheckAddonLinks      *bool                   `json:"checkAddonLinks"`
+	LinkTTLMinutes       *map[string]int         `json:"linkTTLMinutes"`
+	Mode                 *string                 `json:"mode"`
+	MovieLibrary         *string                 `json:"movieLibrary"`
+	ShowLibrary          *string                 `json:"showLibrary"`
+	DownloadQuality      *string                 `json:"downloadQuality"`
+	Limits               *config.StreamingLimits `json:"limits"`
+	Indexers             *[]indexerPatch         `json:"indexers"`
+	NewsServers          *[]newsServerPatch      `json:"newsServers"`
+	UsenetCacheMB        *int                    `json:"usenetCacheMB"`
+	UsenetDiskGB         *float64                `json:"usenetDiskCacheGB"`
+	ExcludeWords         *[]string               `json:"excludeWords"`
+	PreferWords          *[]string               `json:"preferWords"`
 }
 
 // indexerPatch and newsServerPatch leave the saved key or password alone
@@ -499,6 +501,9 @@ func (s *Server) applyStreaming(r *http.Request, c *config.StreamingConfig, p *s
 	}
 	if p.LookupOnOpen != nil {
 		c.LookupOnOpen = *p.LookupOnOpen
+	}
+	if p.DownloadWhilePlaying != nil {
+		c.DownloadWhilePlaying = *p.DownloadWhilePlaying
 	}
 	if p.CheckAddonLinks != nil {
 		c.CheckAddonLinks = *p.CheckAddonLinks

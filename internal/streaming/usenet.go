@@ -829,6 +829,13 @@ func (s *usenetSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	t0 := time.Now()
 	fw := &firstWrite{w: &throttledWriter{ctx: ctx, w: w, t: s.t}}
+	// A download of the same stream may be ahead of the player.
+	if dl := s.svc.downloading(s.st.ID); dl != nil {
+		n, err := dl.copyTo(ctx, w, start, end-start+1)
+		if start += n; err != nil || start > end {
+			return
+		}
+	}
 	n, err := s.f.WriteRange(ctx, fw, start, end-start+1)
 	if err != nil && r.Context().Err() == nil {
 		slog.Warn("usenet stream failed", "file", s.name, "offset", start, "err", err)

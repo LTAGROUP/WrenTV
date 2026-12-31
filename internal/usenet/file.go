@@ -53,6 +53,15 @@ type File struct {
 	ctx context.Context
 	// Fill zero-fills a few missing articles instead of failing; see holes.go.
 	Fill bool
+	// Bulk is for copying the whole file: a background read of it still
+	// keeps Ahead articles coming.
+	Bulk bool
+	// Lost, when set, is told of every article no server has whole, and
+	// zeros are read in its place; see Repair.
+	Lost func(Article)
+	// patched, when set, gives an article that was worked out by Repair:
+	// it fills p with file's bytes at off, or says it doesn't have them.
+	patched func(p []byte, file int, off int64) bool
 
 	holeMu sync.Mutex // held while a hole's patch is worked out
 
@@ -69,6 +78,13 @@ type File struct {
 }
 
 type segKey struct{ file, seg int }
+
+// Article is one of an NZB's articles: which file, and which of its
+// articles, both from 0.
+type Article struct {
+	File int `json:"file"`
+	Seg  int `json:"seg"`
+}
 
 type segEntry struct {
 	done    chan struct{}
@@ -226,7 +242,7 @@ func (f *File) hedge(ctx context.Context, k segKey, e *segEntry) {
 			f.mu.Unlock()
 			f.finish(k, e, data, err)
 		}()
-		data, err = f.fetch(ctx, k, false)
+		data, err = f.fetchWhole(ctx, k, false)
 	})
 }
 
@@ -308,9 +324,29 @@ func (f *File) start(ctx context.Context, k segKey) *segEntry {
 	return e
 }
 
-// fetch brings an article from the shared cache or the news servers; fill
-// zero-fills it if it's missing (see holes.go).
+// fetch is fetchWhole, with zeros for an article that's gone when the file
+// is read for repair.
 func (f *File) fetch(ctx context.Context, k segKey, fill bool) ([]byte, error) {
+	if f.patched != nil {
+		fl := f.lay.Files[k.file]
+		off := int64(k.seg) * fl.PartSize
+		p := make([]byte, max(min(fl.PartSize, fl.Size-off), 0))
+		if f.patched(p, k.file, off) {
+			return p, nil
+		}
+	}
+	data, err := f.fetchWhole(ctx, k, fill)
+	if f.Lost == nil || !errors.Is(err, ErrMissing) && !errors.Is(err, errDamaged) {
+		return data, err
+	}
+	fl := f.lay.Files[k.file]
+	f.Lost(Article{File: fl.Index, Seg: k.seg})
+	return make([]byte, max(min(fl.PartSize, fl.Size-int64(k.seg)*fl.PartSize), 0)), nil
+}
+
+// fetchWhole brings an article from the shared cache or the news servers;
+// fill zero-fills it if it's missing (see holes.go).
+func (f *File) fetchWhole(ctx context.Context, k segKey, fill bool) ([]byte, error) {
 	fl := f.lay.Files[k.file]
 	nf := f.nzb.Files[fl.Index]
 	if k.seg >= len(nf.Segments) {
@@ -424,7 +460,7 @@ func (f *File) writeRaw(ctx context.Context, w io.Writer, off, n int64) (int64, 
 	// Background reads (seek thumbnails) need a few megabytes, not the
 	// tens a player streams through.
 	most := max(f.Ahead, 1)
-	if ctx.Value(bgKey{}) != nil {
+	if ctx.Value(bgKey{}) != nil && !f.Bulk {
 		most = min(most, 4)
 	}
 	ahead := min(2, most)

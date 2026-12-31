@@ -473,6 +473,9 @@ type StreamingConfig struct {
 	// Mode: "stream" stores only the stream; "download" also saves the file
 	// into the download library, which then replaces the stream.
 	Mode string `yaml:"mode"`
+	// DownloadWhilePlaying starts server downloads while someone is watching.
+	// Off, new ones wait until nobody is.
+	DownloadWhilePlaying bool `yaml:"download_while_playing"`
 	// MovieLibrary and ShowLibrary are the real libraries downloads go into.
 	MovieLibrary    string          `yaml:"movie_library"`
 	ShowLibrary     string          `yaml:"show_library"`

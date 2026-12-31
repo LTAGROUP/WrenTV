@@ -334,7 +334,8 @@ func (d *DB) InsertDownload(ctx context.Context, dl *Download) error {
 		dl.ID = NewID()
 	}
 	dl.CreatedAt, dl.UpdatedAt = Now(), Now()
-	_, err := d.ExecContext(ctx, `INSERT INTO stream_downloads (`+downloadCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := d.ExecContext(ctx, `INSERT INTO stream_downloads (id, item_id, stream_id, title, quality, status, path, bytes, total, error,
+		requested_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		dl.ID, nullStr(dl.ItemID), nullStr(dl.StreamID), dl.Title, dl.Quality, dl.Status, dl.Path, dl.Bytes, dl.Total, dl.Error,
 		dl.RequestedBy, dl.CreatedAt, dl.UpdatedAt)
 	return err

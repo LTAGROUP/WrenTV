@@ -173,6 +173,12 @@ func (s *debridSource) ServeInternal(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
+	if dl := s.svc.downloading(s.streamID); dl != nil {
+		n, err := dl.copyTo(r.Context(), w, start, end-start+1)
+		if start += n; err != nil || start > end {
+			return
+		}
+	}
 	if err := c.writeRange(r.Context(), w, start, end); err != nil && r.Context().Err() == nil {
 		slog.Warn("debrid stream failed", "stream", s.streamID, "offset", start, "err", redactURL(err))
 	}
@@ -323,8 +329,56 @@ func (s *debridSource) ReadAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
+// serveDownloaded answers a request from a download of the same stream that's
+// under way, and the CDN for what that doesn't have yet. false when it can't.
+func (s *debridSource) serveDownloaded(w http.ResponseWriter, r *http.Request) bool {
+	dl := s.svc.downloading(s.streamID)
+	s.mu.Lock()
+	size := s.served
+	s.mu.Unlock()
+	if dl == nil || size <= 0 || r.Method != http.MethodGet {
+		return false
+	}
+	start, end, ok := parseRange(r.Header.Get("Range"), size)
+	if !ok || dl.good(start) < min(end-start+1, 1<<20) {
+		return false
+	}
+	w.Header().Set("Content-Type", contentType(s.name))
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+	status := http.StatusOK
+	if r.Header.Get("Range") != "" {
+		status = http.StatusPartialContent
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
+	}
+	w.WriteHeader(status)
+	n, err := dl.copyTo(r.Context(), w, start, end-start+1)
+	if start += n; err != nil || start > end {
+		return true
+	}
+	resp, err := s.openResuming(r.Context(), http.MethodGet, fmt.Sprintf("bytes=%d-%d", start, end))
+	if err != nil {
+		if r.Context().Err() == nil {
+			slog.Warn("debrid stream failed", "stream", s.streamID, "offset", start, "err", redactURL(err))
+		}
+		panic(http.ErrAbortHandler) // the length is promised already
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent {
+		panic(http.ErrAbortHandler)
+	}
+	n, _ = io.Copy(w, &throttledReader{ctx: r.Context(), r: resp.Body, t: s.t})
+	if s.source != "" {
+		s.svc.health.count(s.source, PurposePlay, 0, 0, 0, n)
+	}
+	return true
+}
+
 // ServeHTTP proxies a (Range) request to the CDN, throttled.
 func (s *debridSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.serveDownloaded(w, r) {
+		return
+	}
 	resp, err := s.openResuming(r.Context(), r.Method, r.Header.Get("Range"))
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
