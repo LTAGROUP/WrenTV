@@ -29,7 +29,7 @@ const onlineSubIndex = 10000
 
 // syncedSuffix ends a subtitle's copy lined up with a file. It changes with
 // how lines are matched, so copies a worse matcher made are made again.
-const syncedSuffix = ".a2.vtt"
+const syncedSuffix = ".a3.vtt"
 
 var onlineSubKey = regexp.MustCompile(`^[0-9a-f]{20}$`)
 
@@ -286,6 +286,14 @@ func (s *Server) serveOnlineSubtitle(w http.ResponseWriter, r *http.Request, ses
 		raw := filepath.Join(s.onlineSubsDir(), key+".vtt")
 		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
 		synced := filepath.Join(s.onlineSubsDir(), "synced", key+"-"+currentFile(sess)+syncedSuffix)
+		// Read first: it ends only after what was heard is in place.
+		busy, listened := s.listening(sess, synced)
+		if al, ok := settling.Load(synced); ok {
+			if b, err := os.ReadFile(raw); err == nil {
+				writeCues(w, al.(onlinesubs.Alignment).Apply(onlinesubs.ParseVTT(string(b), true)), false)
+				return
+			}
+		}
 		if _, err := os.Stat(synced); err == nil {
 			w.Header().Set("Cache-Control", "private, max-age=86400")
 			http.ServeFile(w, r, synced)
@@ -293,6 +301,14 @@ func (s *Server) serveOnlineSubtitle(w http.ResponseWriter, r *http.Request, ses
 		}
 		ref, sameLang, ok := syncReference(sess, o.Language)
 		b, err := os.ReadFile(raw)
+		if !ok && err == nil {
+			// Nothing in the file to go by, so where people are heard
+			// speaking, unless that's been tried in this session.
+			if cues := onlinesubs.ParseVTT(string(b), true); busy || !listened && s.listenInBackground(sess, key, cues) {
+				writeCues(w, cues, false)
+				return
+			}
+		}
 		if !ok || err != nil {
 			w.Header().Set("Cache-Control", "private, max-age=86400")
 			http.ServeFile(w, r, raw)
@@ -319,17 +335,23 @@ func (s *Server) serveOnlineSubtitle(w http.ResponseWriter, r *http.Request, ses
 			}
 			al = onlinesubs.Align(cues, refCues, sameLang, refEnd)
 		}
-		var out strings.Builder
-		out.WriteString("WEBVTT\n\n")
-		for _, c := range al.Apply(cues) {
-			out.WriteString(onlinesubs.WriteCue(c))
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Subtitle-Complete", fmt.Sprint(complete))
-		io.WriteString(w, out.String())
+		writeCues(w, al.Apply(cues), complete)
 		return
 	}
 	http.NotFound(w, r)
+}
+
+// writeCues answers with a subtitle whose timing may still change, unless
+// it's complete; players ask again until it is.
+func writeCues(w http.ResponseWriter, cues []onlinesubs.Cue, complete bool) {
+	var out strings.Builder
+	out.WriteString("WEBVTT\n\n")
+	for _, c := range cues {
+		out.WriteString(onlinesubs.WriteCue(c))
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Subtitle-Complete", fmt.Sprint(complete))
+	io.WriteString(w, out.String())
 }
 
 // syncReference picks the file's own text subtitle to line a fetched one up

@@ -1,12 +1,14 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -396,6 +398,8 @@ func (s *Server) judgeBySpeech(ctx context.Context, sess *stream.Session, key st
 	if info == nil {
 		return onlinesubs.Unsure
 	}
+	path := s.syncedPath(key, fileID)
+	defer s.listen(sess, path)()
 	// Opening titles have little speech, so not the very start.
 	from := 60.0
 	if _, pos, _, _, ok, _ := s.act().live(sess); ok {
@@ -411,9 +415,9 @@ func (s *Server) judgeBySpeech(ctx context.Context, sess *stream.Session, key st
 			slog.Debug("listening for speech", "file", fileID, "err", err)
 			return onlinesubs.Unsure
 		}
-		v, off := onlinesubs.JudgeSpeech(cues, onlinesubs.Speech{From: from, Bin: stream.SpeechBin, Level: level})
+		v, heard := onlinesubs.JudgeSpeech(cues, onlinesubs.Speech{From: from, Bin: stream.SpeechBin, Level: level})
 		if v == onlinesubs.Fits {
-			s.keepSynced(filepath.Join(s.onlineSubsDir(), "synced", key+"-"+fileID+syncedSuffix), sess, cues, onlinesubs.Shift(off))
+			s.settleSpeed(sess, path, cues, heard)
 			return v
 		}
 		// One bad stretch may be a loud scene; two in a row aren't.
@@ -424,4 +428,109 @@ func (s *Server) judgeBySpeech(ctx context.Context, sess *stream.Session, key st
 		from += speechLength
 	}
 	return onlinesubs.Unsure
+}
+
+func (s *Server) syncedPath(key, fileID string) string {
+	return filepath.Join(s.onlineSubsDir(), "synced", key+"-"+fileID+syncedSuffix)
+}
+
+// listened holds the subtitles checked against a session's speech, by session
+// and the path of the lined-up copy to come: true while that's going on.
+var listened sync.Map
+
+func (s *Server) listening(sess *stream.Session, path string) (busy, ever bool) {
+	v, ok := listened.Load(sess.ID + path)
+	return ok && v.(bool), ok
+}
+
+// listen marks a check as going on until the func it returns is called.
+func (s *Server) listen(sess *stream.Session, path string) (done func()) {
+	k := sess.ID + path
+	listened.Store(k, true)
+	return func() {
+		listened.Store(k, false)
+		time.AfterFunc(12*time.Hour, func() { listened.Delete(k) })
+	}
+}
+
+// listenInBackground lines a subtitle the viewer chose up with where people
+// are heard speaking, as those the server chooses are when they're checked.
+// False when there's too little in it to go by.
+func (s *Server) listenInBackground(sess *stream.Session, key string, cues []onlinesubs.Cue) bool {
+	if _, info, _ := sess.Current(); info == nil || len(cues) < 5 {
+		return false
+	}
+	// Marked before the check starts, for a player that asks again at once.
+	if _, busy := listened.LoadOrStore(sess.ID+s.syncedPath(key, currentFile(sess)), true); busy {
+		return true
+	}
+	safe.Go("subtitle timing", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		s.judgeBySpeech(ctx, sess, key, cues)
+	})
+	return true
+}
+
+// settling holds subtitles being checked further on in the file, by the path
+// of the lined-up copy to come, with how they're lined up until then.
+var settling sync.Map
+
+// settleSpeed keeps a subtitle that fits what was heard in one place. One made
+// for another frame rate fits there too and drifts off later (by seven seconds
+// over two hours between 23.976 and 24), so somewhere far from it is listened
+// to as well. It's shown as it is meanwhile.
+func (s *Server) settleSpeed(sess *stream.Session, path string, cues []onlinesubs.Cue, here onlinesubs.Heard) {
+	if _, busy := settling.LoadOrStore(path, onlinesubs.Retime(here.Speed, here.Off)); busy {
+		return
+	}
+	_, info, fileID := sess.Current()
+	safe.Go("subtitle speed", func() {
+		defer settling.Delete(path)
+		al := onlinesubs.Retime(here.Speed, here.Off)
+		failed := false
+		for _, from := range farFrom(here.At, info.Duration) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			level, err := sess.SpeechLevels(ctx, sess.Decision.AudioIndex, from, speechLength)
+			cancel()
+			if err != nil {
+				// The viewer left, or the file can't be read there.
+				slog.Debug("listening for a subtitle's speed", "file", fileID, "err", err)
+				failed = true
+				continue
+			}
+			v, there := onlinesubs.JudgeSpeech(cues, onlinesubs.Speech{From: from, Bin: stream.SpeechBin, Level: level})
+			if v != onlinesubs.Fits {
+				continue
+			}
+			if d, ok := onlinesubs.Drift(here, there); ok {
+				al = d
+			} else {
+				al = onlinesubs.Parts(here, there)
+			}
+			failed = false
+			break
+		}
+		if failed {
+			return // the next play finds out
+		}
+		s.keepSynced(path, sess, cues, al)
+	})
+}
+
+// farFrom lists where to listen in a file besides at, the furthest first;
+// none in a file too short for a difference to show.
+func farFrom(at, duration float64) []float64 {
+	// Not the credits, nor the opening titles.
+	first, last := 120.0, duration*0.9-speechLength
+	var out []float64
+	for _, from := range []float64{last, first, (first + last) / 2} {
+		if from >= 0 && math.Abs(from+speechLength/2-at) >= onlinesubs.MinDrift {
+			out = append(out, from)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b float64) int {
+		return cmp.Compare(math.Abs(b+speechLength/2-at), math.Abs(a+speechLength/2-at))
+	})
+	return out[:min(len(out), 2)]
 }

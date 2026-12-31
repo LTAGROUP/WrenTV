@@ -91,6 +91,10 @@ type stretch struct{ from, to, off float64 }
 
 // Alignment says how to move a subtitle's cues onto the file's timing.
 type Alignment struct {
+	// speed is what times are multiplied by before anything else, for a
+	// subtitle made for another frame rate; 0 is 1. Stretches and cuts are in
+	// the times that gives.
+	speed     float64
 	stretches []stretch
 	// cut holds the starts of lines from scenes the file doesn't have.
 	cut map[float64]bool
@@ -105,10 +109,21 @@ func (a Alignment) String() string {
 	for i, s := range a.stretches {
 		parts[i] = fmt.Sprintf("%.0fs%+.2f", s.from, s.off)
 	}
+	if s := a.Speed(); s != 1 {
+		parts = append([]string{fmt.Sprintf("x%.5f", s)}, parts...)
+	}
 	return strings.Join(parts, " ")
 }
 
-// Offset is the shift for a cue that starts at t.
+// Speed is what the subtitle's times are multiplied by.
+func (a Alignment) Speed() float64 {
+	if a.speed == 0 {
+		return 1
+	}
+	return a.speed
+}
+
+// Offset is the shift for a cue that starts at t, once at the file's speed.
 func (a Alignment) Offset(t float64) float64 {
 	ss := a.stretches
 	if len(ss) == 0 {
@@ -136,7 +151,7 @@ func (a Alignment) Offset(t float64) float64 {
 // Apply moves cues by the alignment.
 func (a Alignment) Apply(cues []Cue) []Cue {
 	out := make([]Cue, 0, len(cues))
-	for _, c := range cues {
+	for _, c := range atSpeed(cues, a.Speed()) {
 		if a.cut[c.Start] {
 			continue
 		}
@@ -158,11 +173,112 @@ func Align(sub, ref []Cue, sameLang bool, refEnd float64) Alignment {
 	// the reference: four in a row that agree are a stretch.
 	if sameLang {
 		anchors := textAnchors(sub, ref, refEnd)
+		speed := speedOf(anchors, 1, 20)
+		if speed != 1 {
+			sub = atSpeed(sub, speed)
+			anchors = textAnchors(sub, ref, refEnd)
+		}
 		if ss := stretches(anchors, 4); len(ss) > 0 || len(anchors) >= 12 {
-			return Alignment{stretches: ss, cut: cutLines(sub, ref, ss, refEnd)}
+			return Alignment{speed: speed, stretches: ss, cut: cutLines(sub, ref, ss, refEnd)}
+		}
+		if speed != 1 {
+			sub = atSpeed(sub, 1/speed)
 		}
 	}
-	return Alignment{stretches: stretches(timingAnchors(sub, ref, refEnd), 1)}
+	// Without words a subtitle for another frame rate has to be tried at each:
+	// at the wrong one its lines drift past the reference's within a window.
+	// 24 and 23.976 are too close for that, and are told apart after.
+	best := Alignment{stretches: nil}
+	most := 0
+	for _, about := range roughSpeeds {
+		anchors := timingAnchors(atSpeed(sub, about), ref, refEnd)
+		if about != 1 && (len(anchors) < 3 || len(anchors) < 2*most) {
+			continue
+		}
+		speed := about
+		if s := speedOf(anchors, about, 5); s != about {
+			if again := timingAnchors(atSpeed(sub, s), ref, refEnd); len(again) >= len(anchors) {
+				speed, anchors = s, again
+			}
+		}
+		run := 1
+		if about != 1 {
+			run = 3 // a chance match is likelier with more to choose from
+		}
+		if ss := stretches(anchors, run); about == 1 || len(ss) > 0 {
+			best, most = Alignment{speed: speed, stretches: ss}, len(anchors)
+		}
+	}
+	return best
+}
+
+// Frame rates a film is found at. A subtitle made for one drifts at another:
+// by seven seconds over two hours between 23.976 and 24, and by a minute every
+// 24 between either and 25.
+var (
+	frameRates  = []float64{24000.0 / 1001, 24, 25}
+	roughSpeeds = []float64{1, 25.0 / 24, 24.0 / 25}
+)
+
+// atSpeed multiplies the cues' times.
+func atSpeed(cues []Cue, speed float64) []Cue {
+	if speed == 1 {
+		return cues
+	}
+	out := make([]Cue, len(cues))
+	for i, c := range cues {
+		c.Start, c.End = c.Start*speed, c.End*speed
+		out[i] = c
+	}
+	return out
+}
+
+// speedOf works out the subtitle's speed from how the offsets of anchors
+// found at speed about drift: steadily, where a cut makes them jump. Only
+// drifts between two frame rates count, and least anchors are needed.
+func speedOf(anchors []anchor, about float64, least int) float64 {
+	if len(anchors) < least {
+		return about
+	}
+	// Pairs of anchors far enough apart for the drift to show. At the right
+	// speed a pair's offsets are the same unless there's a cut between them;
+	// 24 against 23.976 is close enough here to count as either.
+	const near, far, jump = 120.0, 900.0, 1.0
+	best, most := about, 0
+	for _, rough := range roughSpeeds {
+		drift := rough/about - 1
+		n, dot, sq := 0, 0.0, 0.0
+		for i, a := range anchors {
+			for _, b := range anchors[i+1:] {
+				d := b.at - a.at
+				if d > far {
+					break
+				}
+				if left := b.off - a.off - drift*d; d >= near && math.Abs(left) < jump {
+					n, dot, sq = n+1, dot+left*d, sq+d*d
+				}
+			}
+		}
+		if n >= least && n > most {
+			// What's left of the drift, over the pairs that agree.
+			most, best = n, nearestSpeed(rough+about*dot/sq, 0.0003, about)
+		}
+	}
+	return best
+}
+
+// nearestSpeed is the ratio of two frame rates within slack of speed, or
+// otherwise when there's none.
+func nearestSpeed(speed, slack, otherwise float64) float64 {
+	best, gap := otherwise, slack
+	for _, a := range frameRates {
+		for _, b := range frameRates {
+			if d := math.Abs(a/b - speed); d <= gap {
+				best, gap = a/b, d
+			}
+		}
+	}
+	return best
 }
 
 // textAnchors pairs subtitle cues with reference cues that say the same
