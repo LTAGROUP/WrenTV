@@ -365,6 +365,10 @@ Behind CGNAT (an internet provider sharing one public IP between customers) the 
 the settings page says so. Some routers block DNS answers that point to LAN addresses ("DNS rebinding protection"):
 allow `wrentv.net` there, or viewers at home fall back to the public address.
 
+## Credits
+
+Wren TV uses Trakt but is not endorsed or certified by Trakt.
+
 ## License
 
 Wren TV is free software under the [GNU Affero General Public License v3.0](LICENSE). You can use, change and share

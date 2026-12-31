@@ -245,7 +245,8 @@ async function tracker(box, which, name) {
   } else if (st.pending && !st.pending.error) {
     rows.push(`<div class="sr"><div class="tx"><small>Open <a class="link" href="${esc(st.pending.urlComplete || st.pending.url)}" target="_blank" rel="noopener">${esc(st.pending.url.replace(/^https?:\/\//, ''))}</a> and enter</small><div class="link-code">${esc(st.pending.userCode)}</div><small>Waiting for you to approve it on ${name}…</small></div><div class="end"><button type="button" class="btn small" data-a="cancel">Cancel</button></div></div>`);
   } else rows.push(setRow(`Connect ${name}`, st.pending?.error || `Bring in what you’ve already watched, and keep ${name} and your watchlist up to date`, '<button type="button" class="btn small" data-a="link">Connect</button>'));
-  box.innerHTML = section(name, rows);
+  // Trakt's API policy asks for this credit.
+  box.innerHTML = section(name, rows, { foot: which === 'trakt' ? 'Wren TV uses Trakt but is not endorsed or certified by Trakt.' : '' });
   const again = () => tracker(box, which, name);
   const does = {
     link: async () => { const p = await api(`${base}/link`, { method: 'POST' }); if (p.urlComplete) window.open(p.urlComplete, '_blank', 'noopener'); },

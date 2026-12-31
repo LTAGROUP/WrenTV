@@ -179,7 +179,8 @@ function About() {
     <${Panel} title="Getting help" flush>
       <${Row} href="/problems" title="Problems" sub="What's wrong and how to fix it" />
       <${Row} href="/problems/logs" title="Logs and support file" sub="Download a report with private details removed" />
-    </${Panel}>`;
+    </${Panel}>
+    <${Panel} title="Credits"><p class="muted">Wren TV uses Trakt but is not endorsed or certified by Trakt.</p></${Panel}>`;
 }
 
 export default function Settings({ tab, rest }) {
