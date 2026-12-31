@@ -46,7 +46,7 @@ for n, eps in SHOWS:
 data, token = os.path.join(W, 'data'), os.path.join(W, 'token')
 os.makedirs(data, exist_ok=True)
 run(SEED, data, MEDIA, token)
-apart = {'creationflags': 0x8} if os.name == 'nt' else {'start_new_session': True}
+apart = {'creationflags': 0x08000000} if os.name == 'nt' else {'start_new_session': True}
 def start(name, args, env=None):
     log = open(os.path.join(W, name + '.log'), 'w')
     p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env={**os.environ, **(env or {})}, **apart)

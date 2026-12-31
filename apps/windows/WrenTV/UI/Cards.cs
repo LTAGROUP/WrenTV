@@ -464,7 +464,7 @@ static class Cards
             b.OnHover(h => { if (h) b.Background = new SolidColorBrush(Tokens.RaisedHigh); else Dark(); });
         }
         scroll.ViewChanged += (_, e) => { if (!e.IsIntermediate) target = -1; Near(); Arrows(); };
-        scroll.SizeChanged += (_, _) => Near();
+        scroll.SizeChanged += (_, _) => { Near(); Arrows(); };
         var g = new Grid { Children = { scroll, left, right }, Margin = new Thickness(0, -room, 0, 0), Background = Kit.Clear };
         g.PointerEntered += (_, _) => { hovering = true; Arrows(); };
         g.PointerExited += (_, _) => { hovering = false; Arrows(); };
@@ -484,6 +484,7 @@ static class Cards
                 var x = ((UIElement)row.Children[at]).TransformToVisual(row).TransformPoint(default).X;
                 scroll.ChangeView(Math.Max(0, x - inset - 30), null, null, true);
             };
+        Arrows();
         return g;
     }
 

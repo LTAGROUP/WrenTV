@@ -27,7 +27,7 @@ static class Glyph
         Web = "\uE774", Refresh = "\uE72C", Play = "\uE768", Pause = "\uE769", Shuffle = "\uE8B1", Volume = "\uE767", Mute = "\uE74F",
         Captions = "\uE7F0", Info = "\uE946", Next = "\uE893", Previous = "\uE892", More = "\uE712", Pin = "\uE718", Unpin = "\uE77A", Lock = "\uE72E",
         Warning = "\uE7BA", OpenOut = "\uE8A7", Calendar = "\uE787", Movie = "\uE8B2", Tv = "\uE7F4", Grid = "\uE8A9", List = "\uE8FD",
-        Sort = "\uE8CB", Filter = "\uE71C", Eye = "\uE890", Hide = "\uE8BB", Server = "\uE968", SignOut = "\uE7E8", Star = "\uE734", StarOn = "\uE735",
+        Sort = "\uE8CB", Filter = "\uE71C", Eye = "\uE890", Hide = "\uED1A", Server = "\uE968", SignOut = "\uE7E8", Star = "\uE734", StarOn = "\uE735", Bell = "\uEA8F",
         Sound = "\uE8D6", Clock = "\uE823", History = "\uE81C", Link = "\uE71B", Video = "\uE714", Library = "\uE8F1", MoveUp = "\uE74A", MoveDown = "\uE74B",
         Person = "\uE77B", People = "\uE716", Folder = "\uE838", FullScreen = "\uE740", SmallScreen = "\uE73F", Undo = "\uE7A7", Speed = "\uE916",
         Text = "\uE8D2", Live = "\uE93E", Remove = "\uE738", Gauge = "\uE9D9", Grip = "\uE76F", Heart = "\uEB51", Globe = "\uE774", Dislike = "\uE8E0",
@@ -106,7 +106,7 @@ static class Kit
     public static Button Button(object content, Action click, Look look = Look.Glass, string? tip = null, bool on = false, double size = 0, bool red = false)
     {
         var skin = new Skin { Look = look, On = on, Red = red };
-        var b = new Button
+        var b = new Worded
         {
             Template = Bare, Content = content, Tag = skin, MinWidth = 0, MinHeight = 0, FontWeight = FontWeights.Medium, UseSystemFocusVisuals = true,
             HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
@@ -144,6 +144,25 @@ static class Kit
         b.Click += (_, _) => click();
         if (tip != null) Overlay.Tip(b, tip);
         return b;
+    }
+
+    /// A button that screen readers call by the words in it, unless it has a
+    /// name of its own.
+    sealed class Worded : Button
+    {
+        protected override Microsoft.UI.Xaml.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+        sealed class Peer(Worded b) : Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(b)
+        {
+            protected override string GetNameCore() => base.GetNameCore() is { Length: > 0 } n ? n : string.Join(", ", Words(b.Content));
+            static IEnumerable<string> Words(object? o) => o switch
+            {
+                TextBlock { Text.Length: > 0 } t => [t.Text],
+                Panel p => p.Children.SelectMany(Words),
+                Border x => Words(x.Child),
+                _ => [],
+            };
+        }
     }
 
     static void Paint(Button b)

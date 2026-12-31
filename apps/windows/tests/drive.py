@@ -26,7 +26,7 @@ def seen(kinds=('Button', 'ListItem', 'Edit')):
         for e in win.descendants(control_type=k):
             try:
                 b = e.rectangle()
-                if b.width() > 2 and b.height() > 2: r.append((e.window_text(), b))
+                if b.width() > 2 and b.height() > 2: r.append((e.element_info.name, b))
             except Exception: pass
     return r
 
@@ -71,12 +71,13 @@ def pages():
     step('account', lambda: (wheel(20), click('Account')))
     step('settings', lambda: click('Settings'), 3)
     step('settings-down', lambda: wheel(-10))
-    step('search', lambda: (wheel(30), click('Search'), keyboard.send_keys('paper')), 3)
+    step('search', lambda: (wheel(30), click('Search'), time.sleep(.3), keyboard.send_keys('paper')), 3)
 
 def rest():
-    for n in ('Discover', 'Calendar', 'Collections', 'Watchlist', 'Downloads'): step(n.lower(), lambda n=n: click(n), 3)
+    for n in ('Calendar', 'Collections', 'Watchlist'): step(n.lower(), lambda n=n: click(n), 3)
+    step('downloads', lambda: (click('Account'), time.sleep(.6), click('Downloads')), 2)
     step('menu', lambda: (click('Home'), time.sleep(3), click('Copperline', button='right')))
-    step('small', lambda: (key('{ESC}'), win.restore(), win.move_window(0, 0, 900, 640)), 2)
+    step('small', lambda: (key('{ESC}'), win.restore(), time.sleep(.5), ctypes.windll.user32.MoveWindow(win.handle, 0, 0, 900, 640, True)), 2)
     step('people', lambda: (click('Account'), time.sleep(.6), click('Sam')), 4)
     step('kids', lambda: (click('Account'), time.sleep(.6), click('Milo')), 4)
 
@@ -101,7 +102,7 @@ def player():
     step('credits', lambda: (wake(), mouse.click(coords=line(.9))), 3)
     step('closed', lambda: key('{ESC}'), 3)
     click('TV Shows'); time.sleep(3); click('Night Ferry'); time.sleep(3)
-    step('episode', lambda: click('Resume'), 8)
+    step('episode', lambda: click('Play S1'), 8)
     step('episodes', lambda: key('e'), 3)
     step('next-card', lambda: (key('e'), wake(), mouse.click(coords=line(.9))), 3)
     step('after-end', lambda: mouse.click(coords=line(.985)), 8)
@@ -138,6 +139,7 @@ except BaseException as e:
     try: shot('END')
     except BaseException: pass
 print('\n'.join(['---', f'{count} pictures', *failed]))
+print(os.listdir(os.path.join(os.environ['LOCALAPPDATA'], 'Wren TV')))
 log = os.path.join(os.environ['LOCALAPPDATA'], 'Wren TV', 'log.txt')
 if os.path.exists(log): print('--- the app\'s log\n' + open(log, encoding='utf-8').read()[-9000:])
 if proc.poll() is None: proc.kill()

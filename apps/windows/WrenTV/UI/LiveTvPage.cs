@@ -52,7 +52,8 @@ sealed class LiveTvPage : Page
     int ticks, searching;
 
     readonly LivePreview preview;
-    readonly MediaPlayerElement surface = new() { Stretch = Stretch.UniformToFill, AreTransportControlsEnabled = false, Opacity = 0, IsHitTestVisible = false };
+    /// The preview, in here once there's a player for it.
+    readonly Grid surface = new() { Opacity = 0, IsHitTestVisible = false };
     readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(30) };
 
     // The top: a picture on the right, what it is on the left.
@@ -77,7 +78,12 @@ sealed class LiveTvPage : Page
     public LiveTvPage()
     {
         preview = new LivePreview(State.Api!);
-        surface.SetMediaPlayer(preview.Player);
+        if (preview.Player is { } player)
+        {
+            var screen = new MediaPlayerElement { Stretch = Stretch.UniformToFill, AreTransportControlsEnabled = false };
+            screen.SetMediaPlayer(player);
+            surface.Children.Add(screen);
+        }
         Kit.Fades(surface, 400);
         preview.Started += () => App.OnUi(() => surface.Opacity = 1);
         // Where the words aren't, fading into the page.
@@ -369,7 +375,7 @@ sealed class LiveTvPage : Page
         if (p != null && tile?.Matchup == null)
         {
             var on = Follows(p.Title);
-            actions.Children.Add(Kit.Round(on ? Glyph.Check : Glyph.Add, on ? "Stop following" : "Follow this show", () => Follow(p.Title), on: on));
+            actions.Children.Add(Kit.Round(Glyph.Bell, on ? "Stop following" : "Follow this show", () => Follow(p.Title), on: on));
         }
         actions.Margin = new Thickness(0, 8, 0, 0);
         words.Children.Add(actions);
@@ -695,7 +701,7 @@ sealed class LiveTvPage : Page
         yield return Menu.Row(fav ? "Remove channel from favorites" : "Add channel to favorites", () => Favorite(c), glyph: fav ? Glyph.StarOn : Glyph.Star);
         if (string.IsNullOrEmpty(show)) yield break;
         var on = Follows(show);
-        yield return Menu.Row(on ? $"Stop following “{show}”" : $"Follow “{show}”", () => Follow(show), glyph: on ? Glyph.Check : Glyph.Add);
+        yield return Menu.Row(on ? $"Stop following “{show}”" : $"Follow “{show}”", () => Follow(show), glyph: Glyph.Bell);
     }
 
     /// A show's title as the server keys followed shows: lower case, words only.
@@ -742,7 +748,9 @@ sealed class LiveTvPage : Page
 /// server doesn't count it as watching.
 sealed class LivePreview(WrenTVApi api)
 {
-    public readonly MediaPlayer Player = MakePlayer();
+    /// None where Windows comes without its media features: then there's just
+    /// the artwork.
+    public readonly MediaPlayer? Player = MakePlayer();
     /// The picture started moving; raised off the UI thread.
     public event Action? Started;
     string? channelId;
@@ -751,12 +759,17 @@ sealed class LivePreview(WrenTVApi api)
     public string? ChannelId => channelId;
     int gen;
 
-    static MediaPlayer MakePlayer() => new() { IsMuted = true, AutoPlay = true };
+    static MediaPlayer? MakePlayer()
+    {
+        try { return new() { IsMuted = true, AutoPlay = true }; }
+        catch (Exception e) { Log.Write("live preview: " + e.Message); return null; }
+    }
 
     bool hooked;
 
     public async void Show(LiveChannel c, int delayMs = 900)
     {
+        if (Player == null) return;
         if (!hooked)
         {
             hooked = true;
@@ -788,7 +801,7 @@ sealed class LivePreview(WrenTVApi api)
     {
         gen++;
         channelId = null;
-        Player.Source = null;
+        if (Player != null) Player.Source = null;
         if (sessionId is { } sid) _ = api.StopSession(sid);
         sessionId = null;
     }
