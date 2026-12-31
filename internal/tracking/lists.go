@@ -40,7 +40,9 @@ type listState struct {
 	again bool
 	// emptied: the tracker's whole list was gone last time.
 	emptied bool
-	timer   *time.Timer
+	// failed counts the runs in a row that didn't get through.
+	failed int
+	timer  *time.Timer
 }
 
 func (s *Service) listState(k string) *listState { // s.mu held
@@ -58,6 +60,16 @@ func (s *Service) listsDue(k string, changed bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return changed || s.listState(k).again
+}
+
+// listsLeft says whether a sync cut short is worth carrying on with while
+// its user is away: a long list still coming in, or a few tries at a change
+// they made that didn't get through.
+func (s *Service) listsLeft(k string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.listState(k)
+	return l.again && l.failed < 3
 }
 
 // WatchlistChanged tells a user's trackers, shortly, that their watchlist
@@ -78,7 +90,7 @@ func (s *Service) WatchlistChanged(userID string) {
 			_ = safe.Call("watchlist sync", func() error {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 				defer cancel()
-				s.syncWatchlist(ctx, t, userID)
+				s.syncWatchlist(ctx, t, userID, justRead)
 				return nil
 			})
 		})
@@ -132,7 +144,8 @@ func passing(err error) bool {
 	case errors.As(err, &bc):
 		code = bc.Code
 	}
-	return code == 0 || code >= 500
+	// Simkl's daily limit runs out; the others' calls would only add to theirs.
+	return code == 0 || code >= 500 || (sk != nil && code == 429)
 }
 
 func (l listed) title() db.TitleRef {
@@ -147,8 +160,9 @@ func refs(ls []listed) []db.TitleRef {
 	return out
 }
 
-// syncWatchlist brings a user's watchlist and a tracker's into step.
-func (s *Service) syncWatchlist(ctx context.Context, t tracker, userID string) {
+// syncWatchlist brings a user's watchlist and a tracker's into step. A copy
+// of the tracker's list no older than age will do.
+func (s *Service) syncWatchlist(ctx context.Context, t tracker, userID string, age time.Duration) {
 	if !t.on() {
 		return
 	}
@@ -164,13 +178,16 @@ func (s *Service) syncWatchlist(ctx context.Context, t tracker, userID string) {
 	emptied := l.emptied
 	s.mu.Unlock()
 	for range 3 { // again at once if it changed meanwhile, within reason
-		more, empty, err := s.mergeWatchlist(ctx, t, userID, emptied)
+		more, empty, err := s.mergeWatchlist(ctx, t, userID, emptied, age)
 		if err != nil {
 			slog.Warn(t.id()+" watchlist", "user", userID, "err", err)
 			more = more || passing(err)
 		}
-		emptied = empty
+		emptied, age = empty, 0
 		s.mu.Lock()
+		if l.failed++; err == nil {
+			l.failed = 0
+		}
 		changed := l.again
 		l.again, l.emptied = more, empty
 		if !changed || err != nil || ctx.Err() != nil {
@@ -187,13 +204,28 @@ func (s *Service) syncWatchlist(ctx context.Context, t tracker, userID string) {
 
 // mergeWatchlist is one pass. more says it stopped at maxListAdds, and empty
 // that the tracker's list came back empty when it hadn't been.
-func (s *Service) mergeWatchlist(ctx context.Context, t tracker, userID string, emptied bool) (more, empty bool, err error) {
+func (s *Service) mergeWatchlist(ctx context.Context, t tracker, userID string, emptied bool, age time.Duration) (more, empty bool, err error) {
 	a, err := s.DB.GetTracker(ctx, t.id(), userID)
 	if err != nil || a == nil || !a.Watchlist {
 		return false, false, err
 	}
 	call := s.callFor(ctx, t, a)
-	there, err := t.watchlist(ctx, call)
+	var there []listed
+	var elsewhere func() ([]listed, error)
+	if e, ok := t.(interface {
+		elsewhere(ctx context.Context, call caller) ([]listed, error)
+	}); ok {
+		elsewhere = func() ([]listed, error) { return e.elsewhere(ctx, call) }
+	}
+	if l, ok := t.(lister); ok {
+		there, err = l.watchlist(ctx, call)
+	} else {
+		var lib *simklLibrary
+		if lib, _, _, err = s.readSimkl(ctx, userID, age, false); err == nil {
+			there = lib.watchlist()
+			elsewhere = func() ([]listed, error) { return lib.elsewhere(), nil }
+		}
+	}
 	if err != nil {
 		return false, false, err
 	}
@@ -286,11 +318,16 @@ func (s *Service) mergeWatchlist(ctx context.Context, t tracker, userID string, 
 			}
 		}
 	}
+	if _, ok := t.(simklTracker); ok && age > justRead && len(send)+len(drop) > 0 {
+		// Not by an old copy: what they've started there since would move, or
+		// lose its history.
+		return s.mergeWatchlist(ctx, t, userID, emptied, justRead)
+	}
 	added, more, err := s.addListedHere(ctx, t, userID, add)
 	if err != nil {
 		return more, false, err
 	}
-	if err := s.sendListed(ctx, t, userID, call, send, set); err != nil {
+	if err := s.sendListed(ctx, t, call, send, set, elsewhere); err != nil {
 		return more, false, err
 	}
 	if len(drop) > 0 {
@@ -311,15 +348,14 @@ func (s *Service) mergeWatchlist(ctx context.Context, t tracker, userID string, 
 	return more, false, nil
 }
 
-// sendListed adds titles from the list here to the tracker's.
-func (s *Service) sendListed(ctx context.Context, t tracker, userID string, call caller, send []db.SyncedTitle, set func(db.SyncedTitle, string) error) error {
+// sendListed adds titles from the list here to the tracker's, passing over
+// those that elsewhere, if set, says are in another of its lists.
+func (s *Service) sendListed(ctx context.Context, t tracker, call caller, send []db.SyncedTitle, set func(db.SyncedTitle, string) error, elsewhere func() ([]listed, error)) error {
 	if len(send) == 0 {
 		return nil
 	}
-	if e, ok := t.(interface {
-		elsewhere(ctx context.Context, call caller) ([]listed, error)
-	}); ok {
-		other, err := e.elsewhere(ctx, call)
+	if elsewhere != nil {
+		other, err := elsewhere()
 		if err != nil {
 			return err
 		}

@@ -76,6 +76,9 @@ func (d *DB) LinkTracker(ctx context.Context, tracker string, a *TrackerAccount)
 		VALUES (?,?,?,?,?,1,?,?) ON CONFLICT(user_id) DO UPDATE SET access_token=excluded.access_token, refresh_token=excluded.refresh_token,
 		expires_at=excluded.expires_at, username=excluded.username, linked_at=excluded.linked_at, account_ref=excluded.account_ref, history_sent=0`,
 		a.UserID, a.AccessToken, a.RefreshToken, a.ExpiresAt, a.Username, Now(), a.Ref)
+	if err == nil && tracker == Simkl {
+		_, err = d.ExecContext(ctx, `UPDATE simkl_accounts SET library='' WHERE user_id=?`, a.UserID)
+	}
 	return err
 }
 
@@ -116,6 +119,25 @@ const historySentSQL = `ALTER TABLE simkl_accounts ADD COLUMN history_sent INTEG
 ALTER TABLE trakt_accounts ADD COLUMN history_sent INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE mdblist_accounts ADD COLUMN history_sent INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE bingecat_accounts ADD COLUMN history_sent INTEGER NOT NULL DEFAULT 0;`
+
+// simklLibrarySQL: a copy of each linked account's Simkl lists, as JSON, and
+// how far it's up to date.
+const simklLibrarySQL = `ALTER TABLE simkl_accounts ADD COLUMN library TEXT NOT NULL DEFAULT '';`
+
+func (d *DB) SimklLibrary(ctx context.Context, userID string) (string, error) {
+	var l string
+	err := d.QueryRowContext(ctx, `SELECT library FROM simkl_accounts WHERE user_id=?`, userID).Scan(&l)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return l, err
+}
+
+// SetSimklLibrary stores it for the account linked at linkedAt.
+func (d *DB) SetSimklLibrary(ctx context.Context, userID string, linkedAt int64, library string) error {
+	_, err := d.ExecContext(ctx, `UPDATE simkl_accounts SET library=? WHERE user_id=? AND linked_at=?`, library, userID, linkedAt)
+	return err
+}
 
 // SetHistorySent notes that, for the account linked at linkedAt.
 func (d *DB) SetHistorySent(ctx context.Context, tracker, userID string, linkedAt int64) error {

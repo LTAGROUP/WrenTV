@@ -216,6 +216,9 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"user": userResponse{p.User, p.Role}, "libraryIds": p.LibraryIDs, "limits": s.limitsFor(p.User)}
 	if !byKey(r) {
 		out["profile"] = profileOf(p.User, p.User.ID)
+		if s.Tracking != nil {
+			s.Tracking.Visited(p.User.ID) // apps ask for this as they open
+		}
 	}
 	writeJSON(w, 200, out)
 }

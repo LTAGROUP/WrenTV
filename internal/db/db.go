@@ -553,6 +553,7 @@ var migrations = []string{
 	adultSQL,
 	viewerRequestsSQL,
 	historySentSQL,
+	simklLibrarySQL,
 }
 
 // fkOff lists migrations (1-based) that rebuild tables. They run with

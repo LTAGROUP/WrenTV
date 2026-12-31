@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -43,10 +44,54 @@ type Client struct {
 	HTTP         *http.Client
 	// Base overrides https://api.simkl.com (tests).
 	Base string
+	// WriteGap is kept between one user's writes.
+	WriteGap time.Duration
+
+	mu    sync.Mutex
+	lanes map[string]*lane
+}
+
+// lane is one user's calls. Simkl takes them one at a time, and one write a
+// second.
+type lane struct {
+	busy  chan struct{}
+	wrote time.Time
+	// refused is the answer until then, once Simkl said to stop.
+	refused error
+	until   time.Time
+}
+
+func (c *Client) lane(access string) *lane {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	l := c.lanes[access]
+	if l == nil {
+		if c.lanes == nil {
+			c.lanes = map[string]*lane{}
+		}
+		l = &lane{busy: make(chan struct{}, 1)}
+		c.lanes[access] = l
+	}
+	return l
+}
+
+// stop says how long a refused call means no more calls: a day's allowance
+// spent (Retry-After says when it's back), or the app held back.
+func stop(resp *http.Response, body string) time.Duration {
+	switch {
+	case resp.StatusCode == http.StatusPreconditionFailed:
+		return time.Hour
+	case resp.StatusCode == http.StatusTooManyRequests && strings.Contains(body, "limit_exceeded"):
+		if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
+			return time.Duration(min(n, 86400)) * time.Second
+		}
+		return time.Hour
+	}
+	return 0
 }
 
 func New(clientID func() string, version string) *Client {
-	return &Client{ClientID: clientID, AppVersion: version, HTTP: &http.Client{Timeout: 60 * time.Second}}
+	return &Client{ClientID: clientID, AppVersion: version, HTTP: &http.Client{Timeout: 60 * time.Second}, WriteGap: 1100 * time.Millisecond}
 }
 
 func (c *Client) Enabled() bool { return c != nil && c.ClientID != nil && c.ClientID() != "" }
@@ -270,9 +315,12 @@ type AllItems struct {
 	Anime  []ListItem `json:"anime"`
 }
 
-// AllItems lists one watchlist status of one type ("movies", "shows",
-// "anime"), with every watched episode and when it was watched.
-func (c *Client) AllItems(ctx context.Context, access, kind, status string) (AllItems, error) {
+// AllItems lists the titles in a user's lists, with every watched episode and
+// when it was watched: of one type ("movies", "shows", "anime") and one status,
+// or of all when those are empty. since, an activity time, asks for only the
+// titles changed after it. Check Activities first: Simkl suspends apps that
+// read this without a need to.
+func (c *Client) AllItems(ctx context.Context, access, kind, status, since string) (AllItems, error) {
 	var out AllItems
 	q := url.Values{}
 	if kind != "movies" {
@@ -280,7 +328,24 @@ func (c *Client) AllItems(ctx context.Context, access, kind, status string) (All
 		q.Set("episode_watched_at", "yes")
 		q.Set("include_all_episodes", "yes")
 	}
-	err := c.call(ctx, access, http.MethodGet, "/sync/all-items/"+kind+"/"+status, q, nil, &out)
+	if since != "" {
+		q.Set("date_from", since)
+	}
+	path := "/sync/all-items"
+	for _, p := range []string{kind, status} {
+		if p != "" {
+			path += "/" + p
+		}
+	}
+	err := c.call(ctx, access, http.MethodGet, path, q, nil, &out)
+	return out, err
+}
+
+// ItemIDs lists every title in a user's lists by its Simkl ID alone, to find
+// which have been removed.
+func (c *Client) ItemIDs(ctx context.Context, access string) (AllItems, error) {
+	var out AllItems
+	err := c.call(ctx, access, http.MethodGet, "/sync/all-items", url.Values{"extended": {"simkl_ids_only"}}, nil, &out)
 	return out, err
 }
 
@@ -328,21 +393,63 @@ func (p *Playback) SeasonEpisode() (int, int) {
 	return p.Episode.Season, max(p.Episode.Number, p.Episode.Episode)
 }
 
-// Playbacks lists the user's paused sessions that haven't since been watched.
-func (c *Client) Playbacks(ctx context.Context, access string) ([]Playback, error) {
+// Playbacks lists the user's paused sessions that haven't since been watched,
+// or those paused since a time.
+func (c *Client) Playbacks(ctx context.Context, access, since string) ([]Playback, error) {
 	var out []Playback
-	err := c.call(ctx, access, http.MethodGet, "/sync/playback", nil, nil, &out)
+	q := url.Values{}
+	if since != "" {
+		q.Set("date_from", since)
+	}
+	err := c.call(ctx, access, http.MethodGet, "/sync/playback", q, nil, &out)
 	return out, err
 }
 
-// LastActivity is when anything on the account last changed (watched,
-// rated, listed), as Simkl's activities report it.
-func (c *Client) LastActivity(ctx context.Context, access string) (string, error) {
-	var out struct {
-		All string `json:"all"`
+// Activity is when each part of an account last changed.
+type Activity struct {
+	All    string       `json:"all"`
+	Movies KindActivity `json:"movies"`
+	Shows  KindActivity `json:"tv_shows"`
+	Anime  KindActivity `json:"anime"`
+}
+
+type KindActivity struct {
+	Watching    string `json:"watching,omitempty"`
+	PlanToWatch string `json:"plantowatch,omitempty"`
+	Hold        string `json:"hold,omitempty"`
+	Completed   string `json:"completed,omitempty"`
+	Dropped     string `json:"dropped,omitempty"`
+	// NotInteresting is Dropped for apps with an older client ID.
+	NotInteresting string `json:"notinteresting,omitempty"`
+	Playback       string `json:"playback,omitempty"`
+	Removed        string `json:"removed_from_list,omitempty"`
+}
+
+// Lists is the times titles were last added to or changed in a list. Compare
+// it, Removed and Paused with an earlier Activity's.
+func (a Activity) Lists() [3]KindActivity {
+	k := [3]KindActivity{a.Movies, a.Shows, a.Anime}
+	for i := range k {
+		k[i].Playback, k[i].Removed = "", ""
 	}
+	return k
+}
+
+// Removed is when titles were last taken out of every list.
+func (a Activity) Removed() [3]string {
+	return [3]string{a.Movies.Removed, a.Shows.Removed, a.Anime.Removed}
+}
+
+// Paused is when a title was last paused, resumed or cleared.
+func (a Activity) Paused() [3]string {
+	return [3]string{a.Movies.Playback, a.Shows.Playback, a.Anime.Playback}
+}
+
+// Activities is the one thing to ask for to learn whether anything changed.
+func (c *Client) Activities(ctx context.Context, access string) (Activity, error) {
+	var out Activity
 	err := c.call(ctx, access, http.MethodGet, "/sync/activities", nil, nil, &out)
-	return out.All, err
+	return out, err
 }
 
 // Account returns the Simkl account's display name, and its number, which
@@ -392,6 +499,24 @@ func (c *Client) call(ctx context.Context, access, method, path string, q url.Va
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	l := c.lane(access)
+	select {
+	case l.busy <- struct{}{}:
+		defer func() { <-l.busy }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if time.Now().Before(l.until) {
+		return l.refused
+	}
+	if method == http.MethodPost {
+		select {
+		case <-time.After(c.WriteGap - time.Since(l.wrote)):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		defer func() { l.wrote = time.Now() }()
+	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return err
@@ -402,7 +527,11 @@ func (c *Client) call(ctx context.Context, access, method, path string, q url.Va
 	}
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &StatusError{Code: resp.StatusCode, Body: strings.TrimSpace(string(b))}
+		err := &StatusError{Code: resp.StatusCode, Body: strings.TrimSpace(string(b))}
+		if d := stop(resp, err.Body); d > 0 {
+			l.refused, l.until = err, time.Now().Add(d)
+		}
+		return err
 	}
 	if out == nil {
 		_, _ = io.Copy(io.Discard, resp.Body)
@@ -418,14 +547,6 @@ func firstOf(v ...string) string {
 		}
 	}
 	return ""
-}
-
-// Watchlist lists one watchlist status of one type ("movies", "shows",
-// "anime") without episodes.
-func (c *Client) Watchlist(ctx context.Context, access, kind, status string) (AllItems, error) {
-	var out AllItems
-	err := c.call(ctx, access, http.MethodGet, "/sync/all-items/"+kind+"/"+status, nil, nil, &out)
-	return out, err
 }
 
 // TrendingURL is where Simkl publishes its trending titles ("movies", "tv"

@@ -47,7 +47,7 @@ func TestSendsEarlierWatches(t *testing.T) {
 	}{
 		{db.Simkl, "/sync/history", `{"movies":[{"title":"Heat","year":1995,"ids":{"tmdb":"949"},"watched_at":"2023-11-14T22:13:20Z"}],"shows":[{"title":"Severance","year":2022,"ids":{"tmdb":"95396","imdb":"tt11280740"},"seasons":[{"number":1,"episodes":[{"number":2,"watched_at":"2023-11-14T22:13:20Z"}]}]}]}`,
 			map[string]string{"GET /sync/activities": `{"all":"x"}`, "GET /sync/playback": `[]`,
-				"GET /sync/all-items/shows/watching": `{"shows":[{"status":"watching","show":{"title":"Severance","year":2022,"ids":{"imdb":"tt11280740"}},"seasons":[{"number":1,"episodes":[{"number":1}]}]}]}`},
+				"GET /sync/all-items/shows": `{"shows":[{"status":"watching","show":{"title":"Severance","year":2022,"ids":{"imdb":"tt11280740"}},"seasons":[{"number":1,"episodes":[{"number":1}]}]}]}`},
 			func(s *Service, base string) { s.Simkl.Base = base }},
 		{db.Trakt, "/sync/history", `{"movies":[{"title":"Heat","year":1995,"ids":{"tmdb":949},"watched_at":"2023-11-14T22:13:20Z"}],"shows":[{"title":"Severance","year":2022,"ids":{"tmdb":95396,"imdb":"tt11280740"},"seasons":[{"number":1,"episodes":[{"number":2,"watched_at":"2023-11-14T22:13:20Z"}]}]}]}`,
 			map[string]string{"GET /sync/last_activities": `{"all":"x"}`, "GET /sync/watched/movies": `[]`, "GET /sync/playback": `[]`, "GET /sync/watchlist": `[]`,
@@ -78,25 +78,31 @@ func TestSendsEarlierWatches(t *testing.T) {
 			f := &fakeAPI{reply: c.reply, codes: map[string]int{"POST " + c.path: 503}}
 			c.use(s, f.serve(t))
 			link(t, d, u, c.tracker)
-			tr := s.tracker(c.tracker)
+			sync := func() {
+				if c.tracker == db.Simkl {
+					s.syncSimkl(ctx, u.ID, 0)
+				} else {
+					s.syncOne(ctx, s.tracker(c.tracker), u.ID)
+				}
+			}
 
 			// Sending what they watch is off: nothing goes.
 			d.SetTrackerScrobble(ctx, c.tracker, u.ID, false)
-			s.syncOne(ctx, tr, u.ID)
+			sync()
 			if n := len(sentTo(f, c.path)); n != 0 {
 				t.Fatalf("sent %d with sending off", n)
 			}
 			d.SetTrackerScrobble(ctx, c.tracker, u.ID, true)
 
 			// The tracker is down: it's tried again at the next sync.
-			s.syncOne(ctx, tr, u.ID)
+			sync()
 			if a, _ := d.GetTracker(ctx, c.tracker, u.ID); a.HistorySent {
 				t.Fatal("noted as sent though it failed")
 			}
 			f.mu.Lock()
 			f.codes, f.got = nil, nil
 			f.mu.Unlock()
-			s.syncOne(ctx, tr, u.ID)
+			sync()
 			got := sentTo(f, c.path)
 			if len(got) != 1 {
 				t.Fatalf("sent %v", got)
@@ -107,7 +113,7 @@ func TestSendsEarlierWatches(t *testing.T) {
 			s.mu.Lock()
 			s.synced = map[string]syncState{}
 			s.mu.Unlock()
-			s.syncOne(ctx, tr, u.ID)
+			sync()
 			if got := sentTo(f, c.path); len(got) != 1 {
 				t.Fatalf("sent again: %v", got)
 			}

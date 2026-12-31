@@ -124,17 +124,13 @@ func (s *Server) simklTitles(ctx context.Context, ref, userID string) (name stri
 		if err != nil {
 			return "", nil, err
 		}
-		for _, it := range l.Movies {
-			if it.Movie != nil {
-				add(it.Movie, "movie")
-			}
-		}
-		for _, it := range append(l.Shows, l.Anime...) {
-			switch {
-			case it.Show != nil:
-				add(it.Show, "show")
-			case it.Movie != nil:
-				add(it.Movie, "movie")
+		for _, t := range l {
+			if t.TMDBID > 0 {
+				mt := "show"
+				if t.Movie {
+					mt = "movie"
+				}
+				out = append(out, db.CollectionTitle{TMDBID: t.TMDBID, MediaType: mt, Title: t.Title, Year: t.Year})
 			}
 		}
 		label := map[string]string{"plantowatch": "Plan to Watch", "watching": "Watching", "completed": "Completed",

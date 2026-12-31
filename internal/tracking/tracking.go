@@ -71,7 +71,11 @@ type Service struct {
 	// a lock around swapping its tokens (linkKey).
 	lists    map[string]*listState
 	renewing map[string]*sync.Mutex
-	now      func() time.Time
+	// simkls guard each user's copy of their Simkl lists, and visits is when
+	// each last set off a check of it.
+	simkls map[string]*sync.Mutex
+	visits map[string]time.Time
+	now    func() time.Time
 	// pollEvery overrides the trackers' sign-in poll interval (tests).
 	pollEvery time.Duration
 }
@@ -79,7 +83,8 @@ type Service struct {
 func New(d *db.DB, sk *simkl.Client, hooks *webhook.Sender, server func() webhook.Server) *Service {
 	return &Service{DB: d, Simkl: sk, Hooks: hooks, Server: server, plays: map[string]*play{},
 		links: map[string]*pendingLink{}, imports: map[string]bool{}, queues: map[string]chan func(){}, synced: map[string]syncState{},
-		lists: map[string]*listState{}, renewing: map[string]*sync.Mutex{}, now: time.Now}
+		lists: map[string]*listState{}, renewing: map[string]*sync.Mutex{},
+		simkls: map[string]*sync.Mutex{}, visits: map[string]time.Time{}, now: time.Now}
 }
 
 // ApplyMarksOn marks titles watched elsewhere once they're added: after a
@@ -446,7 +451,7 @@ func (s *Service) enqueue(key string, fn func()) {
 	s.mu.Lock()
 	q := s.queues[key]
 	if q == nil {
-		q = make(chan func(), 32)
+		q = make(chan func(), 256)
 		s.queues[key] = q
 		safe.Go("tracker updates", func() {
 			for {

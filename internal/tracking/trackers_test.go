@@ -256,16 +256,23 @@ func TestRenewOnce(t *testing.T) {
 }
 
 func TestSimklWatchlistCalls(t *testing.T) {
-	s, _, _, _, _ := setup(t)
+	s, _, d, u, _ := setup(t)
+	link(t, d, u, db.Simkl)
 	f := &fakeAPI{reply: map[string]string{
-		"GET /sync/all-items/shows/plantowatch": `{"shows":[{"status":"plantowatch","added_to_watchlist_at":"2024-02-01T00:00:00Z","watched_episodes_count":0,"show":{"title":"A","ids":{"simkl":7,"tmdb":"70"}}},{"status":"plantowatch","watched_episodes_count":3,"show":{"title":"B","ids":{"simkl":8,"tmdb":"80"}}}]}`,
-		"GET /sync/all-items/anime/plantowatch": `{"anime":[{"status":"plantowatch","anime_type":"movie","show":{"title":"C","ids":{"simkl":9,"tmdb":"90"}}}]}`,
+		"GET /sync/activities":      `{"all":"x"}`,
+		"GET /sync/playback":        `[]`,
+		"GET /sync/all-items/shows": `{"shows":[{"status":"plantowatch","added_to_watchlist_at":"2024-02-01T00:00:00Z","watched_episodes_count":0,"show":{"title":"A","ids":{"simkl":7,"tmdb":"70"}}},{"status":"plantowatch","watched_episodes_count":3,"show":{"title":"B","ids":{"simkl":8,"tmdb":"80"}}}]}`,
+		"GET /sync/all-items/anime": `{"anime":[{"status":"plantowatch","anime_type":"movie","show":{"title":"C","ids":{"simkl":9,"tmdb":"90"}}}]}`,
 	}}
 	s.Simkl.Base = f.serve(t)
 	tr := simklTracker{s.Simkl}
 	call := func(fn func(string) error) error { return fn("tok") }
-	l, err := tr.watchlist(context.Background(), call)
-	if err != nil || len(l) != 3 || l[0].own != "7" || !l[1].started || l[2].kind != "movie" {
+	lib, _, _, err := s.readSimkl(context.Background(), u.ID, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := lib.watchlist()
+	if err != nil || len(l) != 3 || l[0].own != "7" || !l[1].started || l[2].kind != "movie" || len(lib.elsewhere()) != 0 {
 		t.Fatalf("%+v %v", l, err)
 	}
 	if err := tr.dropListed(context.Background(), call, l); err != nil {

@@ -30,17 +30,26 @@ type tracker interface {
 	// username is the account's name, and an ID that is only theirs if known.
 	username(ctx context.Context, access string) (name, ref string, err error)
 	rejected(err error) bool
-	history(ctx context.Context, call caller) (history, error)
 	// addHistory adds plays, each with its date.
 	addHistory(ctx context.Context, call caller, h history) error
-	paused(ctx context.Context, call caller) ([]pausedTitle, error)
-	// activity is when the account last changed ("" if unknown).
-	activity(ctx context.Context, call caller) (string, error)
-	watchlist(ctx context.Context, call caller) ([]listed, error)
 	// addListed and dropListed change the tracker's watchlist. dropListed
 	// passes over titles that can't be taken off without losing history.
 	addListed(ctx context.Context, call caller, ts []db.TitleRef) error
 	dropListed(ctx context.Context, call caller, ts []listed) error
+}
+
+// reader is a tracker that is read as it is each time. Simkl isn't one; see
+// simkl_library.go.
+type reader interface {
+	history(ctx context.Context, call caller) (history, error)
+	paused(ctx context.Context, call caller) ([]pausedTitle, error)
+	// activity is when the account last changed ("" if unknown).
+	activity(ctx context.Context, call caller) (string, error)
+}
+
+// lister is a tracker whose watchlist is read as it is each time.
+type lister interface {
+	watchlist(ctx context.Context, call caller) ([]listed, error)
 }
 
 // listed is a title on a tracker's watchlist.
@@ -349,7 +358,7 @@ func (s *Service) renew(ctx context.Context, t tracker, a *db.TrackerAccount) er
 func (s *Service) withAccount(trackerID, userID string, fn func(ctx context.Context, access string) error) {
 	t := s.tracker(trackerID)
 	s.enqueue(linkKey(trackerID, userID), func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		a, err := s.DB.GetTracker(ctx, trackerID, userID)
 		if err != nil || a == nil || !a.Scrobble {
@@ -410,7 +419,7 @@ func (s *Service) ImportFrom(trackerID, userID string) bool {
 			slog.Info(trackerID+" import", "user", userID, "movies", movies, "episodes", eps)
 		}
 		_ = s.DB.SetTrackerImport(context.Background(), trackerID, userID, status, movies, eps)
-		s.syncWatchlist(ctx, s.tracker(trackerID), userID)
+		s.syncWatchlist(ctx, s.tracker(trackerID), userID, justRead)
 	})
 	return true
 }
@@ -544,16 +553,21 @@ func (r *importRun) episodeIDs(ctx context.Context, showID string) (map[[2]int]s
 }
 
 func (s *Service) runImport(ctx context.Context, t tracker, userID string) (movies, episodes int, err error) {
+	rd, ok := t.(reader)
+	if !ok {
+		_, movies, episodes, err = s.readSimkl(ctx, userID, 0, true)
+		return movies, episodes, err
+	}
 	r, err := s.newRun(ctx, t, userID)
 	if err != nil {
 		return 0, 0, err
 	}
-	if movies, episodes, err = r.history(ctx); err != nil {
+	if movies, episodes, err = r.history(ctx, rd); err != nil {
 		return movies, episodes, err
 	}
 	// Where the user paused, for Continue Watching. A failure here doesn't
 	// fail the import.
-	paused, err := t.paused(ctx, r.call)
+	paused, err := rd.paused(ctx, r.call)
 	if err != nil {
 		slog.Warn(t.id()+" playback import", "user", userID, "err", err)
 		return movies, episodes, nil
@@ -562,21 +576,27 @@ func (s *Service) runImport(ctx context.Context, t tracker, userID string) (movi
 }
 
 // history marks what the user watched on the tracker.
-func (r *importRun) history(ctx context.Context) (movies, episodes int, err error) {
-	s, t, userID := r.s, r.t, r.userID
-	m, err := r.matcher(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
+func (r *importRun) history(ctx context.Context, rd reader) (movies, episodes int, err error) {
 	// Read before the tracker's, so what's finished meanwhile, and sent as it
 	// is, isn't sent again.
 	var here history
 	if r.unsent {
-		if here, err = s.watchedHere(ctx, userID); err != nil {
+		if here, err = r.s.watchedHere(ctx, r.userID); err != nil {
 			return 0, 0, err
 		}
 	}
-	h, err := t.history(ctx, r.call)
+	h, err := rd.history(ctx, r.call)
+	if err != nil {
+		return 0, 0, err
+	}
+	return r.take(ctx, here, h)
+}
+
+// take marks what a tracker says was watched, then sends it what of here it
+// lacks if that is still to be done.
+func (r *importRun) take(ctx context.Context, here, h history) (movies, episodes int, err error) {
+	s, t, userID := r.s, r.t, r.userID
+	m, err := r.matcher(ctx)
 	if err != nil {
 		return 0, 0, err
 	}

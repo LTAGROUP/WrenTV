@@ -88,7 +88,7 @@ func newListRig(t *testing.T) *listRig {
 	return &listRig{t, s, d, u, items, &memTracker{simklTracker: simklTracker{s.Simkl}}}
 }
 
-func (r *listRig) sync() { r.s.syncWatchlist(context.Background(), r.m, r.u.ID) }
+func (r *listRig) sync() { r.s.syncWatchlist(context.Background(), r.m, r.u.ID, 0) }
 
 func (r *listRig) set(item string, on bool) {
 	r.t.Helper()

@@ -1,6 +1,7 @@
 package tracking
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,6 +32,18 @@ type fakeSimkl struct {
 	playback  string
 	activity  string
 	histories int
+	// paused and removed are its times for those; delta is what a read of
+	// changes gives, ids every title's ID, and reads what was read, in order.
+	paused, removed, delta, ids string
+	reads                       []string
+}
+
+func (f *fakeSimkl) took() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := strings.Join(f.reads, ", ")
+	f.reads = nil
+	return s
 }
 
 func (f *fakeSimkl) handler(t *testing.T) http.HandlerFunc {
@@ -63,18 +76,36 @@ func (f *fakeSimkl) handler(t *testing.T) http.HandlerFunc {
 			io.WriteString(w, `{"user":{"name":"sam"}}`)
 			return
 		case "/sync/activities":
-			json.NewEncoder(w).Encode(map[string]string{"all": f.activity})
+			f.reads = append(f.reads, "activities")
+			at := cmp.Or(f.activity, "2024-04-01T00:00:00Z")
+			lists := map[string]string{"all": at, "watching": at, "playback": cmp.Or(f.paused, at), "removed_from_list": f.removed}
+			json.NewEncoder(w).Encode(map[string]any{"all": max(at, f.paused, f.removed), "tv_shows": lists})
 			return
-		case "/sync/all-items/movies/completed":
+		case "/sync/all-items":
+			f.reads = append(f.reads, "items "+r.URL.Query().Get("date_from")+r.URL.Query().Get("extended"))
+			if r.URL.Query().Get("date_from") == "" {
+				io.WriteString(w, f.ids)
+				return
+			}
+			io.WriteString(w, cmp.Or(f.delta, "{}"))
+			return
+		case "/sync/all-items/movies":
+			f.reads = append(f.reads, "all")
 			f.histories++
 			io.WriteString(w, `{"movies":[{"status":"completed","last_watched_at":"2024-01-02T03:04:05Z","movie":{"title":"Heat","year":1995,"ids":{"simkl":1,"tmdb":"949"}}},
 				{"status":"completed","movie":{"title":"Not Here","year":2001,"ids":{"tmdb":"5"}}}]}`)
 			return
-		case "/sync/all-items/shows/watching":
+		case "/sync/all-items/shows":
 			io.WriteString(w, `{"shows":[{"status":"watching","show":{"title":"Severance","year":2022,"ids":{"imdb":"tt11280740"}},
-				"seasons":[{"number":1,"episodes":[{"number":1,"watched_at":"2024-02-01T00:00:00Z"},{"number":2}]}]}]}`)
+				"seasons":[{"number":1,"episodes":[{"number":1,"watched_at":"2024-02-01T00:00:00Z"},{"number":2}]}]},
+				{"status":"completed","last_watched_at":"2024-04-01T00:00:00Z","show":{"title":"Elsewhere","year":2010,"ids":{"tmdb":"777"}},
+				"seasons":[{"number":1,"episodes":[{"number":1,"watched_at":"2024-03-30T00:00:00Z"},{"number":2,"watched_at":"2024-04-01T00:00:00Z"}]}]}]}`)
+			return
+		case "/sync/all-items/anime":
+			io.WriteString(w, `{}`)
 			return
 		case "/sync/playback":
+			f.reads = append(f.reads, "playback")
 			if f.playback != "" {
 				io.WriteString(w, f.playback)
 				return
@@ -84,14 +115,6 @@ func (f *fakeSimkl) handler(t *testing.T) http.HandlerFunc {
 				{"progress":25,"paused_at":"2024-03-02T00:00:00Z","type":"movie","movie":{"title":"Not Here","year":2001,"ids":{"tmdb":"5"}}},
 				{"progress":50,"paused_at":"2024-03-03T00:00:00Z","type":"episode","episode":{"season":2,"episode":4},
 				"show":{"title":"Far Away","year":2015,"ids":{"tmdb":"888"}}}]`)
-			return
-		case "/sync/all-items/shows/completed":
-			io.WriteString(w, `{"shows":[{"status":"completed","last_watched_at":"2024-04-01T00:00:00Z","show":{"title":"Elsewhere","year":2010,"ids":{"tmdb":"777"}},
-				"seasons":[{"number":1,"episodes":[{"number":1,"watched_at":"2024-03-30T00:00:00Z"},{"number":2,"watched_at":"2024-04-01T00:00:00Z"}]}]}]}`)
-			return
-		case "/sync/all-items/shows/hold", "/sync/all-items/shows/dropped",
-			"/sync/all-items/anime/watching", "/sync/all-items/anime/completed", "/sync/all-items/anime/hold", "/sync/all-items/anime/dropped":
-			io.WriteString(w, `{}`)
 			return
 		}
 		f.calls = append(f.calls, c)
@@ -141,7 +164,7 @@ func setup(t *testing.T) (*Service, *fakeSimkl, *db.DB, *db.User, map[string]*db
 	srv := httptest.NewServer(f.handler(t))
 	t.Cleanup(srv.Close)
 	sk := simkl.New(func() string { return "cid" }, "v1.2")
-	sk.Base = srv.URL
+	sk.Base, sk.WriteGap = srv.URL, 0
 	s := New(d, sk, nil, nil)
 	s.pollEvery = 10 * time.Millisecond
 	return s, f, d, u, items
@@ -371,31 +394,18 @@ func TestSyncBringsInLaterPauses(t *testing.T) {
 		a, _ := d.GetSimkl(ctx, u.ID)
 		return a != nil && a.ImportStatus == "done" && idle(s)
 	})
-	sk := simklTracker{s.Simkl}
-	f.mu.Lock()
-	f.activity = "2024-05-01T00:00:00Z"
-	f.mu.Unlock()
-	s.syncOne(ctx, sk, u.ID)
+	f.took()
 	// Another app got further into episode 3 later on.
 	f.mu.Lock()
+	f.paused = "2024-05-02T00:00:00Z"
 	f.playback = `[{"progress":60,"paused_at":"2024-05-02T00:00:00Z","type":"episode","episode":{"season":1,"episode":3},
 		"show":{"title":"Severance","year":2022,"ids":{"imdb":"tt11280740"}}}]`
-	before := f.histories
 	f.mu.Unlock()
-	s.syncOne(ctx, sk, u.ID)
+	s.syncSimkl(ctx, u.ID, 0)
 	if ws, _ := d.GetWatchState(ctx, u.ID, items["e3"].ID); ws == nil || ws.Position != 1800 {
 		t.Fatalf("e3 after sync %+v", ws)
 	}
-	f.mu.Lock()
-	if f.histories != before {
-		t.Errorf("history read again with no new activity")
-	}
-	f.activity = "2024-05-03T00:00:00Z"
-	f.mu.Unlock()
-	s.syncOne(ctx, sk, u.ID)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.histories != before+1 {
-		t.Errorf("history not read after new activity (%d reads)", f.histories-before)
+	if got := f.took(); got != "activities, playback" {
+		t.Errorf("read %s", got)
 	}
 }
