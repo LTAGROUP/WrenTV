@@ -317,7 +317,10 @@ fun ListRow(
 /** An on/off row. */
 @Composable
 fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, detail: String? = null, enabled: Boolean = true) =
-    ListRow(title, { onChange(!checked) }, modifier, detail, enabled = enabled, trailing = { EmberSwitch(checked) })
+    ListRow(title, { onChange(!checked) }, modifier, detail, enabled = enabled, trailing = { focused ->
+        // An off switch's own track is cream, which the focused row's cream would hide.
+        Box(if (focused && !checked) Modifier.background(Wren.ink.copy(alpha = 0.35f), CircleShape) else Modifier) { EmberSwitch(checked) }
+    })
 
 /** A row whose choices open in a menu beside its value. */
 @Composable

@@ -48,6 +48,11 @@ class AppState(private val context: Context) {
     var hdrMode: String
         get() = hdrModeValue
         set(v) { hdrModeValue = v; store.setString("hdrMode", v) }
+    /** Whether Wren TV's own screensaver comes up when idle, kept on this TV. Off leaves it to the TV's. */
+    private var screensaverOnValue by mutableStateOf(store.bool("screensaverOn", true))
+    var screensaverOn: Boolean
+        get() = screensaverOnValue
+        set(v) { screensaverOnValue = v; store.setBool("screensaverOn", v) }
     /** What the screensaver shows: "auto" (the library's highlights), "collection:<id>" or "clock". Kept on this TV. */
     private var screensaverValue by mutableStateOf(store.string("screensaver", "auto"))
     var screensaver: String

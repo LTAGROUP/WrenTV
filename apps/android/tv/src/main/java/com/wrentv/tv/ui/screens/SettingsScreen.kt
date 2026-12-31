@@ -279,7 +279,8 @@ private fun ThisTvPart() {
         ToggleRow("Theme music", state.themeMusic, { state.themeMusic = it }, Modifier.rememberFocus("set:theme"), "Plays a show’s theme on its page")
     }
     FormSection("Screensaver", "Everything here is kept on this TV." + if (Updater.enabled) "" else " Wren TV for Android TV ${Updater.version}") {
-        PickRow("Show", screensaverChoices(collections.value), state.screensaver, { state.screensaver = it }, Modifier.rememberFocus("set:screensaver"), "Artwork that drifts past with the time, after a few idle minutes")
+        ToggleRow("Screensaver", state.screensaverOn, { state.screensaverOn = it }, Modifier.rememberFocus("set:screensaver-on"), "Starts after a few idle minutes. Your TV’s own screensaver isn’t affected")
+        PickRow("Show", screensaverChoices(collections.value), state.screensaver, { state.screensaver = it }, Modifier.rememberFocus("set:screensaver"), "Artwork that drifts past with the time", state.screensaverOn)
     }
     if (Updater.enabled) FormSection("Updates", "Wren TV for Android TV ${Updater.version}") {
         val u = Updater.offer

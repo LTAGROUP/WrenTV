@@ -277,7 +277,7 @@ private fun Main(state: AppState, nav: Navigator) {
                         .graphicsLayer { alpha = shown; translationY = -(1 - shown) * size.height / 2 },
                 ) { TopMenu(state, nav, page) }
             }
-            Screensaver(allowed = route !is Route.Player && route !is Route.LivePlayer && route !is Route.Trailer)
+            Screensaver(allowed = state.screensaverOn && route !is Route.Player && route !is Route.LivePlayer && route !is Route.Trailer)
         }
     }
 }
