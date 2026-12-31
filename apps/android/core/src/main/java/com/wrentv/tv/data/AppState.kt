@@ -206,6 +206,7 @@ class AppState(private val context: Context) {
         // It may be a late answer about whoever was here before, so ask again.
         WrenTVApi.onProfileGone = { scope.launch { if (user != null) refreshStatus() } }
         com.wrentv.tv.ui.SubtitleLook.load(context)
+        com.wrentv.tv.update.Updater.busy = { downloads.anyActive }
         scope.launch { Monsters.use(withContext(Dispatchers.Default) { Monsters.read(context) }) }
         scope.launch { restore() }
         watchNetwork(context)

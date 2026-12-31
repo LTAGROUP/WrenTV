@@ -93,6 +93,7 @@ import com.wrentv.tv.ui.ViewerFace
 import com.wrentv.tv.ui.ViewerLanguages
 import com.wrentv.tv.ui.Words
 import com.wrentv.tv.ui.Wren
+import com.wrentv.tv.update.Updater
 import com.wrentv.tv.ui.formatBytes
 import com.wrentv.tv.ui.rememberFocus
 import com.wrentv.tv.ui.rememberLoaded
@@ -268,7 +269,6 @@ private fun ThisTvPart() {
     val state = LocalAppState.current
     val context = LocalContext.current
     val detected = remember { DeviceCaps.displayHdr(context).first }
-    val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "" }
     val collections = rememberLoaded<List<WrenCollection>>("collections:null") { state.api?.collections(null) }
     FormSection("Picture") {
         PickRow("HDR", hdrModes, state.hdrMode, { state.hdrMode = it }, Modifier.rememberFocus("set:hdr"),
@@ -278,8 +278,17 @@ private fun ThisTvPart() {
         ToggleRow("Interface sounds", state.uiSounds, { state.uiSounds = it }, Modifier.rememberFocus("set:sounds"), "A click as you move around")
         ToggleRow("Theme music", state.themeMusic, { state.themeMusic = it }, Modifier.rememberFocus("set:theme"), "Plays a show’s theme on its page")
     }
-    FormSection("Screensaver", "Everything here is kept on this TV. Wren TV for Android TV $version") {
+    FormSection("Screensaver", "Everything here is kept on this TV." + if (Updater.enabled) "" else " Wren TV for Android TV ${Updater.version}") {
         PickRow("Show", screensaverChoices(collections.value), state.screensaver, { state.screensaver = it }, Modifier.rememberFocus("set:screensaver"), "Artwork that drifts past with the time, after a few idle minutes")
+    }
+    if (Updater.enabled) FormSection("Updates", "Wren TV for Android TV ${Updater.version}") {
+        val u = Updater.offer
+        val p = Updater.progress
+        if (u != null) ListRow("Update to ${u.version}", { Updater.install() }, Modifier.rememberFocus("set:update"),
+            Updater.problem ?: if (p != null) "Downloading… ${(p * 100).toInt()}%" else if (Updater.needsAllowing) "Android will ask you to let Wren TV install apps first" else "You stay signed in")
+        else ListRow("Check for updates", { Updater.checkNow() }, Modifier.rememberFocus("set:update"),
+            Updater.problem ?: if (Updater.checking) "Checking…" else if (Updater.checked) "You have the latest version" else "Looks for a new version each time it opens")
+        if (Updater.canBeAutomatic) ToggleRow("Update automatically", Updater.automatic, { Updater.automatic = it }, Modifier.rememberFocus("set:auto-update"), "After the first update, new versions go in by themselves while you’re not using the app")
     }
 }
 

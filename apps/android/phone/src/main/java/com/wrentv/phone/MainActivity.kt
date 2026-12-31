@@ -17,6 +17,7 @@ import com.wrentv.phone.ui.WrenApp
 import com.wrentv.tv.data.AppState
 import com.wrentv.tv.data.LocalNetwork
 import com.wrentv.tv.data.Client
+import com.wrentv.tv.update.Updater
 import kotlinx.coroutines.launch
 import okio.Path.Companion.toOkioPath
 
@@ -30,6 +31,7 @@ class WrenApplication : Application(), SingletonImageLoader.Factory {
         Client.platform = "android"
         Client.fallbackDevice = "Android"
         Client.isTv = false
+        Updater.start(this)
     }
 
     override fun newImageLoader(context: android.content.Context): ImageLoader = ImageLoader.Builder(context)
@@ -50,6 +52,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         LocalNetwork.attach(this)
         setContent { WrenApp(state) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Updater.opened()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Updater.left()
     }
 
     override fun onUserLeaveHint() {

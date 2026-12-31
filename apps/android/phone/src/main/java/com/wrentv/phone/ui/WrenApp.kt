@@ -65,6 +65,8 @@ import com.wrentv.tv.ui.ProfileLayer
 import com.wrentv.tv.ui.Symbol
 import com.wrentv.tv.ui.Words
 import com.wrentv.tv.ui.WrenEasing
+import com.wrentv.tv.ui.Capsule
+import com.wrentv.tv.update.Updater
 
 @Composable
 fun WrenApp(state: AppState) {
@@ -87,10 +89,30 @@ fun WrenApp(state: AppState) {
                 nav.playing?.let { key(it) { PlayerScreen(it) } }
                 nav.live?.let { LivePlayerScreen(it) }
                 nav.collecting?.let { CollectSheet(it) { nav.collecting = null } }
+                // On Home or signing in, with nothing playing. An app too old to sign in can still be updated.
+                AskToUpdate(!state.restoring && state.profiles.waiting == null && state.profiles.page == null && !state.isKids && nav.playing == null && nav.live == null && nav.collecting == null &&
+                    (state.user == null || nav.tab == Tab.Home && nav.stack().isEmpty() && nav.search.isEmpty()))
                 ProfileLayer(state, notices::show)
                 notices.Host()
             }
         }
+    }
+}
+
+/** Offers a new version of the app. */
+@Composable
+private fun AskToUpdate(quietMoment: Boolean) {
+    val u = Updater.offer
+    if (u == null || !quietMoment || !Updater.asks) return
+    val p = Updater.progress
+    Sheet({ if (p == null) Updater.putOff() }, "Wren TV ${u.version} is ready", whole = true) {
+        Words(
+            Updater.problem ?: if (Updater.needsAllowing) "Android will ask you to let Wren TV install apps. Turn that on once, then choose Update. You stay signed in."
+            else "You have ${Updater.version}. Updating takes a moment, and you stay signed in.",
+            15.sp, Modifier.padding(start = 10.dp, end = 10.dp, bottom = 18.dp), color = Wren.secondary,
+        )
+        Capsule(if (p != null) "Downloading… ${(p * 100).toInt()}%" else if (Updater.problem != null) "Try again" else "Update", { Updater.install() }, primary = true, wide = true)
+        Capsule("Later", { Updater.putOff() }, Modifier.padding(top = 10.dp), enabled = p == null, wide = true)
     }
 }
 

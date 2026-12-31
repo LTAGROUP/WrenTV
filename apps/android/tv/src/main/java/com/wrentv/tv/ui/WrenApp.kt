@@ -37,8 +37,11 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.wrentv.tv.data.AppState
 import com.wrentv.tv.data.WatchNext
+import com.wrentv.tv.data.isKids
+import com.wrentv.tv.update.Updater
 import kotlinx.coroutines.launch
 import com.wrentv.tv.player.LivePlayerScreen
 import com.wrentv.tv.player.PlayerScreen
@@ -139,6 +142,8 @@ private fun SignedOut(nav: Navigator) {
             else -> ConnectScreen()
         }
     }
+    // An app too old to sign in can still be updated.
+    AskToUpdate(route == null)
 }
 
 /**
@@ -199,6 +204,28 @@ private fun ExitOnDoubleBack(nav: Navigator) {
     }
 }
 
+/** Offers a new version of the app, on Home only: it never comes up over a title or while something plays. */
+@Composable
+private fun AskToUpdate(quietMoment: Boolean) {
+    val u = Updater.offer
+    if (u == null || !quietMoment || !Updater.asks) return
+    val p = Updater.progress
+    Panel({ if (p == null) Updater.putOff() }, "Wren TV ${u.version} is ready", width = 600.dp) {
+        val first = remember { FocusRequester() }
+        LaunchedEffect(Unit) { awaitFrame(); runCatching { first.requestFocus() } }
+        Words(
+            Updater.problem ?: if (Updater.needsAllowing) "Android will ask you to let Wren TV install apps. Turn that on once, then choose Update. You stay signed in."
+            else "This TV has ${Updater.version}. Updating takes a moment, and you stay signed in.",
+            16.sp, Modifier.padding(bottom = 22.dp), color = Wren.secondary,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            // Stays put while it downloads, so the remote keeps its place.
+            PillButton(if (p != null) "Downloading… ${(p * 100).toInt()}%" else if (Updater.problem != null) "Try again" else "Update", { Updater.install() }, Modifier.focusRequester(first), primary = true)
+            if (p == null) PillButton("Later", { Updater.putOff() })
+        }
+    }
+}
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -215,6 +242,7 @@ private fun Main(state: AppState, nav: Navigator) {
     BackHandler(enabled = nav.stack.isNotEmpty() || nav.tab != Route.Home) { nav.back() }
     ExitOnDoubleBack(nav)
     OpenLinks(state, nav)
+    AskToUpdate(nav.atTop && nav.tab == Route.Home && state.link == null && state.profiles.page == null && !state.isKids)
     // A new page starts with the bar showing.
     LaunchedEffect(route) { bar.atTop = true }
     // Pages without a default focus (or still loading) would leave the first

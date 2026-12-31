@@ -72,6 +72,9 @@ class DownloadManager(context: Context, private val scope: CoroutineScope) {
     var viewer by mutableStateOf(store.getString(VIEWER_KEY, null)?.let { runCatching { json.decodeFromString<DownloadViewer>(it) }.getOrNull() })
         private set
 
+    /** Something is being saved, for this viewer or another. */
+    val anyActive: Boolean get() = all.any { it.active }
+
     /** The viewer's downloads, each at the place they left it. */
     val items: List<OfflineItem> get() = viewer?.let { v -> all.mapNotNull { it.seenBy(v) } } ?: all
 

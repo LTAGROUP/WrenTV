@@ -21,12 +21,18 @@ import com.wrentv.tv.player.ThemeMusic
 import com.wrentv.tv.ui.Idle
 import com.wrentv.tv.ui.UiSounds
 import com.wrentv.tv.ui.WrenApp
+import com.wrentv.tv.update.Updater
 import kotlinx.coroutines.launch
 import okio.Path.Companion.toOkioPath
 
 class WrenTVApplication : Application(), SingletonImageLoader.Factory {
     /** One per process, so playback, downloads and sign-in outlive the activity. */
     val state: AppState by lazy { AppState(this).also { it.onSignOut = { c -> WatchNext.clear(c) } } }
+
+    override fun onCreate() {
+        super.onCreate()
+        Updater.start(this)
+    }
 
     override fun newImageLoader(context: android.content.Context): ImageLoader = ImageLoader.Builder(context)
         .crossfade(true)
@@ -103,11 +109,13 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         ThemeMusic.stop()
         state.wentAway()
+        Updater.left()
     }
 
     override fun onStart() {
         super.onStart()
         state.cameBack()
+        Updater.opened()
     }
 
     override fun onResume() {

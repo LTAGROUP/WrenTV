@@ -90,6 +90,7 @@ import com.wrentv.tv.ui.ViewerFace
 import com.wrentv.tv.ui.Words
 import com.wrentv.tv.ui.WrenField
 import com.wrentv.tv.ui.formatBytes
+import com.wrentv.tv.update.Updater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -264,6 +265,16 @@ fun PreferencesScreen() {
                         LinkRow("Downloads", detail = state.downloads.usedBytes.let { if (it > 0) formatBytes(it) else "None" }) { nav.open(Tab.Downloads) }
                         CardRow("Sign out", onClick = { signingOut = true }, danger = true, line = true)
                         if (state.account != null) CardRow("Delete account", onClick = { deleting = true }, danger = true, line = true)
+                    }
+                }
+                if (Updater.enabled) part(null) {
+                    RowCard(title = "Updates", note = "Wren TV for Android ${Updater.version}") {
+                        val u = Updater.offer
+                        val down = Updater.progress
+                        if (u != null) CardRow("Update to ${u.version}", Updater.problem ?: if (Updater.needsAllowing) "Android will ask you to let Wren TV install apps first" else "You stay signed in") {
+                            Capsule(if (down != null) "${(down * 100).toInt()}%" else "Update", { Updater.install() }, primary = true, height = 36.dp)
+                        } else CardRow("Check for updates", Updater.problem ?: if (Updater.checking) "Checking…" else if (Updater.checked) "You have the latest version" else "Looks for a new version each time it opens", onClick = { Updater.checkNow() })
+                        if (Updater.canBeAutomatic) SwitchRow("Update automatically", Updater.automatic, "After the first update, new versions go in by themselves while you’re not using the app", line = true) { Updater.automatic = it }
                     }
                 }
                 part(null) {
