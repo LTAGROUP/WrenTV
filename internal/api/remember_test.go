@@ -241,6 +241,34 @@ func TestSlowRememberedSourceGivesWay(t *testing.T) {
 	}
 }
 
+// The one played last time is known already, so nothing is left to read of it
+// first: opening it is what gets stuck then.
+func TestSlowKnownSourceGivesWay(t *testing.T) {
+	if prepPatience > 10*time.Second {
+		t.Fatalf("a viewer waits %v on one source", prepPatience)
+	}
+	defer func(d time.Duration) { prepPatience = d }(prepPatience)
+	prepPatience = 200 * time.Millisecond
+	o := newPlayHarness(t)
+	it := o.movie("Heat", "")
+	f := o.linked(it, o.slowSource()+"/film.mkv")
+	library.ApplyProbe(f, &media.Info{Container: "mp4", Duration: 6000,
+		Video: []media.Stream{{Codec: "h264", Width: 3840, Height: 2160}}, Audio: []media.Stream{{Codec: "aac", Channels: 2}}})
+	if err := o.d.UpdateFileProbe(context.Background(), f); err != nil {
+		t.Fatal(err)
+	}
+	ask := map[string]any{"caps": mpvCaps["caps"], "fileId": f.ID}
+	began := time.Now()
+	o.want(202, o.viewer, "POST", "/api/items/"+it.ID+"/play", ask)
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("waited %v on it", took)
+	}
+	var r playResponse
+	if err := json.Unmarshal(o.want(200, o.viewer, "POST", "/api/items/"+it.ID+"/play", ask), &r); err != nil || r.FileID == f.ID {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
+
 // Players ask for as long as they're told to, so it's the server that stops.
 func TestPlayGivesUpInTheEnd(t *testing.T) {
 	defer func(a, b time.Duration) { prepPatience, playPatience = a, b }(prepPatience, playPatience)

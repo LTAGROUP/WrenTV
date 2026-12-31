@@ -26,13 +26,14 @@ var preps = struct {
 type prep struct {
 	done chan struct{}
 	at   time.Time
+	stop context.CancelFunc
 }
 
 var (
-	// prepPatience is how long one version may take to get ready before a
-	// title's others are tried: a source can open and then hardly send
+	// prepPatience is how long one version may take to get ready and open
+	// before a title's others are tried: a source can open and then hardly send
 	// anything, and the version that's remembered would be waited on forever.
-	prepPatience = 30 * time.Second
+	prepPatience = 10 * time.Second
 	// playPatience is how long a play may be told to ask again in all.
 	// Players ask for as long as they're told to, so the server gives up.
 	playPatience = 3*time.Minute + 30*time.Second
@@ -73,7 +74,8 @@ func (s *Server) prepping(f *db.MediaFile, caps media.ClientCaps) *prep {
 		return p
 	}
 	done := make(chan struct{})
-	p := &prep{done: done, at: time.Now()}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	p := &prep{done: done, at: time.Now(), stop: cancel}
 	preps.m[f.ID] = p
 	fc := *f
 	safe.Go("stream prepare", func() {
@@ -87,7 +89,6 @@ func (s *Server) prepping(f *db.MediaFile, caps media.ClientCaps) *prep {
 			})
 		}
 		defer finish()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		src, err := s.openSource(ctx, &fc)
 		if err != nil {

@@ -324,22 +324,29 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	if req.Retry && f.StreamID != "" && s.Streaming != nil {
 		s.Streaming.Invalidate(f.StreamID)
 	}
+	// One that's too slow, to get ready or to open, is passed over for a
+	// while, however it was chosen, so what's played instead isn't it again.
+	// The next one starts getting ready at once, not at the player's next ask.
+	slowAt := time.Now().Add(prepPatience)
+	giveWay := func() bool {
+		s.setAside(f.ID)
+		if rest, more := s.withinReach(files); more {
+			next := rc.choose(ctx, rest, choice, p.User.ID, it.ID)
+			if caps := limits.adjust(choice.Caps, next); next.StreamID != "" && !s.prepared(ctx, next, caps) {
+				s.prepping(next, caps)
+			}
+			return true
+		}
+		return !strict && s.Streaming.FindBackup(it, f.StreamID)
+	}
 	if f.StreamID != "" && !s.prepared(ctx, f, req.Caps) {
 		// Probing a stream and indexing its keyframes can take a while:
 		// it's done apart from this request, which hands back to the
 		// client rather than run past its timeout. The title's page may
 		// already be doing it, and this joins that.
-		//
-		// One that's too slow is passed over for a while, however it was
-		// chosen, so what's played instead isn't it again.
 		pr := s.prepping(f, req.Caps)
-		slow := time.Until(pr.at.Add(prepPatience))
-		giveWay := func() bool {
-			s.setAside(f.ID)
-			_, more := s.withinReach(files)
-			return more || (!strict && s.Streaming.FindBackup(it, f.StreamID))
-		}
-		t := time.NewTimer(max(min(left(), slow), 0))
+		slowAt = pr.at.Add(prepPatience)
+		t := time.NewTimer(max(min(left(), time.Until(slowAt)), 0))
 		select {
 		case <-pr.done:
 			t.Stop()
@@ -354,6 +361,9 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		case <-t.C:
 			if time.Since(pr.at) >= prepPatience && giveWay() {
 				slog.Info("stream too slow to start, trying another", "item", it.ID, "file", f.ID)
+				if _, more := s.withinReach(files); more {
+					pr.stop() // it would only take connections from the other
+				}
 				pend(errSourceDown, "Trying another source…")
 				return
 			}
@@ -366,8 +376,13 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		step("prepare")
 	}
 
-	src, err := s.openSource(ctx, f)
+	src, slow, err := s.openWithin(ctx, f, slowAt, giveWay)
 	step("open")
+	if slow {
+		slog.Info("stream too slow to open, trying another", "item", it.ID, "file", f.ID)
+		pend(errSourceDown, "Trying another source…")
+		return
+	}
 	if f.StreamID != "" && errors.Is(err, streaming.ErrUnavailable) {
 		// The stored stream went away: find another.
 		_, _ = s.Streaming.Ensure(ctx, it, 0)
@@ -382,9 +397,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	if err != nil && f.StreamID != "" && ctx.Err() == nil {
 		// Its source is out of reach, which says nothing about the version.
 		// Another one, from a source that answers, does for now.
-		s.setAside(f.ID)
-		_, more := s.withinReach(files)
-		if more || (!strict && s.Streaming.FindBackup(it, f.StreamID)) {
+		if giveWay() {
 			pend(errSourceDown, "Trying another source…")
 			return
 		}
@@ -1082,6 +1095,46 @@ func (s *Server) openSource(ctx context.Context, f *db.MediaFile) (stream.Source
 	sctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	return s.Streaming.Source(sctx, f)
+}
+
+// openWithin opens f, unless that's still going on at slowAt and giveWay
+// finds something to play instead: then it stops and reports slow. With
+// nothing else to play, it's waited for.
+func (s *Server) openWithin(ctx context.Context, f *db.MediaFile, slowAt time.Time, giveWay func() bool) (_ stream.Source, slow bool, _ error) {
+	if f.StreamID == "" {
+		src, err := s.openSource(ctx, f)
+		return src, false, err
+	}
+	type opened struct {
+		src stream.Source
+		err error
+	}
+	octx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	c := make(chan opened, 1)
+	safe.Go("open stream", func() {
+		o := opened{err: errors.New("opening the stream crashed")}
+		defer func() { c <- o }()
+		o.src, o.err = s.openSource(octx, f)
+	})
+	t := time.NewTimer(max(time.Until(slowAt), 0))
+	defer t.Stop()
+	select {
+	case o := <-c:
+		return o.src, false, o.err
+	case <-t.C:
+	}
+	if ctx.Err() != nil || !giveWay() {
+		o := <-c
+		return o.src, false, o.err
+	}
+	cancel()
+	safe.Go("close slow stream", func() {
+		if o := <-c; o.err == nil {
+			o.src.Close()
+		}
+	})
+	return nil, true, nil
 }
 
 // playableFiles are an item's versions, best first. A streamed title also
