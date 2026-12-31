@@ -31,6 +31,8 @@ type tracker interface {
 	username(ctx context.Context, access string) (name, ref string, err error)
 	rejected(err error) bool
 	history(ctx context.Context, call caller) (history, error)
+	// addHistory adds plays, each with its date.
+	addHistory(ctx context.Context, call caller, h history) error
 	paused(ctx context.Context, call caller) ([]pausedTitle, error)
 	// activity is when the account last changed ("" if unknown).
 	activity(ctx context.Context, call caller) (string, error)
@@ -468,6 +470,9 @@ type importRun struct {
 	call     caller
 	m        *matcher
 	episodes map[string]map[[2]int]string
+	// unsent: what they watched before linking is still to be sent.
+	unsent   bool
+	linkedAt int64
 }
 
 // callFor runs calls with an account's token, renewing it when it's rejected
@@ -510,7 +515,8 @@ func (s *Service) newRun(ctx context.Context, t tracker, userID string) (*import
 	if err != nil || a == nil {
 		return nil, errors.New(t.label() + " isn't linked")
 	}
-	return &importRun{s: s, t: t, userID: userID, call: s.callFor(ctx, t, a), episodes: map[string]map[[2]int]string{}}, nil
+	return &importRun{s: s, t: t, userID: userID, call: s.callFor(ctx, t, a), episodes: map[string]map[[2]int]string{},
+		unsent: a.Scrobble && !a.HistorySent, linkedAt: a.LinkedAt}, nil
 }
 
 // matcher loads the library's titles the first time they're needed.
@@ -561,6 +567,14 @@ func (r *importRun) history(ctx context.Context) (movies, episodes int, err erro
 	m, err := r.matcher(ctx)
 	if err != nil {
 		return 0, 0, err
+	}
+	// Read before the tracker's, so what's finished meanwhile, and sent as it
+	// is, isn't sent again.
+	var here history
+	if r.unsent {
+		if here, err = s.watchedHere(ctx, userID); err != nil {
+			return 0, 0, err
+		}
 	}
 	h, err := t.history(ctx, r.call)
 	if err != nil {
@@ -618,6 +632,12 @@ func (r *importRun) history(ctx context.Context) (movies, episodes int, err erro
 	// Anything added while this ran picks its marks up now.
 	if err := s.DB.ApplyExternalWatched(ctx); err != nil {
 		return movies, episodes, err
+	}
+	if r.unsent {
+		// What came in is in. The next sync tries this again.
+		if err := r.sendEarlier(ctx, here, h); err != nil {
+			slog.Warn(t.id()+" earlier watches", "user", userID, "err", err)
+		}
 	}
 	return movies, episodes, nil
 }

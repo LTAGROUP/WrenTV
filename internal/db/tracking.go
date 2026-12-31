@@ -22,6 +22,8 @@ type TrackerAccount struct {
 	ImportAt       int64  `json:"importAt,omitempty"`
 	ImportMovies   int    `json:"importMovies"`
 	ImportEpisodes int    `json:"importEpisodes"`
+	// HistorySent: what was watched here before linking has been sent.
+	HistorySent bool `json:"-"`
 	// Ref is the tracker's own ID for the account.
 	Ref string `json:"-"`
 }
@@ -52,9 +54,9 @@ func trackerTable(tracker string) string {
 func (d *DB) GetTracker(ctx context.Context, tracker, userID string) (*TrackerAccount, error) {
 	a := &TrackerAccount{UserID: userID}
 	err := d.QueryRowContext(ctx, `SELECT access_token, refresh_token, expires_at, username, scrobble, watchlist, linked_at,
-		import_status, import_at, import_movies, import_episodes FROM `+trackerTable(tracker)+` WHERE user_id=?`, userID).
+		import_status, import_at, import_movies, import_episodes, history_sent FROM `+trackerTable(tracker)+` WHERE user_id=?`, userID).
 		Scan(&a.AccessToken, &a.RefreshToken, &a.ExpiresAt, &a.Username, &a.Scrobble, &a.Watchlist, &a.LinkedAt,
-			&a.ImportStatus, &a.ImportAt, &a.ImportMovies, &a.ImportEpisodes)
+			&a.ImportStatus, &a.ImportAt, &a.ImportMovies, &a.ImportEpisodes, &a.HistorySent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -72,7 +74,7 @@ func (d *DB) LinkTracker(ctx context.Context, tracker string, a *TrackerAccount)
 	}
 	_, err := d.ExecContext(ctx, `INSERT INTO `+trackerTable(tracker)+` (user_id, access_token, refresh_token, expires_at, username, scrobble, linked_at, account_ref)
 		VALUES (?,?,?,?,?,1,?,?) ON CONFLICT(user_id) DO UPDATE SET access_token=excluded.access_token, refresh_token=excluded.refresh_token,
-		expires_at=excluded.expires_at, username=excluded.username, linked_at=excluded.linked_at, account_ref=excluded.account_ref`,
+		expires_at=excluded.expires_at, username=excluded.username, linked_at=excluded.linked_at, account_ref=excluded.account_ref, history_sent=0`,
 		a.UserID, a.AccessToken, a.RefreshToken, a.ExpiresAt, a.Username, Now(), a.Ref)
 	return err
 }
@@ -106,6 +108,52 @@ func (d *DB) SetTrackerImport(ctx context.Context, tracker, userID, status strin
 	_, err := d.ExecContext(ctx, `UPDATE `+trackerTable(tracker)+` SET import_status=?, import_at=?, import_movies=?, import_episodes=? WHERE user_id=?`,
 		status, Now(), movies, episodes, userID)
 	return err
+}
+
+// historySentSQL: whether what each person watched before linking a tracker
+// has been sent to it. Accounts linked before this existed get theirs sent.
+const historySentSQL = `ALTER TABLE simkl_accounts ADD COLUMN history_sent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE trakt_accounts ADD COLUMN history_sent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE mdblist_accounts ADD COLUMN history_sent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bingecat_accounts ADD COLUMN history_sent INTEGER NOT NULL DEFAULT 0;`
+
+// SetHistorySent notes that, for the account linked at linkedAt.
+func (d *DB) SetHistorySent(ctx context.Context, tracker, userID string, linkedAt int64) error {
+	_, err := d.ExecContext(ctx, `UPDATE `+trackerTable(tracker)+` SET history_sent=1 WHERE user_id=? AND linked_at=?`, userID, linkedAt)
+	return err
+}
+
+// WatchedPlay is a movie or episode someone watched, by the movie's or the
+// show's ids. Episode is 0 for a movie.
+type WatchedPlay struct {
+	TMDBID, Year    int
+	IMDBID, Title   string
+	Season, Episode int
+	At              int64
+}
+
+// WatchedPlays lists what a user watched, oldest first, leaving out titles
+// no tracker could know.
+func (d *DB) WatchedPlays(ctx context.Context, userID string) ([]WatchedPlay, error) {
+	rows, err := d.QueryContext(ctx, `SELECT COALESCE(t.tmdb_id,0), TRIM(COALESCE(t.imdb_id,'')), t.title, COALESCE(t.year,0),
+		CASE i.kind WHEN 'episode' THEN COALESCE(i.season_number,0) ELSE 0 END, CASE i.kind WHEN 'episode' THEN COALESCE(i.episode_number,0) ELSE 0 END, w.updated_at
+		FROM watch_state w JOIN items i ON i.id=w.item_id JOIN items t ON t.id=CASE i.kind WHEN 'episode' THEN i.show_id ELSE i.id END
+		WHERE w.user_id=? AND w.watched=1 AND (i.kind='movie' OR (i.kind='episode' AND i.episode_number>0))
+		AND (COALESCE(t.tmdb_id,0)>0 OR TRIM(COALESCE(t.imdb_id,''))<>'')
+		ORDER BY w.updated_at, t.id, i.season_number, i.episode_number`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []WatchedPlay
+	for rows.Next() {
+		var p WatchedPlay
+		if err := rows.Scan(&p.TMDBID, &p.IMDBID, &p.Title, &p.Year, &p.Season, &p.Episode, &p.At); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 // TrackerUsers lists the users who linked a tracker.

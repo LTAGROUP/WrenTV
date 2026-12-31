@@ -276,6 +276,16 @@ func (c *Client) Watched(ctx context.Context, access, kind string) ([]Watched, e
 type Titles struct {
 	Movies []Item `json:"movies,omitempty"`
 	Shows  []Item `json:"shows,omitempty"`
+	// Episodes are plays with their own dates (history only).
+	Episodes []Play `json:"episodes,omitempty"`
+}
+
+// Play is one episode watched.
+type Play struct {
+	Show      Item   `json:"show"`
+	Season    int    `json:"season"`
+	Number    int    `json:"number"`
+	WatchedAt string `json:"watched_at,omitempty"`
 }
 
 type Item struct {

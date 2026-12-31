@@ -93,7 +93,7 @@ func (s *Service) syncOne(ctx context.Context, t tracker, userID string) {
 	if activity == "" {
 		every = blindEvery
 	}
-	changed := activity != last.activity || s.now().Sub(last.history) >= every
+	changed := r.unsent || activity != last.activity || s.now().Sub(last.history) >= every
 	if changed {
 		movies, episodes, err := r.history(ctx)
 		if err != nil {

@@ -552,6 +552,7 @@ var migrations = []string{
 	profilesSQL,
 	adultSQL,
 	viewerRequestsSQL,
+	historySentSQL,
 }
 
 // fkOff lists migrations (1-based) that rebuild tables. They run with
