@@ -245,7 +245,7 @@ private struct SubtitleSample: View {
 
 /// The parts of how subtitles look, for the lines here and the player's menu.
 enum SubtitleLookPart: CaseIterable {
-    case size, color, custom, background, edge, place, height
+    case size, bold, color, custom, background, edge, place, height
 
     var name: String {
         switch self {
@@ -261,6 +261,7 @@ enum SubtitleLookPart: CaseIterable {
         let look = SubtitleLook.shared
         return switch self {
         case .size: SubtitleStyle.sizes.map { s in (s.name, { look.style.size = s.value }) }
+        case .bold: [("Off", { look.style.bold = false }), ("On", { look.style.bold = true })]
         case .color: SubtitleStyle.Tint.allCases.map { t in (t.rawValue.capitalized, { look.style.pick(t) }) }
         case .custom: []
         case .background: Self.solid.map { s in (s.1, { look.style.background = s.0 }) }
@@ -275,6 +276,7 @@ enum SubtitleLookPart: CaseIterable {
         let style = SubtitleLook.shared.style
         return switch self {
         case .size: SubtitleStyle.sizes.min { abs($0.value - style.size) < abs($1.value - style.size) }?.name ?? ""
+        case .bold: style.bold ? "On" : "Off"
         case .color: style.hex == nil ? style.tint.rawValue.capitalized : "Custom"
         case .custom: style.hex ?? "None"
         case .background: Self.near(Self.solid, style.background)

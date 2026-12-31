@@ -25,6 +25,14 @@ class SideSubtitle(private val cues: List<Line>) {
         return on.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.text }
     }
 
+    /** Whether a [newer] copy has the line at t seconds where this one does. */
+    fun agrees(newer: SideSubtitle, t: Double): Boolean {
+        if (cues.isEmpty()) return true
+        if (newer.cues.size != cues.size) return false
+        val i = cues.indexOfLast { it.start <= t }.coerceAtLeast(0)
+        return kotlin.math.abs(cues[i].start - newer.cues[i].start) < 0.2
+    }
+
     companion object {
         /** Reads WebVTT, which is what the server hands out. Until it's [complete], its last cue may be cut short and is left out. */
         fun parse(vtt: String, complete: Boolean = true): SideSubtitle {

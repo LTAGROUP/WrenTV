@@ -73,6 +73,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.wrentv.tv.data.Client
 import com.wrentv.tv.data.json
+import com.wrentv.tv.player.SubtitleShift
 import kotlinx.coroutines.android.awaitFrame
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
@@ -92,6 +93,8 @@ data class SubtitleStyle(
     val place: Place = Place.picture,
     /** How far up from where they rest, as a part of the picture's height. */
     val raised: Float = 0f,
+    /** Heavier letters. */
+    val bold: Boolean = false,
 ) {
     @Suppress("EnumEntryName")
     enum class Tint(val color: Color) {
@@ -157,7 +160,7 @@ fun CueText(text: AnnotatedString, style: SubtitleStyle, height: Dp, modifier: M
     val px = with(LocalDensity.current) { size.dp.toPx() }
     // In dp whatever the system's text size: the viewer sets this one here.
     val letters = with(LocalDensity.current) { size.dp.toSp() }
-    val base = TextStyle(fontSize = letters, lineHeight = letters * 1.25f, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+    val base = TextStyle(fontSize = letters, lineHeight = letters * 1.25f, fontWeight = if (style.bold) FontWeight.ExtraBold else FontWeight.SemiBold, textAlign = TextAlign.Center)
     Box(modifier.padding(horizontal = 24.dp).background(Color.Black.copy(alpha = style.background), RoundedCornerShape((size * 0.2f).dp)).padding(horizontal = (size * 0.35f).dp, vertical = (size * 0.12f).dp)) {
         if (style.edge == SubtitleStyle.Edge.outline) {
             BasicText(text, style = base.copy(color = Color.Black, drawStyle = Stroke(max(1.6f, px * 0.1f), join = StrokeJoin.Round)))
@@ -192,6 +195,7 @@ fun SubtitleStyleRows(modifier: Modifier = Modifier, first: Modifier = Modifier)
         Pick("Size", SubtitleStyle.sizes.indices.minBy { abs(SubtitleStyle.sizes[it].first - s.size) }, SubtitleStyle.sizes.size, { set(s.copy(size = SubtitleStyle.sizes[it].first)) }, first) { i, on, focused ->
             Segment(SubtitleStyle.sizes[i].third, on, focused)
         }
+        Pick("Bold", if (s.bold) 1 else 0, 2, { set(s.copy(bold = it == 1)) }) { i, on, focused -> Segment(if (i == 0) "Off" else "On", on, focused) }
         Pick("Color", if (s.hex == null) s.tint.ordinal else -1, SubtitleStyle.Tint.entries.size, { set(s.copy(tint = SubtitleStyle.Tint.entries[it], hex = null)) }) { i, on, focused ->
             Box(Modifier.size(36.dp).then(if (on) Modifier.border(2.dp, if (focused) Wren.ink else Wren.ember, CircleShape) else Modifier), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(24.dp).background(SubtitleStyle.Tint.entries[i].color, CircleShape).border(1.dp, Color.Black.copy(alpha = 0.2f), CircleShape))
@@ -310,6 +314,26 @@ private fun Pick(title: String, at: Int, count: Int, set: (Int) -> Unit, modifie
             repeat(count) { i ->
                 if (Client.isTv) option(i, i == at, focused) else Press({ set(i) }, ring = false) { option(i, i == at, false) }
             }
+        }
+    }
+}
+
+/** Moves the subtitles that are on earlier or later. */
+@Composable
+fun SubtitleShiftRows(shift: Double, move: (Double) -> Unit) = Column {
+    Nudge("Seconds", shift, 1.0, move)
+    Nudge("Tenths of a second", shift, 0.1, move)
+}
+
+/** Earlier on the left, later on the right; on a TV the remote's left and right do it. */
+@Composable
+private fun Nudge(title: String, shift: Double, by: Double, move: (Double) -> Unit) {
+    Line(title, step = { d -> move(d * by); true }) { focused ->
+        val ink = if (focused) Wren.ink else Wren.cream
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (Client.isTv) Words("‹", 18.sp, color = ink) else Press({ move(-by) }, Modifier.semantics { contentDescription = "Earlier" }, ring = false) { Segment("−", false, false) }
+            Words(SubtitleShift.name(shift), 14.sp, Modifier.width(96.dp), weight = FontWeight.SemiBold, color = ink, align = TextAlign.Center, lines = 1)
+            if (Client.isTv) Words("›", 18.sp, color = ink) else Press({ move(by) }, Modifier.semantics { contentDescription = "Later" }, ring = false) { Segment("+", false, false) }
         }
     }
 }

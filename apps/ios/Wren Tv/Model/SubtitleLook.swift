@@ -43,6 +43,8 @@ struct SubtitleStyle: Codable, Equatable {
     var place = Place.picture
     /// How far up from where they rest, as a part of the picture's height.
     var raised = 0.0
+    /// Heavier letters.
+    var bold = false
 
     init() {}
 
@@ -57,6 +59,7 @@ struct SubtitleStyle: Codable, Equatable {
         edge = (try? c.decode(Edge.self, forKey: .edge)) ?? usual.edge
         place = (try? c.decode(Place.self, forKey: .place)) ?? usual.place
         raised = (try? c.decode(Double.self, forKey: .raised)) ?? usual.raised
+        bold = (try? c.decode(Bool.self, forKey: .bold)) ?? usual.bold
     }
 
     /// What someone typed as a color: "f80", "#FF8800". Nil when it isn't one.
@@ -80,6 +83,8 @@ struct SubtitleStyle: Codable, Equatable {
         hex = nil
     }
 
+    var weight: Font.Weight { bold ? .heavy : .semibold }
+
     /// The letters' size on a picture this tall.
     func points(_ height: CGFloat) -> CGFloat {
         #if os(macOS)
@@ -93,6 +98,16 @@ struct SubtitleStyle: Codable, Equatable {
     /// near the foot of the picture, and `clear` what the controls need under it.
     func bottom(_ usual: CGFloat, clear: CGFloat = 0, height: CGFloat) -> CGFloat {
         max(place == .screen ? height * 0.008 : usual, clear) + raised * height
+    }
+}
+
+/// How far the viewer has moved the subtitles that are on, in seconds: later,
+/// or earlier below zero. It lasts until others are turned on.
+enum SubtitleShift {
+    static func moved(_ shift: Double, by d: Double) -> Double { min(max(((shift + d) * 10).rounded() / 10, -300), 300) }
+
+    static func name(_ shift: Double) -> String {
+        shift == 0 ? "As they are" : "\(abs(shift).formatted(.number.precision(.fractionLength(1)))) s \(shift < 0 ? "earlier" : "later")"
     }
 }
 

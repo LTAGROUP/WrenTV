@@ -124,6 +124,8 @@ class PlayerController(
     /** A text subtitle from the server is on, drawn by the app: [sideCue] is its line showing now. */
     var sideShowing by mutableStateOf(false); private set
     private var sideCue by mutableStateOf<String?>(null)
+    /** How many seconds later the viewer has moved the subtitles that are on. */
+    var subtitleShift by mutableStateOf(0.0); private set
     /** A line from the file's own text track, as a download has; pictures of text are left to the player's view. */
     private var fileCue by mutableStateOf<String?>(null)
     /** The line to draw now. */
@@ -497,6 +499,13 @@ class PlayerController(
     /** The subtitles on now can be swapped for another match. */
     val canSwapSubtitles: Boolean get() = onlineSubtitles && !isOffline && subtitleKey != null
 
+    /** Only those the app draws can be moved: ExoPlayer times the others. */
+    val canMoveSubtitles: Boolean get() = sideShowing
+
+    fun moveSubtitles(by: Double) {
+        if (sideShowing) subtitleShift = SubtitleShift.moved(subtitleShift, by)
+    }
+
     private fun byHand() {
         subtitleChosen = true
         subtitleIsAuto = false
@@ -656,6 +665,7 @@ class PlayerController(
     /** Another file: its tracks are its own, and a subtitle that fitted the last one may not fit this. */
     private fun forgetFile() {
         audioIndex = null
+        subtitleShift = 0.0
         failedVideo.clear()
         convertAll = false
         val found = !subtitleIsAuto && (subtitleKey?.drop(1)?.toIntOrNull() ?: 0) >= ONLINE_SUBTITLE_INDEX
@@ -684,6 +694,7 @@ class PlayerController(
         sideShowing = url != null
         if (url == sideUrl) return
         sideJob?.cancel()
+        subtitleShift = 0.0
         sideUrl = url
         sideCue = null
         val api = api ?: return
@@ -698,7 +709,7 @@ class PlayerController(
             var refused = 0
             launch {
                 while (isActive) {
-                    sideCue = sub.at(player.currentPosition / 1000.0)
+                    sideCue = sub.at(player.currentPosition / 1000.0 - subtitleShift)
                     delay(100)
                 }
             }
@@ -714,7 +725,10 @@ class PlayerController(
                 }
                 if (got != null) {
                     refused = 0
-                    sub = withContext(Dispatchers.Default) { SideSubtitle.parse(got.first, got.second) }
+                    val read = withContext(Dispatchers.Default) { SideSubtitle.parse(got.first, got.second) }
+                    // Better timing where the viewer is takes the place of their own.
+                    if (track.index >= ONLINE_SUBTITLE_INDEX && !sub.agrees(read, player.currentPosition / 1000.0 - subtitleShift)) subtitleShift = 0.0
+                    sub = read
                     if (got.second) break
                 }
                 delay(if (got == null) 10_000 else 4_000)

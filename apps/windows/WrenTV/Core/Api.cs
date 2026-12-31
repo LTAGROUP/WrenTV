@@ -231,6 +231,18 @@ public sealed class WrenTVApi
         Post<SubtitleTrack>($"/api/items/{id}/subtitles/online",
             new { provider = sub.Provider, id = sub.Id, language = sub.Language, name = sub.Name, sessionId }, TimeSpan.FromSeconds(60));
 
+    /// A subtitle as the server has it now, and whether its timing is final.
+    public async Task<(string Text, bool Complete)> SubtitleText(string path, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, Absolute(path));
+        req.Headers.Add("X-WrenTV-Client", ClientName);
+        req.Headers.Add("X-WrenTV-Device", deviceId.Value);
+        using var resp = await Http.SendAsync(req, ct);
+        resp.EnsureSuccessStatusCode();
+        var final = !resp.Headers.TryGetValues("X-Subtitle-Complete", out var v) || v.FirstOrDefault() != "false";
+        return (await resp.Content.ReadAsStringAsync(ct), final);
+    }
+
     /// Null, or why the server owner stopped this stream.
     public async Task<string?> ReportProgress(string id, double position, double duration, bool? paused = null, PlaybackHealth? health = null) =>
         (await Report(id, position, duration, paused, health)).Stopped;

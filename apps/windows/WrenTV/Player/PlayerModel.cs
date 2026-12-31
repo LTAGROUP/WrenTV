@@ -263,6 +263,7 @@ public sealed class PlayerModel
         if (stopped) return;
         stopped = true;
         load?.Cancel();
+        sideRefresh?.Cancel();
         DropRecovery();
         versionsWatch?.Cancel();
         progress?.Cancel();
@@ -319,6 +320,11 @@ public sealed class PlayerModel
 
     public void SelectTrack(MpvTrack? t)
     {
+        if (t?.Type != "audio")
+        {
+            MoveSubtitles(0);
+            sideRefresh?.Cancel(); // sub-reload would act on the new one
+        }
         if (t != null) mpv.SelectTrack(t); else mpv.DisableSubtitles();
         var type = t?.Type ?? "sub";
         Tracks = Tracks.Select(x => x.Type == type ? x with { Selected = x.Id == t?.Id } : x).ToList();
@@ -330,6 +336,8 @@ public sealed class PlayerModel
     {
         if (id == FileId) return;
         FileId = id;
+        MoveSubtitles(0);
+        sideRefresh?.Cancel();
         AudioIndex = null; // track numbers differ between files
         RestartStream(Position);
     }
@@ -637,6 +645,8 @@ public sealed class PlayerModel
         failedFile = null;
         Episode = null;
         SideTracks = [];
+        MoveSubtitles(0);
+        sideRefresh?.Cancel();
         var old = sessionId;
         sessionId = null;
         if (old != null) _ = api.StopSession(old);
@@ -681,9 +691,56 @@ public sealed class PlayerModel
     public void ShowSideTrack(SubtitleTrack track)
     {
         if (track.Url is not { } url) return;
+        MoveSubtitles(0);
         mpv.Command("sub-add", api.Absolute(url).ToString(), "select", track.Title ?? track.Language ?? "Online");
+        RefreshSide(url);
         SideTracks = SideTracks.Where(t => t.Index != track.Index).ToList();
         Changed?.Invoke();
+    }
+
+    /// How many seconds later the viewer has moved the subtitles that are on.
+    public double SubtitleShift { get; private set; }
+
+    /// Moves the subtitles that are on. It lasts until others are turned on,
+    /// or the server has better timing for these.
+    public void MoveSubtitles(double shift)
+    {
+        SubtitleShift = Math.Clamp(Math.Round(shift, 1), -300, 300);
+        mpv.Set("sub-delay", SubtitleShift.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    CancellationTokenSource? sideRefresh;
+
+    /// The server answers at once with a download timed as far as it can tell
+    /// yet, so it's asked again, and mpv reads it again, until that's done.
+    async void RefreshSide(string url)
+    {
+        sideRefresh?.Cancel();
+        var cts = sideRefresh = new CancellationTokenSource();
+        string? last = null;
+        for (var misses = 0; misses < 5;)
+        {
+            try { await Task.Delay(4000, cts.Token); } catch (OperationCanceledException) { return; }
+            try
+            {
+                var (text, complete) = await api.SubtitleText(url, cts.Token);
+                if (cts.IsCancellationRequested || stopped) return;
+                if (text != last)
+                {
+                    if (last != null) MoveSubtitles(0);
+                    last = text;
+                    mpv.Command("sub-reload");
+                }
+                if (complete) return;
+            }
+            catch { misses++; }
+        }
+    }
+
+    public void SetBoldSubtitles(bool on)
+    {
+        Store.Set(Mpv.BoldKey, on);
+        mpv.Set("sub-bold", on ? "yes" : "no");
     }
 
     // Stats

@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -126,6 +127,7 @@ import com.wrentv.tv.ui.CueText
 import com.wrentv.tv.ui.Press
 import com.wrentv.tv.ui.SubtitleLook
 import com.wrentv.tv.ui.SubtitleStyleRows
+import com.wrentv.tv.ui.SubtitleShiftRows
 import com.wrentv.tv.ui.Symbol
 import com.wrentv.tv.ui.Words
 import com.wrentv.tv.ui.WrenSpinner
@@ -440,6 +442,12 @@ private fun SubtitlesMenu(c: PlayerController) {
             if (c.picturesOn) Words("The subtitles on now are pictures, so only size and height change them.", 13.sp, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Wren.secondary)
             SubtitleStyleRows()
         }
+        "timing" -> {
+            MenuRow("Subtitle timing", { page = "" }, icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft, keepsOpen = true)
+            MenuDivider()
+            SubtitleShiftRows(c.subtitleShift, c::moveSubtitles)
+            if (c.subtitleShift != 0.0) MenuRow("Reset", { c.moveSubtitles(-c.subtitleShift) }, keepsOpen = true)
+        }
         "languages" -> {
             MenuRow("More languages", { page = "" }, icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft, keepsOpen = true)
             MenuDivider()
@@ -459,6 +467,7 @@ private fun SubtitlesMenu(c: PlayerController) {
             MenuRow("Off", { c.selectSubtitle(null) }, selected = c.subtitleKey == null)
             MenuDivider()
             if (c.canSwapSubtitles) MenuRow("Wrong subtitles? Try another", { c.wrongSubtitles() }, icon = Icons.Rounded.SwapHoriz)
+            if (c.canMoveSubtitles) MenuRow("Subtitle timing", { page = "timing" }, icon = Icons.Rounded.Timer, trailing = if (c.subtitleShift == 0.0) "›" else "Moved  ›", keepsOpen = true)
             MenuRow("Subtitle style", { page = "style" }, icon = Icons.Rounded.TextFields, trailing = "›", keepsOpen = true)
             if (rest.isNotEmpty()) MenuRow("More languages", { page = "languages" }, icon = Icons.Rounded.Language, trailing = "${rest.size}  ›", keepsOpen = true)
         }

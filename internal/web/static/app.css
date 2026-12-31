@@ -626,7 +626,7 @@ img.loading { opacity: 0; }
 .player.buffering:has(.p-wait:not([hidden]))::after { content: none; }
 .player.buffering::after { content: ''; position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px; border: 3px solid #ffffff2e; border-top-color: var(--cream); border-radius: 50%; animation: spin .9s linear infinite; pointer-events: none; }
 .vol input { width: 0; opacity: 0; transition: width .25s var(--ease), opacity .2s; } .vol:hover input, .vol:focus-within input { width: 92px; opacity: 1; }
-.style-in { padding: 2px 10px 6px; } .style-in .ln { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 42px; } .style-in .ln b { font-weight: 550; } .style-in input[type=range] { width: 170px; } .style-in .seg button { padding: 0 11px; }
+.time-in { display: grid; justify-items: center; gap: 9px; padding: 6px 10px 8px; font-variant-numeric: tabular-nums; } .time-in .nudges { display: flex; gap: 6px; } .style-in { padding: 2px 10px 6px; } .style-in .ln { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 42px; } .style-in .ln b { font-weight: 550; } .style-in input[type=range] { width: 170px; } .style-in .seg button { padding: 0 11px; }
 .on-phone { display: none; }
 .warnbox svg { flex: none; width: 20px; height: 20px; } .edit-h, .door .mid > h1 + .stage { margin-top: 24px; }
 .stage.small { width: 132px; height: 132px; }

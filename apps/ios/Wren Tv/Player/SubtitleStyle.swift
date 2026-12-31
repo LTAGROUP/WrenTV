@@ -18,7 +18,7 @@ struct CueText: View {
         let size = style.points(height)
         let line = style.edge == .outline ? max(0.8, size * 0.035) : 0
         Text(text)
-            .font(.system(size: size, weight: .semibold))
+            .font(.system(size: size, weight: style.weight))
             .multilineTextAlignment(.center)
             .foregroundStyle(style.color)
             .shadow(color: .black.opacity(line > 0 ? 1 : 0), radius: 0, x: line, y: line)
@@ -113,6 +113,7 @@ struct SubtitleStyleRows: View {
 
     var body: some View {
         row("Size") { Segments(SubtitleStyle.sizes.map { ($0.value, $0.short) }, names: SubtitleStyle.sizes.map(\.name), selection: $look.style.size) }
+        row("Bold") { Toggle("Bold", isOn: $look.style.bold).labelsHidden().toggleStyle(.switch).tint(.wrenEmber) }
         row("Color") {
             HStack(spacing: 2) {
                 ForEach(SubtitleStyle.Tint.allCases, id: \.self) { t in

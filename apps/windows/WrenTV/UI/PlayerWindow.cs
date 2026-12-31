@@ -32,7 +32,7 @@ sealed class PlayerWindow : VideoWindow
     readonly Button mute;
     readonly Button fullscreen;
     readonly Button episodes, stats;
-    readonly Flyout episodesFlyout = BarFlyout(), statsFlyout = BarFlyout(), searchFlyout = BarFlyout();
+    readonly Flyout episodesFlyout = BarFlyout(), statsFlyout = BarFlyout(), searchFlyout = BarFlyout(), timingFlyout = BarFlyout();
     readonly DispatcherTimer statsTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly Grid statsGrid = new() { ColumnSpacing = 16, RowSpacing = 3 };
     bool dragging;
@@ -308,7 +308,7 @@ sealed class PlayerWindow : VideoWindow
     {
         if (model == null) return;
         var tracks = model.Tracks.Where(t => t.Type == "sub").ToList();
-        var key = string.Join(",", tracks.Select(t => $"{t.Id}{t.Selected}")) + "|" + model.OnlineSubtitles + "|" + string.Join(",", model.SideTracks.Select(t => t.Index));
+        var key = string.Join(",", tracks.Select(t => $"{t.Id}{t.Selected}")) + "|" + model.OnlineSubtitles + "|" + string.Join(",", model.SideTracks.Select(t => t.Index)) + "|" + Store.Get<bool>(Player.Mpv.BoldKey);
         if (Unchanged(subsMenu, key)) return;
         subsMenu.Items.Clear();
         subsMenu.Items.Add(Choice("Off", !tracks.Any(t => t.Selected), () => model.SelectTrack(null)));
@@ -330,7 +330,37 @@ sealed class PlayerWindow : VideoWindow
                 subsMenu.Items.Add(search);
             }
         }
+        subsMenu.Items.Add(new MenuFlyoutSeparator());
+        if (tracks.Any(t => t.Selected))
+        {
+            var timing = new MenuFlyoutItem { Text = "Subtitle timing…" };
+            timing.Click += (_, _) => ShowTiming();
+            subsMenu.Items.Add(timing);
+        }
+        var bold = new ToggleMenuFlyoutItem { Text = "Bold", IsChecked = Store.Get<bool>(Player.Mpv.BoldKey) };
+        bold.Click += (_, _) => model.SetBoldSubtitles(bold.IsChecked);
+        subsMenu.Items.Add(bold);
         subs.Visibility = tracks.Count > 0 || model.SideTracks.Count > 0 || model.OnlineSubtitles ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// Moves the subtitles that are on earlier or later. The server times them
+    /// by itself; this is for when they're still a little off.
+    void ShowTiming()
+    {
+        if (model == null) return;
+        var m = model;
+        var now = Ui.Text("", 15, FontWeights.SemiBold);
+        now.HorizontalAlignment = HorizontalAlignment.Center;
+        void Show()
+        {
+            var s = m.SubtitleShift;
+            now.Text = s == 0 ? "As they are" : $"{Math.Abs(s):0.0} s {(s < 0 ? "earlier" : "later")}";
+        }
+        Button Nudge(string text, double by) => Ui.Button(text, () => { m.MoveSubtitles(m.SubtitleShift + by); Show(); });
+        Show();
+        timingFlyout.Content = Ui.Column(10, now, Ui.Row(6, Nudge("−1 s", -1), Nudge("−0.1 s", -0.1), Nudge("+0.1 s", 0.1), Nudge("+1 s", 1)),
+            Ui.Button("Reset", () => { m.MoveSubtitles(0); Show(); }));
+        timingFlyout.ShowAt(subs);
     }
 
     static Flyout BarFlyout()

@@ -368,7 +368,7 @@ private struct SubtitlesMenu: View {
     /// The list just left, for the remote to go back to its line.
     @State private var from: Page?
 
-    private enum Page: Hashable { case list, languages, style, look(SubtitleLookPart) }
+    private enum Page: Hashable { case list, languages, timing, style, look(SubtitleLookPart) }
 
     private struct Sub: Identifiable {
         var id: String
@@ -390,6 +390,13 @@ private struct SubtitlesMenu: View {
             case .languages:
                 top("More languages", to: .list)
                 ForEach(others) { row($0) }
+            case .timing:
+                top("Subtitle timing", to: .list)
+                MenuHeading("Move them", note: SubtitleShift.name(model.subtitleShift))
+                ForEach([-1, -0.1, 0.1, 1], id: \.self) { d in
+                    MenuRow("\(abs(d).formatted()) second\(abs(d) == 1 ? "" : "s") \(d < 0 ? "earlier" : "later")", symbol: d < 0 ? "minus" : "plus", stays: true) { model.moveSubtitles(by: d) }
+                }
+                if model.subtitleShift != 0 { MenuRow("Reset", stays: true) { model.moveSubtitles(by: -model.subtitleShift) } }
             case .style:
                 top("Subtitle style", to: .list)
                 ForEach(SubtitleLookPart.allCases, id: \.self) { p in
@@ -403,7 +410,7 @@ private struct SubtitlesMenu: View {
             }
         }
         .id(page)
-        .onChange(of: page) { _, p in model.stylingSubtitles = p != .list && p != .languages }
+        .onChange(of: page) { _, p in model.stylingSubtitles = p != .list && p != .languages && p != .timing }
         .onDisappear { model.stylingSubtitles = false }
     }
 
@@ -463,6 +470,9 @@ private struct SubtitlesMenu: View {
         MenuRow("Off", selected: !all.contains(where: \.on), lands: !returned) { model.selectSubtitle(nil) }
         MenuDivider()
         if model.canSwapSubtitles { MenuRow("Wrong subtitles? Try another", symbol: "arrow.triangle.2.circlepath") { model.wrongSubtitles() } }
+        if model.canMoveSubtitles {
+            MenuRow("Subtitle timing", symbol: "timer", trailing: model.subtitleShift == 0 ? "›" : "Moved  ›", stays: true, first: from == .timing) { go(.timing, back: .list) }
+        }
         MenuRow("Subtitle style", symbol: "textformat.size", trailing: "›", stays: true, first: from == .style) { go(.style, back: .list) }
         if !rest.isEmpty { MenuRow("More languages", symbol: "globe", trailing: "\(rest.count)  ›", stays: true, first: from == .languages) { go(.languages, back: .list) } }
     }

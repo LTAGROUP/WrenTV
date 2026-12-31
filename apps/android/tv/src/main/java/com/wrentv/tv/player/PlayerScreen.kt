@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
@@ -114,6 +115,7 @@ import com.wrentv.tv.ui.Press
 import com.wrentv.tv.ui.SubtitleLook
 import com.wrentv.tv.ui.SubtitleStyle
 import com.wrentv.tv.ui.SubtitleStyleRows
+import com.wrentv.tv.ui.SubtitleShiftRows
 import com.wrentv.tv.ui.Symbol
 import com.wrentv.tv.ui.Tick
 import com.wrentv.tv.ui.Words
@@ -494,7 +496,7 @@ private fun SubtitlesMenu(c: PlayerController, m: MenuState) {
     var page by remember(m.open) { mutableStateOf("") }
     // Back goes to the list first, as it does anywhere else.
     if (!m.open) return
-    Menu(m, above = true, width = if (page == "style") 400.dp else null, minWidth = 290.dp) {
+    Menu(m, above = true, width = when (page) { "style" -> 400.dp; "timing" -> 460.dp; else -> null }, minWidth = 290.dp) {
         if (page.isNotEmpty()) BackHandler { page = "" }
         androidx.compose.runtime.key(page) {
             Column {
@@ -508,6 +510,12 @@ private fun SubtitlesMenu(c: PlayerController, m: MenuState) {
                         MenuDivider()
                         if (c.picturesOn) Words("The subtitles on now are pictures, so only size and height change them.", 12.5.sp, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Wren.secondary)
                         SubtitleStyleRows()
+                    }
+                    "timing" -> {
+                        MenuRow("Subtitle timing", { page = "" }, icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft, first = true)
+                        MenuDivider()
+                        SubtitleShiftRows(c.subtitleShift, c::moveSubtitles)
+                        if (c.subtitleShift != 0.0) MenuRow("Reset", { c.moveSubtitles(-c.subtitleShift) })
                     }
                     "languages" -> {
                         MenuRow("More languages", { page = "" }, icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft, first = true)
@@ -543,6 +551,7 @@ private fun SubtitleList(c: PlayerController, m: MenuState, open: (String) -> Un
     MenuRow("Off", { m.open = false; c.selectSubtitle(null) }, selected = c.subtitleKey == null)
     MenuDivider()
     if (c.canSwapSubtitles) MenuRow("Wrong subtitles? Try another", { m.open = false; c.wrongSubtitles() }, icon = Icons.Rounded.SwapHoriz)
+    if (c.canMoveSubtitles) MenuRow("Subtitle timing", { open("timing") }, icon = Icons.Rounded.Timer, trailing = if (c.subtitleShift == 0.0) "›" else "Moved  ›")
     MenuRow("Subtitle style", { open("style") }, icon = Icons.Rounded.TextFields, trailing = "›")
     if (rest.isNotEmpty()) MenuRow("More languages", { open("languages") }, icon = Icons.Rounded.Language, trailing = "${rest.size}  ›")
 }

@@ -3,7 +3,7 @@
 import { api, abs, browserCaps, img, state, ApiError } from './api.js';
 import { esc, $, el, fmtDuration, pictureInPicture } from './ui.js';
 import { ic, menu, menuOpen, closeMenu, paintRange } from './kit.js';
-import { Captions, parseVTT, styleRows, bindStyle, resetStyle, isUsual } from './subs.js';
+import { Captions, parseVTT, styleRows, bindStyle, resetStyle, isUsual, shiftRows } from './subs.js';
 
 const qualities = [
   ['orig', 'Original quality', 0, 0],
@@ -699,6 +699,7 @@ class Player {
       !usable && this.res.onlineSubtitles && { label: languageName(mine), detail: this.finding ? 'Finding the best match…' : 'Finds the best match online', on: false, run: () => { this.subsPicked = undefined; this.findSubs(mine); } },
       ...rest.filter(isOn).map(row), { label: 'Off', on: !this.subs, run: () => this.chooseSubs(null) }, '-',
       this.subs && this.res.onlineSubtitles && { label: 'Wrong subtitles? Try another', icon: 'switch', run: () => this.wrongSubs() },
+      this.subs && { label: 'Subtitle timing', icon: 'clock', trail: this.caption.shift ? 'Moved' : ' ', sub: () => [{ html: '', bind: (n) => shiftRows(n, () => this.caption.shift, (s) => { this.caption.shift = s; this.caption.draw(true); }) }] },
       { label: 'Subtitle style', icon: 'subs', trail: ' ', sub: () => [{ html: '<div class="style-in"></div>', bind: (n) => this.styleMenu(n) }] },
       rest.length && { label: 'More languages', icon: 'tag', trail: String(rest.length), sub: () => rest.map(row) },
     ].filter(Boolean), { width: 290 });
@@ -720,6 +721,8 @@ class Player {
 
   // showSubs puts a track's lines over the picture.
   showSubs(sub) {
+    if (this.subs?.index !== sub?.index || this.subsFile !== this.fileId) this.caption.shift = 0;
+    this.subsFile = this.fileId;
     this.subs = sub?.url ? sub : null;
     const gen = (this.subsGen = (this.subsGen || 0) + 1);
     clearTimeout(this.subsTimer);
@@ -738,7 +741,8 @@ class Player {
         if (gen !== this.subsGen) return;
         // One from a subtitle site comes whole each time, its timing closer to
         // the file's as the server reads further: it replaces what's shown.
-        if (online) this.cues.clear();
+        // Better timing where the viewer is takes the place of their own.
+        if (online) { this.cues.clear(); if (!this.caption.agrees(cues.slice().sort((a, b) => a.start - b.start))) this.caption.shift = 0; }
         for (const c of cues) this.cues.set(c.start.toFixed(1) + c.text, c);
         this.caption.set([...this.cues.values()]);
       } catch { complete = false; }

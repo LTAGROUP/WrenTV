@@ -69,6 +69,10 @@ sealed class SettingsPage : Page
             playback.Children.Add(saved);
         }
         else playback.Children.Add(Ui.Secondary("Couldn't load your playback settings."));
+        var bold = new ToggleSwitch { Header = "Bold subtitles", IsOn = Store.Get<bool>(Player.Mpv.BoldKey) };
+        bold.Toggled += (_, _) => Store.Set(Player.Mpv.BoldKey, bold.IsOn);
+        playback.Children.Add(bold);
+        playback.Children.Add(Ui.Secondary("Heavier letters. Kept on this PC, from the next title you play.", 13, 3));
         if (!Player.Mpv.Available)
             playback.Children.Add(Ui.Error(Player.Mpv.LoadError!));
 

@@ -53,6 +53,13 @@ struct SideSubtitle: Equatable {
         return f.reduce(0) { $0 * 60 + $1 }
     }
 
+    /// Whether a newer copy has the line at `t` where this one does.
+    func agrees(with new: [Cue], at t: Double) -> Bool {
+        guard new.count == cues.count, !cues.isEmpty else { return false }
+        let i = max(0, (cues.lastIndex { $0.start <= t } ?? 0))
+        return abs(cues[i].start - new[i].start) < 0.2
+    }
+
     func text(at t: Double) -> String? {
         // Every cue that has started is checked, since a long one (a sign,
         // a song) can still be up under many short ones; a file's few
@@ -153,6 +160,10 @@ final class PlayerModel {
     /// The download shown over the video on the native player (mpv loads
     /// them as its own tracks), and the line showing now.
     private(set) var sideSubtitle: SideSubtitle?
+    /// How many seconds later the viewer has moved the subtitles that are on.
+    private(set) var subtitleShift = 0.0
+    /// What mpv has loaded of a download, once the server was asked again.
+    @ObservationIgnored private var loadedSide: SideSubtitle?
     private(set) var sideCue: String?
     /// What the stream's own subtitle says now; the app draws that too.
     private(set) var avCue: AttributedString?
@@ -564,6 +575,7 @@ final class PlayerModel {
         c.set("sid", subtitleTrack.map(String.init) ?? "no")
         mpv = c
         applySubtitleStyle()
+        setShift(subtitleShift)
         applyVolume()
         pendingMPVLoad = (url, start)
     }
@@ -666,6 +678,7 @@ final class PlayerModel {
     private func forgetFile() {
         audioIndex = nil
         keptSubtitle = nil
+        setShift(0)
         if sideIsAuto { dropSide() }
     }
 
@@ -739,6 +752,7 @@ final class PlayerModel {
     /// The same for mpv's tracks.
     func chooseMPVSubtitle(_ t: MPVTrack?) {
         byHand()
+        setShift(0)
         selectMPVTrack(t)
     }
 
@@ -1148,6 +1162,7 @@ final class PlayerModel {
         notice = nil
         sideTracks = []
         sideRefresh?.cancel()
+        setShift(0)
         sideSubtitle = nil
         sideCue = nil
         localFile = nil // the next episode streams from the server
@@ -1194,6 +1209,7 @@ final class PlayerModel {
     /// Turns on a download, in place of the stream's subtitles.
     private func turnOnSide(_ track: SubtitleTrack) async throws {
         guard let url = track.url else { return }
+        if sideOn != track.index { setShift(0) }
         if let mpv {
             // mpv reads the file itself and lists it with its own tracks.
             let name = track.title ?? track.language ?? "Online"
@@ -1203,6 +1219,7 @@ final class PlayerModel {
                 mpv.command("sub-add", api.absolute(url).absoluteString, "select", name)
             }
             sideOn = track.index
+            loadedSide = nil
             refreshSide(track, last: nil)
             return
         }
@@ -1242,19 +1259,38 @@ final class PlayerModel {
 
     /// Shows a newer copy of the subtitle; false once it's no longer on.
     private func sideChanged(_ track: SubtitleTrack, _ text: String) -> Bool {
+        let cues = SideSubtitle.parse(text)
+        // Better timing where the viewer is takes the place of their own.
+        if let had = mpv == nil ? sideSubtitle : loadedSide, !had.agrees(with: cues, at: position - subtitleShift) { setShift(0) }
         if let mpv {
+            loadedSide = SideSubtitle(track: track, cues: cues)
             mpv.command("sub-reload")
             return true
         }
         guard sideSubtitle?.track == track else { return false }
-        let cues = SideSubtitle.parse(text)
         if !cues.isEmpty { sideSubtitle = SideSubtitle(track: track, cues: cues) }
         return true
+    }
+
+    /// mpv can move any subtitle. AVPlayer times the stream's own, so only
+    /// those the app draws can be moved there.
+    var canMoveSubtitles: Bool { engine == "mpv" ? subtitlesOn : sideSubtitle != nil }
+
+    func moveSubtitles(by d: Double) {
+        guard canMoveSubtitles else { return }
+        setShift(SubtitleShift.moved(subtitleShift, by: d))
+        if let now = avPlayer?.currentTime().seconds { sideCue = sideSubtitle?.text(at: now - subtitleShift) }
+    }
+
+    private func setShift(_ s: Double) {
+        subtitleShift = s
+        mpv?.set("sub-delay", String(s))
     }
 
     func clearSideSubtitle() {
         sideRefresh?.cancel()
         if mpv == nil { sideOn = nil }
+        setShift(0)
         sideSubtitle = nil
         sideCue = nil
         if let cueObserver { avPlayer?.removeTimeObserver(cueObserver) }
@@ -1266,7 +1302,7 @@ final class PlayerModel {
         cueObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
                 guard let self, let side = self.sideSubtitle else { return }
-                let line = side.text(at: t.seconds)
+                let line = side.text(at: t.seconds - self.subtitleShift)
                 if line != self.sideCue { self.sideCue = line }
             }
         }

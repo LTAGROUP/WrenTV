@@ -15,6 +15,7 @@ extension SubtitleStyle {
         let boxed = background > 0.005, onEdge = place == .screen
         let margin = onEdge ? 6.0 : 34, up = max(0, clear - margin / 720)
         return [
+            ("sub-bold", bold ? "yes" : "no"),
             ("sub-scale", String(size)),
             ("sub-color", "#FF" + hex(r) + hex(g) + hex(b)),
             ("sub-outline-size", edge == .outline ? "2.2" : "0"),
@@ -49,7 +50,7 @@ struct CueText: View {
         let size = style.points(height)
         let line = style.edge == .outline ? max(0.8, size * 0.035) : 0
         Text(text)
-            .font(.system(size: size, weight: .semibold))
+            .font(.system(size: size, weight: style.weight))
             .multilineTextAlignment(.center)
             .foregroundStyle(style.color)
             .shadow(color: .black.opacity(line > 0 ? 1 : 0), radius: 0, x: line, y: line)
@@ -105,6 +106,7 @@ struct SubtitleStyleRows: View {
 
     var body: some View {
         row("Size") { Segments(SubtitleStyle.sizes.map { ($0.value, compact ? $0.short : $0.name) }, names: SubtitleStyle.sizes.map(\.name), selection: $look.style.size) }
+        row("Bold") { Toggle("Bold", isOn: $look.style.bold).labelsHidden().toggleStyle(.switch).tint(.wrenEmber).controlSize(.small) }
         row("Color") {
             HStack(spacing: 8) {
                 ForEach(SubtitleStyle.Tint.allCases, id: \.self) { t in

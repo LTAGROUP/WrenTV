@@ -59,6 +59,9 @@ public sealed class Mpv
     /// Keys and clicks on the video (bound below), e.g. "fullscreen".
     public Action<string>? OnInput;
 
+    /// Whether subtitles are in heavier letters, kept on this PC.
+    public const string BoldKey = "subtitleBold";
+
     double position, duration, publishedPosition = -1;
 
     /// Whether libmpv-2.dll loads; see LoadError when it doesn't.
@@ -121,6 +124,7 @@ public sealed class Mpv
             ("user-agent", "WrenTV/0.1"),
             ("sub-font-size", "44"),
             ("sub-border-size", "2.5"),
+            ("sub-bold", WrenTV.Core.Store.Get<bool>(BoldKey) ? "yes" : "no"),
             ("audio-channels", "auto"),
             ("alang", "eng,en"),
             ("slang", "eng,en"),

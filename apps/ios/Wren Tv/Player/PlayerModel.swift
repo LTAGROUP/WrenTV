@@ -68,6 +68,13 @@ struct SideSubtitle: Equatable {
         return f.reduce(0) { $0 * 60 + $1 }
     }
 
+    /// Whether a newer copy has the line at `t` where this one does.
+    func agrees(with new: [Cue], at t: Double) -> Bool {
+        guard new.count == cues.count, !cues.isEmpty else { return false }
+        let i = max(0, (cues.lastIndex { $0.start <= t } ?? 0))
+        return abs(cues[i].start - new[i].start) < 0.2
+    }
+
     func text(at t: Double) -> String? {
         // Every cue that has started is checked, since a long one (a sign,
         // a song) can still be up under many short ones; a file's few
@@ -153,6 +160,8 @@ final class PlayerModel {
     private(set) var response: PlayResponse?
     /// Every subtitle the server lists for this file.
     private(set) var subtitles: [SubtitleTrack] = []
+    /// How many seconds later the viewer has moved the subtitles that are on.
+    private(set) var subtitleShift = 0.0
     /// What the stream's own subtitle says now, where the app draws it.
     private(set) var avCue: AttributedString?
     /// The line to draw. Over a TV or in a floating window the system draws it.
@@ -706,6 +715,7 @@ final class PlayerModel {
     /// last one may not fit this.
     private func forgetFile() {
         audioIndex = nil
+        subtitleShift = 0
         if sideIsAuto { dropSide() }
     }
 
@@ -1191,6 +1201,7 @@ final class PlayerModel {
         subtitles = []
         sideTracks = []
         sideRefresh?.cancel()
+        subtitleShift = 0
         sideSubtitle = nil
         sideCue = nil
         localFile = nil // the next episode streams from the server
@@ -1255,6 +1266,7 @@ final class PlayerModel {
             item.select(nil, in: group)
             selectedLegible = nil
         }
+        if sideOn != track.index { subtitleShift = 0 }
         sideSubtitle = SideSubtitle(track: track, cues: cues)
         watchCues()
         if !complete { refreshSide(track, last: text) }
@@ -1285,12 +1297,24 @@ final class PlayerModel {
     private func sideChanged(_ track: SubtitleTrack, _ text: String) -> Bool {
         guard sideSubtitle?.track == track else { return false }
         let cues = SideSubtitle.parse(text)
+        // Better timing where the viewer is takes the place of their own.
+        if let had = sideSubtitle, !had.agrees(with: cues, at: position - subtitleShift) { subtitleShift = 0 }
         if !cues.isEmpty { sideSubtitle = SideSubtitle(track: track, cues: cues) }
         return true
     }
 
+    /// Only those the app draws can be moved: the system times the stream's own.
+    var canMoveSubtitles: Bool { sideSubtitle != nil }
+
+    func moveSubtitles(by d: Double) {
+        guard let side = sideSubtitle else { return }
+        subtitleShift = SubtitleShift.moved(subtitleShift, by: d)
+        if let now = avPlayer?.currentTime().seconds { sideCue = side.text(at: now - subtitleShift) }
+    }
+
     func clearSideSubtitle() {
         sideRefresh?.cancel()
+        subtitleShift = 0
         sideSubtitle = nil
         sideCue = nil
         if let cueObserver { avPlayer?.removeTimeObserver(cueObserver) }
@@ -1302,7 +1326,7 @@ final class PlayerModel {
         cueObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
                 guard let self, let side = self.sideSubtitle else { return }
-                let line = side.text(at: t.seconds)
+                let line = side.text(at: t.seconds - self.subtitleShift)
                 if line != self.sideCue { self.sideCue = line }
             }
         }

@@ -65,7 +65,6 @@ final class MPVController {
             ("demuxer-readahead-secs", "60"),
             ("user-agent", "WrenTV/0.1"),
             ("sub-font-size", "39"),
-            ("sub-bold", "yes"),
             ("audio-channels", "auto"),
             ("alang", "eng,en"),
             ("slang", "eng,en"),

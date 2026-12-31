@@ -503,7 +503,7 @@ private struct SubtitlesMenu: View {
     let model: PlayerModel
     @State private var page = Page.list
 
-    private enum Page { case list, style, languages }
+    private enum Page { case list, style, timing, languages }
 
     private struct Sub: Identifiable {
         var id: String
@@ -528,6 +528,10 @@ private struct SubtitlesMenu: View {
                 .padding(.horizontal, 10).padding(.bottom, 4)
                 .onAppear { model.stylingSubtitles = true }
                 .onDisappear { model.stylingSubtitles = false }
+        case .timing:
+            MenuRow("Subtitle timing", symbol: "chevron.left", keepsOpen: true) { page = .list }
+            MenuDivider()
+            SubtitleShiftRow(shift: model.subtitleShift) { model.moveSubtitles(by: $0) }
         case .languages:
             MenuRow("More languages", symbol: "chevron.left", keepsOpen: true) { page = .list }
             MenuDivider()
@@ -570,6 +574,9 @@ private struct SubtitlesMenu: View {
         MenuDivider()
         if model.canSwapSubtitles {
             MenuRow("Wrong subtitles? Try another", symbol: "arrow.triangle.2.circlepath") { model.wrongSubtitles() }
+        }
+        if model.canMoveSubtitles {
+            MenuRow("Subtitle timing", symbol: "timer", trailing: model.subtitleShift == 0 ? "›" : "Moved  ›", keepsOpen: true) { page = .timing }
         }
         MenuRow("Subtitle style", symbol: "textformat.size", trailing: "›", keepsOpen: true) { page = .style }
         if !rest.isEmpty {
