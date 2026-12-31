@@ -326,7 +326,7 @@ fun PlayerScreen(target: PlayTarget) {
         val line = c.cue?.let { text -> remember(text) { cueWords(text) } }
             ?: if (c.stylingSubtitles && !c.picturesOn) AnnotatedString("This is how subtitles will look") else null
         if (line != null && playing) BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            CueText(line, look, maxHeight, Modifier.padding(bottom = room + maxHeight * look.raised))
+            CueText(line, look, maxHeight, Modifier.padding(bottom = look.bottom(40.dp, if (controls || credits) room else 0.dp, maxHeight)))
         }
         if (playing) Note(c, room + if (line != null) 62.dp else 0.dp)
 
@@ -386,11 +386,11 @@ private fun BoxScope.Note(c: PlayerController, bottom: Dp) {
     }
 }
 
-/** Darkens the picture behind the controls. */
+/** Darkens the picture behind the controls. Pure black: the app's own ground would light up the bars around the picture. */
 @Composable
 internal fun Scrims(more: Boolean) {
     val from by animateFloatAsState(if (more) 0.3f else 0.6f, label = "scrim")
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Wren.background.copy(alpha = 0.85f), 0.22f to Wren.background.copy(alpha = 0f), from to Wren.background.copy(alpha = 0f), 1f to Wren.background.copy(alpha = 0.92f))))
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.85f), 0.22f to Color.Black.copy(alpha = 0f), from to Color.Black.copy(alpha = 0f), 1f to Color.Black.copy(alpha = 0.92f))))
 }
 
 /** The menus over the bar, which hold it up while they're open. */
@@ -690,6 +690,8 @@ private fun SeekBar(c: PlayerController, modifier: Modifier = Modifier) {
                 fun bar(from: Float, to: Float, color: Color) = drawRect(color, androidx.compose.ui.geometry.Offset(from, top), androidx.compose.ui.geometry.Size((to - from).coerceAtLeast(0f), h))
                 bar(0f, size.width, Wren.cream.copy(alpha = 0.25f))
                 if (length > 0) {
+                    // What's ready to play.
+                    bar(0f, x(c.ready), Wren.cream.copy(alpha = 0.32f))
                     listOfNotNull(c.markers.recap, c.markers.intro, c.markers.credits).forEach { bar(x(it.start), maxOf(x(it.end), x(it.start) + 2f), Wren.ember.copy(alpha = 0.4f)) }
                     bar(0f, size.width * fraction, Wren.ember)
                     c.chapters.filter { it.start > 0.5 }.forEach { bar(x(it.start) - 1.dp.toPx(), x(it.start) + 1.dp.toPx(), Wren.background.copy(alpha = 0.7f)) }

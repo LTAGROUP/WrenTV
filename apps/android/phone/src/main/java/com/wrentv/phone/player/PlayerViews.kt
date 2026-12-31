@@ -152,10 +152,10 @@ fun VideoSurface(player: Player, modifier: Modifier = Modifier, fill: Boolean = 
     )
 }
 
-/** Darkens the picture behind the controls. */
+/** Darkens the picture behind the controls. Pure black: the app's own ground would light up the bars around the picture. */
 @Composable
 fun PlayerScrims(shape: PlayerShape) {
-    val g = Wren.background
+    val g = Color.Black
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to g.copy(alpha = 0.85f), 0.26f to g.copy(alpha = 0f), 0.55f to g.copy(alpha = 0f), 1f to g.copy(alpha = 0.92f)))) {
         // The buttons are on the picture itself here.
         if (shape == PlayerShape.Sideways) Box(Modifier.fillMaxSize().background(g.copy(alpha = 0.28f)))
@@ -189,7 +189,7 @@ class PlayerStep(val icon: ImageVector, val name: String, val go: () -> Unit)
 fun Transport(paused: Boolean, big: Boolean, back: PlayerStep, ahead: PlayerStep, modifier: Modifier = Modifier, canStep: Boolean = true, toggle: () -> Unit) {
     val step: @Composable (PlayerStep) -> Unit = { s ->
         Press(s.go, enabled = canStep, label = s.name, ring = false) {
-            Box(Modifier.size(if (big) 54.dp else 44.dp).background(Wren.background.copy(alpha = if (big) 0.45f else 0f), CircleShape), contentAlignment = Alignment.Center) { Symbol(s.icon, if (big) 31.dp else 25.dp) }
+            Box(Modifier.size(if (big) 54.dp else 44.dp).background(Color.Black.copy(alpha = if (big) 0.45f else 0f), CircleShape), contentAlignment = Alignment.Center) { Symbol(s.icon, if (big) 31.dp else 25.dp) }
         }
     }
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (big) 40.dp else 14.dp)) {

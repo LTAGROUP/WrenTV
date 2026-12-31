@@ -31,14 +31,12 @@ struct PreferencesView: View {
         }
     }
 
-    private var tracked: Bool { Tracker.allCases.contains { links.status[$0].map { $0.available || $0.linked } ?? false } }
-
     var body: some View {
         ScrollViewReader { proxy in
             HStack(alignment: .top, spacing: 0) {
                 if !m.compact {
                     VStack(spacing: 2) {
-                        ForEach(Part.allCases.filter { $0 != .trackers || tracked }, id: \.self) { p in
+                        ForEach(Part.allCases.filter { $0 != .trackers || !links.shown.isEmpty }, id: \.self) { p in
                             sideTab(p) {
                                 part = p
                                 withAnimation(.wren(0.4)) { proxy.scrollTo(p, anchor: .top) }
@@ -99,8 +97,8 @@ struct PreferencesView: View {
                     Text("Kept on this \(UIDevice.current.model). Subtitles that are pictures, from Blu-rays and DVDs, keep their own look.")
                 }
                 watching.disabled(!loaded)
-                ForEach(Tracker.allCases) { t in
-                    if t == Tracker.allCases.first { TrackerSection(tracker: t, links: links, anchor: Part.trackers) } else { TrackerSection(tracker: t, links: links) }
+                ForEach(links.shown) { t in
+                    if t == links.shown.first { TrackerSection(tracker: t, links: links, anchor: Part.trackers) } else { TrackerSection(tracker: t, links: links) }
                 }
                 browsing
                 device
@@ -222,6 +220,7 @@ struct PreferencesView: View {
             .padding(.vertical, 4)
             .id(Part.browsing)
             NavigationLink(value: LayoutsRoute()) { RowName("Page layouts", "The rows on Home, Movies and TV Shows, and their order") }
+            if !state.isKids { NavigationLink(value: CatalogsRoute()) { RowName("My catalogs", "Lists and addon catalogs only you see") } }
         } header: { RowsHeading("Browsing") }
     }
 
@@ -266,31 +265,8 @@ struct PreferencesView: View {
     }
 }
 
-/// The caller's Simkl and Trakt links. The settings page loads them, not the
-/// sections: a section with nothing to show yet never runs its own task.
-@MainActor @Observable
-final class TrackerLinks {
-    private(set) var status: [Tracker: TrackerStatus] = [:]
-    /// Changing it loads again.
-    private(set) var tick = 0
-
-    func reload() { tick += 1 }
-
-    /// Loads both, then keeps checking while one waits on approval or an import.
-    func watch(_ api: WrenTVAPI?) async {
-        guard let api else { return }
-        while !Task.isCancelled {
-            for t in Tracker.allCases {
-                if let s = try? await api.tracker(t) { status[t] = s }
-            }
-            guard status.values.contains(where: \.busy) else { return }
-            try? await Task.sleep(for: .seconds(3))
-        }
-    }
-}
-
-/// Linking Simkl or Trakt: what's watched here is sent there, and its history
-/// imported. Hidden when the server has no app for the tracker.
+/// Linking a tracker: what's watched here is sent there, its history imported,
+/// and the watchlists kept alike.
 struct TrackerSection: View {
     let tracker: Tracker
     let links: TrackerLinks
@@ -301,13 +277,13 @@ struct TrackerSection: View {
     @State private var error: String?
 
     var body: some View {
-        if let s = links.status[tracker], s.available || s.linked {
+        if let s = links.status[tracker] {
             Section {
                 rows(s)
             } header: {
                 RowsHeading(tracker.name).id(anchor ?? AnyHashable(tracker))
             } footer: {
-                Text(error ?? footer(s)).foregroundStyle(error == nil ? Color.secondary : Color.red)
+                Text(error ?? s.note(tracker.name)).foregroundStyle(error == nil ? Color.secondary : Color.red)
             }
         }
     }
@@ -315,11 +291,15 @@ struct TrackerSection: View {
     @ViewBuilder private func rows(_ s: TrackerStatus) -> some View {
         if s.linked, let a = s.account {
             LabeledContent("Linked to", value: a.username ?? tracker.name)
-            Toggle("Send what I watch to \(tracker.name)", isOn: Binding(get: { a.scrobble }, set: { on in act { try await $0.trackerScrobble(tracker, on) } }))
-            Button("Import history again") { act { try await $0.trackerImport(tracker) } }
-                .disabled(s.importing == true || a.importStatus == "running")
+            Toggle(isOn: Binding(get: { a.scrobble }, set: { on in act { try await $0.trackerScrobble(tracker, on) } })) { RowName("Send what I watch to \(tracker.name)") }
+            if let on = a.watchlist {
+                Toggle(isOn: Binding(get: { on }, set: { on in act { try await $0.trackerWatchlist(tracker, on) } })) {
+                    RowName("Sync my watchlist", watchlistSyncNote(tracker.name))
+                }
+            }
+            Button("Import history again") { act { try await $0.trackerImport(tracker) } }.disabled(s.bringing)
             Button("Disconnect", role: .destructive) { act { try await $0.trackerUnlink(tracker) } }
-        } else if let p = s.pending, (p.error ?? "").isEmpty {
+        } else if s.waiting, let p = s.pending {
             LabeledContent("Code", value: p.userCode)
                 .font(.title3.monospaced())
                 .textSelection(.enabled)
@@ -335,22 +315,6 @@ struct TrackerSection: View {
                 }
             }
         }
-    }
-
-    private func footer(_ s: TrackerStatus) -> String {
-        if s.linked, let a = s.account {
-            if s.importing == true || a.importStatus == "running" { return "Importing your history…" }
-            if a.importStatus == "done" {
-                return "Last import: \(a.importMovies ?? 0) movies and \(a.importEpisodes ?? 0) episodes marked watched."
-            }
-            if let e = a.importStatus, !e.isEmpty { return "Import failed: \(e)" }
-            return "What you watch here is marked watched on \(tracker.name)."
-        }
-        if let p = s.pending {
-            if let e = p.error, !e.isEmpty { return e }
-            return "Open the link and enter the code. Waiting for you to approve it on \(tracker.name)…"
-        }
-        return "Link your \(tracker.name) account to import what you’ve already watched and keep \(tracker.name) up to date as you watch here."
     }
 
     private func act(_ f: @escaping (WrenTVAPI) async throws -> Void) {

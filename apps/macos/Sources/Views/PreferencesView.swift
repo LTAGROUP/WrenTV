@@ -107,7 +107,7 @@ struct SettingsPage: View {
                     }
                 }
             }
-            ForEach(Tracker.allCases) { TrackerSection(tracker: $0, links: links) }
+            ForEach(links.shown) { TrackerSection(tracker: $0, links: links) }
         }
     }
 
@@ -205,6 +205,9 @@ struct SettingsPage: View {
                 SettingRow("Page layouts", detail: "Choose the rows on Home, Movies and TV Shows, and their order") {
                     NavigationLink(value: LayoutsRoute()) { Text("Edit") }.buttonStyle(.softCapsule)
                 }
+                SettingRow("My catalogs", detail: "Lists and addon catalogs only you see") {
+                    NavigationLink(value: CatalogsRoute()) { Text("Open") }.buttonStyle(.softCapsule)
+                }
             }
         }
     }
@@ -259,31 +262,8 @@ struct SettingsWindow: View {
     }
 }
 
-/// The caller's Simkl and Trakt links. The settings page loads them, not the
-/// sections: a section with nothing to show yet never runs its own task.
-@MainActor @Observable
-final class TrackerLinks {
-    private(set) var status: [Tracker: TrackerStatus] = [:]
-    /// Changing it loads again.
-    private(set) var tick = 0
-
-    func reload() { tick += 1 }
-
-    /// Loads both, then keeps checking while one waits on approval or an import.
-    func watch(_ api: WrenTVAPI?) async {
-        guard let api else { return }
-        while !Task.isCancelled {
-            for t in Tracker.allCases {
-                if let s = try? await api.tracker(t) { status[t] = s }
-            }
-            guard status.values.contains(where: \.busy) else { return }
-            try? await Task.sleep(for: .seconds(3))
-        }
-    }
-}
-
-/// Linking Simkl or Trakt: what's watched here is sent there, and its history
-/// imported. Hidden when the server has no app for the tracker.
+/// Linking a tracker: what's watched here is sent there, its history imported,
+/// and the watchlists kept alike.
 struct TrackerSection: View {
     let tracker: Tracker
     let links: TrackerLinks
@@ -292,8 +272,8 @@ struct TrackerSection: View {
     @State private var error: String?
 
     var body: some View {
-        if let s = links.status[tracker], s.available || s.linked {
-            CardSection(tracker.name, footer: error ?? footer(s)) { rows(s) }
+        if let s = links.status[tracker] {
+            CardSection(tracker.name, footer: error ?? s.note(tracker.name)) { rows(s) }
         }
     }
 
@@ -303,13 +283,17 @@ struct TrackerSection: View {
                 HStack(spacing: 8) {
                     Button("Import history again") { act { try await $0.trackerImport(tracker) } }
                         .buttonStyle(.softCapsule)
-                        .disabled(s.importing == true || a.importStatus == "running")
+                        .disabled(s.bringing)
                     Button("Disconnect") { act { try await $0.trackerUnlink(tracker) } }.buttonStyle(.softCapsule)
                 }
             }
             SettingToggle("Send what I watch to \(tracker.name)",
                           isOn: Binding(get: { a.scrobble }, set: { on in act { try await $0.trackerScrobble(tracker, on) } }))
-        } else if let p = s.pending, (p.error ?? "").isEmpty {
+            if let on = a.watchlist {
+                SettingToggle("Sync my watchlist", detail: watchlistSyncNote(tracker.name),
+                              isOn: Binding(get: { on }, set: { on in act { try await $0.trackerWatchlist(tracker, on) } }))
+            }
+        } else if s.waiting, let p = s.pending {
             SettingRow("Enter this code", detail: p.url.replacingOccurrences(of: "https://", with: "")) {
                 HStack(spacing: 8) {
                     Text(p.userCode).font(.system(size: 18, weight: .semibold, design: .monospaced)).textSelection(.enabled).padding(.trailing, 8)
@@ -328,22 +312,6 @@ struct TrackerSection: View {
                 .buttonStyle(.softCapsule)
             }
         }
-    }
-
-    private func footer(_ s: TrackerStatus) -> String {
-        if s.linked, let a = s.account {
-            if s.importing == true || a.importStatus == "running" { return "Importing your history…" }
-            if a.importStatus == "done" {
-                return "Last import: \(a.importMovies ?? 0) movies and \(a.importEpisodes ?? 0) episodes marked watched."
-            }
-            if let e = a.importStatus, !e.isEmpty { return "Import failed: \(e)" }
-            return "What you watch here is marked watched on \(tracker.name)."
-        }
-        if let p = s.pending {
-            if let e = p.error, !e.isEmpty { return e }
-            return "Open the link and enter the code. Waiting for you to approve it on \(tracker.name)…"
-        }
-        return "Link your \(tracker.name) account to import what you've already watched and keep \(tracker.name) up to date as you watch here."
     }
 
     private func act(_ f: @escaping (WrenTVAPI) async throws -> Void) {

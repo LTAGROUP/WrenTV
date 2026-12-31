@@ -22,17 +22,17 @@ enum PlayerShape {
     }
 }
 
-/// Darkens the picture behind the controls.
+/// Darkens the picture behind the controls. Pure black: the app's own ground would light up the bars around the picture.
 struct PlayerScrims: View {
     let shape: PlayerShape
 
     var body: some View {
         ZStack {
-            LinearGradient(stops: [.init(color: .wrenBackground.opacity(0.85), location: 0), .init(color: .wrenBackground.opacity(0), location: 0.26),
-                                   .init(color: .wrenBackground.opacity(0), location: 0.55), .init(color: .wrenBackground.opacity(0.92), location: 1)],
+            LinearGradient(stops: [.init(color: .black.opacity(0.85), location: 0), .init(color: .black.opacity(0), location: 0.26),
+                                   .init(color: .black.opacity(0), location: 0.55), .init(color: .black.opacity(0.92), location: 1)],
                            startPoint: .top, endPoint: .bottom)
             // The buttons are on the picture itself here.
-            if shape == .sideways { Color.wrenBackground.opacity(0.28) }
+            if shape == .sideways { Color.black.opacity(0.28) }
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -118,7 +118,7 @@ struct Transport: View {
             Image(systemName: s.symbol).font(.system(size: big ? 27 : 20, weight: .medium))
                 .foregroundStyle(Color.wrenCream)
                 .frame(width: big ? 54 : 44, height: big ? 54 : 44)
-                .background(Color.wrenBackground.opacity(big ? 0.45 : 0), in: Circle())
+                .background(Color.black.opacity(big ? 0.45 : 0), in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(PlainPress())

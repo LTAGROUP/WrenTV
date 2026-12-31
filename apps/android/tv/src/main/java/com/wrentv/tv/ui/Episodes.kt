@@ -63,7 +63,7 @@ fun EpisodeCard(e: Item, onClick: () -> Unit, modifier: Modifier = Modifier, wid
                 CardTag(tag, Modifier.padding(8.dp))
             }
             if (e.isWatched) WatchedTick(Modifier.align(Alignment.TopEnd).padding(8.dp))
-            e.progress?.takeIf { it.position > 0 && !it.watched }?.let { ProgressStrip(it.fraction, Modifier.align(Alignment.BottomCenter)) }
+            e.progress?.takeIf { it.position > 0 }?.let { ProgressStrip(it.fraction, Modifier.align(Alignment.BottomCenter)) }
         }
         Column(Modifier.padding(top = 8.dp).alpha(if (focused) 1f else 0.85f)) {
             Words("${e.episodeNumber}. ${e.title}", 14.5.sp, weight = FontWeight.Medium, lines = 1)

@@ -252,14 +252,6 @@ class WrenTVApi(val baseUrl: HttpUrl, val auth: TokenSource? = null) {
     suspend fun person(id: Int): Person = get("/api/people/$id")
     suspend fun company(id: Int): Company = get("/api/companies/$id")
 
-    // Simkl and Trakt: link with a code, then what's watched here goes there.
-    suspend fun tracker(t: Tracker): TrackerStatus = get("/api/me/${t.id}")
-    suspend fun trackerLink(t: Tracker): TrackerPending = post("/api/me/${t.id}/link")
-    suspend fun trackerCancelLink(t: Tracker) { send("DELETE", "/api/me/${t.id}/link") }
-    suspend fun trackerUnlink(t: Tracker) { send("DELETE", "/api/me/${t.id}") }
-    suspend fun trackerImport(t: Tracker) { send("POST", "/api/me/${t.id}/import") }
-    suspend fun trackerScrobble(t: Tracker, on: Boolean) { send("PATCH", "/api/me/${t.id}", body = buildJsonObject { put("scrobble", on) }) }
-
     // A sign-in code a TV shows: a signed-in phone approves it.
     suspend fun pairInfo(code: String): PairInfo = get("/api/pair/$code")
     suspend fun approvePair(code: String) { send("POST", "/api/pair/$code/approve") }

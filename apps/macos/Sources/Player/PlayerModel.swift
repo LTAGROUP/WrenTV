@@ -101,6 +101,9 @@ final class PlayerModel {
     var shown: Double { seekTarget ?? position }
     var paused = false
     var buffering = false
+    /// How far the video is ready to play, for the timeline.
+    private(set) var ready = 0.0
+    @ObservationIgnored private var lastSpeed = 0.0
     var volume: Float = 1
     var muted = false
 
@@ -292,6 +295,8 @@ final class PlayerModel {
             return
         }
         sessionId = resp.sessionId
+        ready = 0
+        lastSpeed = 0
         response = resp
         onlineSubtitles = resp.onlineSubtitles ?? false
         sideTracks = (resp.subtitles ?? []).filter { $0.index >= 10000 && $0.url != nil }
@@ -429,6 +434,12 @@ final class PlayerModel {
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
         }
+        // It goes on filling while the picture is paused.
+        item.publisher(for: \.loadedTimeRanges).receive(on: DispatchQueue.main).sink { [weak self, weak item] _ in
+            guard let self, let item, self.avPlayer?.currentItem === item else { return }
+            let to = (item.ready ?? 0).rounded(.down)
+            if to != self.ready { self.ready = to }
+        }.store(in: &healthSubs)
         statusSub = item.publisher(for: \.status).receive(on: DispatchQueue.main).sink { [weak self] status in
             if status == .failed {
                 self?.failed(item.error?.localizedDescription ?? "Playback failed")
@@ -537,6 +548,7 @@ final class PlayerModel {
             buffering = $0
             if !$0 { timing.endStall() } else if !paused { timing.waiting() }
         }
+        c.onReady = { [weak self] in self?.ready = $0 }
         c.onTracks = { [weak self] in self?.mpvTracks = $0 }
         c.onEnd = { [weak self] in
             guard let self else { return }
@@ -738,8 +750,11 @@ final class PlayerModel {
         subtitleNote = nil
     }
 
+    /// What the controls cover at the foot of the window, as a part of its height.
+    var covered = 0.0 { didSet { if covered != oldValue { applySubtitleStyle() } } }
+
     func applySubtitleStyle() {
-        for (k, v) in SubtitleLook.shared.style.mpv { mpv?.set(k, v) }
+        for (k, v) in SubtitleLook.shared.style.mpv(clear: covered) { mpv?.set(k, v) }
     }
 
     // MARK: Automatic subtitles
@@ -1261,51 +1276,30 @@ final class PlayerModel {
 
     /// What the stats overlay shows: how the title is playing right now.
     func stats() -> [(String, String)] {
-        var rows: [(String, String)] = []
-        let r = response
-        rows.append(("Playback", [methodLabel, r?.engine ?? ""].filter { !$0.isEmpty }.joined(separator: " · ").nonEmpty ?? (isOffline ? "Downloaded" : "—")))
-        if let v = versions.first(where: { $0.id == fileId }), !v.label.isEmpty { rows.append(("Version", v.label)) }
-        if let info = r?.info {
-            if !info.container.isEmpty { rows.append(("Container", info.container)) }
-            if let b = info.bitrate, b > 0 { rows.append(("Source bitrate", Self.mbps(Double(b)))) }
-            if let v = info.video?.first {
-                let size = v.width.map { "\($0)×\(v.height ?? 0)" }
-                rows.append(("Video", [v.codec, size, v.hdr].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")))
-            }
-            if let a = info.audio?.first(where: { $0.typeIndex == (audioIndex ?? r?.decision?.audioIndex) }) ?? info.audio?.first {
-                var s = a.codecLabel
-                if let c = r?.decision?.audioCodec, !c.isEmpty, c != a.codec { s += " → " + c.uppercased() }
-                rows.append(("Audio", s))
-            }
-        }
+        var r = PlaybackRows()
+        r.method = methodLabel
+        r.offline = isOffline
+        r.response = response
+        r.version = versions.first { $0.id == fileId }?.label
+        r.audioIndex = audioIndex
+        r.subtitles = sideTracks.first { $0.index == sideOn }.map { "\($0.label) · Found online" }
+            ?? mpvTracks.first { $0.type == "sub" && $0.selected }?.title ?? avSubtitle?.displayName
+        r.markers = markers.source
         if let mpv {
-            let w = mpv.string("width"), h = mpv.string("height")
-            if let w, let h { rows.append(("Showing", "\(w)×\(h)")) }
-            if let hw = mpv.string("hwdec-current")?.nonEmpty { rows.append(("Decoder", hw == "no" ? "Software" : "Hardware (\(hw))")) }
-            if let b = mpv.string("video-bitrate").flatMap(Double.init), b > 0 { rows.append(("Stream bitrate", Self.mbps(b))) }
-            if let c = mpv.string("demuxer-cache-duration").flatMap(Double.init) { rows.append(("Buffer ahead", String(format: "%.1f s", c))) }
-            if let d = mpv.string("frame-drop-count") { rows.append(("Dropped frames", d)) }
+            let number = { (name: String) in mpv.string(name).flatMap(Double.init) ?? 0 }
+            if let w = mpv.string("width"), let h = mpv.string("height") { r.showing = "\(w)×\(h)" }
+            r.decoder = mpv.string("hwdec-current")?.nonEmpty.map { $0 == "no" ? "Software" : "Hardware (\($0))" }
+            r.streamBitrate = number("video-bitrate")
+            r.ahead = mpv.string("demuxer-cache-duration").flatMap(Double.init)
+            r.dropped = mpv.string("frame-drop-count")
+            // Nothing comes in while it's full; the last figure stands.
+            let speed = number("cache-speed") * 8
+            if speed > 0 { lastSpeed = speed }
+            r.connection = lastSpeed
         }
-        if let item = avPlayer?.currentItem {
-            let size = item.presentationSize
-            if size.width > 0 { rows.append(("Showing", "\(Int(size.width))×\(Int(size.height))")) }
-            let now = item.currentTime().seconds
-            let ahead = item.loadedTimeRanges.map(\.timeRangeValue).first { $0.start.seconds <= now + 0.5 && $0.end.seconds > now }
-                .map { $0.end.seconds - now } ?? 0
-            rows.append(("Buffer ahead", String(format: "%.1f s", ahead)))
-            if let e = item.accessLog()?.events.last {
-                if e.indicatedBitrate > 0 { rows.append(("Stream bitrate", Self.mbps(e.indicatedBitrate))) }
-                if e.observedBitrate > 0 { rows.append(("Connection", Self.mbps(e.observedBitrate))) }
-                if e.numberOfDroppedVideoFrames >= 0 { rows.append(("Dropped frames", "\(e.numberOfDroppedVideoFrames)")) }
-                if e.numberOfStalls > 0 { rows.append(("Stalls", "\(e.numberOfStalls)")) }
-            }
-        }
-        rows.append(("Skip markers", markers.source?.nonEmpty ?? "none"))
-        if let why = r?.decision?.reasons, !why.isEmpty { rows.append(("Why", why.joined(separator: "; "))) }
-        return rows
+        if let item = avPlayer?.currentItem { r.read(item) }
+        return r.all
     }
-
-    private static func mbps(_ bps: Double) -> String { String(format: "%.1f Mbps", bps / 1_000_000) }
 
     private func describe(_ r: PlayResponse) -> String {
         var parts: [String] = []
@@ -1323,8 +1317,4 @@ final class PlayerModel {
         }
         return parts.joined(separator: " · ")
     }
-}
-
-private extension String {
-    var nonEmpty: String? { isEmpty ? nil : self }
 }

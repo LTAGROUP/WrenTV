@@ -22,7 +22,7 @@ struct EpisodeCard: View {
                     .opacity(e.isWatched && tag == nil ? 0.6 : 1)
                     .overlay(alignment: .topLeading) { if let tag { CardTag(text: tag) } }
                     .overlay(alignment: .topTrailing) { if e.isWatched { WatchedTick().padding(14) } }
-                    .overlay(alignment: .bottom) { if let p = e.progress, p.position > 0, !p.watched { ProgressStrip(fraction: p.fraction) } }
+                    .overlay(alignment: .bottom) { if let p = e.progress, p.position > 0 { ProgressStrip(fraction: p.fraction) } }
                     .frame(width: width, height: h).background(Color.wrenRaised).clipShape(shape)
                     .overlay(shape.strokeBorder(on ? Color.wrenCream : tag != nil ? .wrenEmber : .clear, lineWidth: on ? 6 : 4))
             }

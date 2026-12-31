@@ -128,7 +128,7 @@ struct ProgressStrip: View {
 /// "52m left" for something partly watched.
 func timeLeft(_ p: WatchState) -> String? {
     let left = p.duration - p.position
-    guard p.duration > 0, left > 60, !p.watched else { return nil }
+    guard p.duration > 0, left > 60 else { return nil }
     return "\(formatDuration(left)) left"
 }
 
@@ -192,7 +192,7 @@ struct LandscapeCard: View {
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .overlay { RemoteImage(url: state.api?.imageURL(item.stillPath ?? item.backdropPath, size: "w500")) }
                 .overlay(alignment: .bottom) {
-                    if let p = item.progress, p.position > 0, !p.watched { ProgressStrip(fraction: p.fraction) }
+                    if let p = item.progress, p.position > 0 { ProgressStrip(fraction: p.fraction) }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .hoverLift(cornerRadius: 10)

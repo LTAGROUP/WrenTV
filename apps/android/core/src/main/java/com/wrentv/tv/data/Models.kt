@@ -41,7 +41,8 @@ data class Item(
 ) {
     val isPlayable: Boolean get() = kind == "movie" || kind == "episode"
     val isWatched: Boolean get() = progress?.watched ?: false
-    val inProgress: Boolean get() = progress?.let { !it.watched && it.position > 30 } ?: false
+    /** Partway through, for the first time or again. */
+    val inProgress: Boolean get() = (progress?.position ?: 0.0) > 30
 
     /** "S1 · E4" for episodes. */
     val episodeLabel: String get() = "S$seasonNumber · E$episodeNumber"
@@ -257,35 +258,6 @@ val WatchedPercents = listOf(50, 60, 70, 75, 80, 85, 90, 95, 98)
 val ContinueAfters = listOf(10 to "10 seconds", 30 to "30 seconds", 60 to "1 minute", 120 to "2 minutes", 300 to "5 minutes", 600 to "10 minutes")
 
 fun continueAfterLabel(s: Int): String = ContinueAfters.firstOrNull { it.first == s }?.second ?: if (s % 60 == 0) "${s / 60} minutes" else "$s seconds"
-
-/** A watch tracker accounts can be linked to. */
-enum class Tracker(val id: String, val label: String) { Simkl("simkl", "Simkl"), Trakt("trakt", "Trakt") }
-
-/** The caller's Simkl or Trakt link, from /api/me/simkl or /api/me/trakt. */
-@Serializable
-data class TrackerStatus(
-    val available: Boolean = false,
-    val linked: Boolean = false,
-    val account: TrackerAccount? = null,
-    val pending: TrackerPending? = null,
-    val importing: Boolean = false,
-) {
-    /** Worth checking again soon: waiting on approval or an import. */
-    val busy: Boolean get() = (pending != null && pending.error.isNullOrEmpty()) || importing || account?.importStatus == "running"
-}
-
-@Serializable
-data class TrackerAccount(
-    val username: String = "",
-    val scrobble: Boolean = false,
-    val importStatus: String = "",
-    val importAt: Long = 0,
-    val importMovies: Int = 0,
-    val importEpisodes: Int = 0,
-)
-
-@Serializable
-data class TrackerPending(val userCode: String = "", val url: String = "", val urlComplete: String? = null, val error: String? = null)
 
 @Serializable
 data class PairInfo(val device: String = "TV", val approved: Boolean = false)
@@ -552,6 +524,8 @@ data class ItemDetail(
     val looking: Boolean? = null,
     /** A season's episodes that haven't aired. */
     val upcoming: List<UpcomingEpisode>? = null,
+    /** The version this viewer last had on here, which plays unless they pick another. */
+    val pickedFileId: String? = null,
 ) {
     val coming: Boolean get() = comingSoon == true
 }
@@ -618,6 +592,9 @@ data class Decision(
     val method: String = "",
     val audioCodec: String? = null,
     val audioIndex: Int? = null,
+    /** The picture and sound go out as they are in the file. */
+    val videoCopy: Boolean = false,
+    val audioCopy: Boolean = false,
     val reasons: List<String>? = null,
 )
 

@@ -146,7 +146,7 @@ struct EpisodeCard: View {
                         if e.isWatched { WatchedTick().padding(8) }
                     }
                     .overlay(alignment: .bottom) {
-                        if let p = e.progress, p.position > 0, !p.watched { ProgressStrip(fraction: p.fraction) }
+                        if let p = e.progress, p.position > 0 { ProgressStrip(fraction: p.fraction) }
                     }
                     .clipShape(art)
                     .overlay(art.strokeBorder(tag != nil ? Color.wrenEmber : .white.opacity(hover ? 0.4 : 0.08), lineWidth: tag != nil ? 2 : 1))

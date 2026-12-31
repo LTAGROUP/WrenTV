@@ -32,6 +32,7 @@ sealed interface Route {
 
     // Opened from Settings.
     data object Layouts : Route { override val key = "layouts" }
+    data object MyCatalogs : Route { override val key = "my-catalogs" }
     data class LayoutEditor(val scope: String, val title: String) : Route { override val key = "layout-editor:$scope" }
 
     // Pushed pages.

@@ -172,7 +172,7 @@ private struct PlayerContent: View {
             if model.buffering || model.seekTarget != nil && !model.paused { WrenSpinner() }
             if let cue = shownCue {
                 CueText(cue, style: look.style, height: height)
-                    .padding(.bottom, cueRoom + look.style.raised * height)
+                    .padding(.bottom, look.style.bottom(56, clear: cueRoom == 56 ? 0 : cueRoom, height: height))
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .allowsHitTesting(false)
             }
@@ -186,6 +186,7 @@ private struct PlayerContent: View {
         }
         .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
         .onChange(of: look.style) { model.applySubtitleStyle() }
+        .onChange(of: cueRoom == 56 ? 0 : cueRoom / max(height, 1), initial: true) { model.covered = $1 }
         .animation(.wren(0.32), value: model.shelfOpen)
         .animation(.wren(0.3), value: model.skip)
     }
@@ -314,11 +315,11 @@ private struct Waiting: View {
     }
 }
 
-/// Darkens the picture behind the controls.
+/// Darkens the picture behind the controls. Pure black: the app's own ground would light up the bars around the picture.
 struct PlayerScrims: View {
     var body: some View {
-        LinearGradient(stops: [.init(color: .wrenBackground.opacity(0.85), location: 0), .init(color: .wrenBackground.opacity(0), location: 0.22),
-                               .init(color: .wrenBackground.opacity(0), location: 0.6), .init(color: .wrenBackground.opacity(0.9), location: 1)],
+        LinearGradient(stops: [.init(color: .black.opacity(0.85), location: 0), .init(color: .black.opacity(0), location: 0.22),
+                               .init(color: .black.opacity(0), location: 0.6), .init(color: .black.opacity(0.9), location: 1)],
                        startPoint: .top, endPoint: .bottom)
             .allowsHitTesting(false)
     }
@@ -506,6 +507,7 @@ private struct Timeline: View {
             ZStack(alignment: .leading) {
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color.wrenCream.opacity(0.25))
+                    Rectangle().fill(Color.wrenCream.opacity(0.3)).frame(width: x(model.ready)).opacity(model.ready > model.position ? 1 : 0)
                     ForEach([model.markers.recap, model.markers.intro, model.markers.credits].compactMap { $0 }, id: \.start) { r in
                         Rectangle().fill(Color.wrenEmber.opacity(0.4)).frame(width: max(2, x(r.end) - x(r.start))).offset(x: x(r.start))
                     }
@@ -702,7 +704,7 @@ private struct SubtitlesMenu: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 4)
             }
-            .frame(width: 330)
+            .frame(width: 380)
             .onAppear { model.stylingSubtitles = true }
             .onDisappear { model.stylingSubtitles = false }
         case .languages:

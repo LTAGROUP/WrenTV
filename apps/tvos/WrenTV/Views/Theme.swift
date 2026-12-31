@@ -130,7 +130,7 @@ func formatClock(_ seconds: Double) -> String {
 /// "52m left" for something partly watched.
 func timeLeft(_ p: WatchState) -> String? {
     let left = p.duration - p.position
-    guard p.duration > 0, left > 60, !p.watched else { return nil }
+    guard p.duration > 0, left > 60 else { return nil }
     return "\(formatDuration(left)) left"
 }
 

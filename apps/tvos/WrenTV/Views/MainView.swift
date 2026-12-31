@@ -113,5 +113,6 @@ private extension View {
             .navigationDestination(for: HubRoute.self) { HubView(route: $0) }
             .navigationDestination(for: LayoutEditorRoute.self) { LayoutEditorView(route: $0) }
             .navigationDestination(for: LayoutsRoute.self) { _ in LayoutsView() }
+            .navigationDestination(for: CatalogsRoute.self) { _ in MyCatalogsView() }
     }
 }

@@ -32,6 +32,8 @@ final class MPVController {
     var onEnd: (() -> Void)?
     var onTracks: (([MPVTrack]) -> Void)?
     var onBuffering: ((Bool) -> Void)?
+    /// How far the video is ready to play.
+    var onReady: ((Double) -> Void)?
     var onError: ((String) -> Void)?
     /// The picture started, or started again after a seek.
     var onStarted: (() -> Void)?
@@ -41,6 +43,7 @@ final class MPVController {
     private var duration = 0.0
     /// Last position sent to the UI; time-pos fires every frame, which is far more than the controls need.
     private var publishedPosition = -1.0
+    private var publishedReady = -1.0
     /// Why the current file wouldn't open, from mpv's log. Only used on `queue`.
     private var reason: String?
 
@@ -79,6 +82,7 @@ final class MPVController {
         mpv_observe_property(handle, 0, "pause", MPV_FORMAT_FLAG)
         mpv_observe_property(handle, 0, "eof-reached", MPV_FORMAT_FLAG)
         mpv_observe_property(handle, 0, "paused-for-cache", MPV_FORMAT_FLAG)
+        mpv_observe_property(handle, 0, "demuxer-cache-time", MPV_FORMAT_DOUBLE)
         mpv_observe_property(handle, 0, "track-list/count", MPV_FORMAT_INT64)
         mpv_set_wakeup_callback(handle, { ctx in
             let c = Unmanaged<MPVController>.fromOpaque(ctx!).takeUnretainedValue()
@@ -189,6 +193,11 @@ final class MPVController {
             DispatchQueue.main.async { self.onTime?(t, d) }
         case ("duration", MPV_FORMAT_DOUBLE):
             duration = p.data.assumingMemoryBound(to: Double.self).pointee
+        case ("demuxer-cache-time", MPV_FORMAT_DOUBLE):
+            let to = p.data.assumingMemoryBound(to: Double.self).pointee.rounded(.down)
+            guard to != publishedReady else { return }
+            publishedReady = to
+            DispatchQueue.main.async { self.onReady?(to) }
         case ("pause", MPV_FORMAT_FLAG):
             let v = p.data.assumingMemoryBound(to: Int32.self).pointee != 0
             DispatchQueue.main.async { self.onPause?(v) }

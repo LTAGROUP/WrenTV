@@ -182,7 +182,7 @@ struct LandscapeCard: View {
                 if opens { router.open(item) } else { state.play(item) }
             }) {
                 RemoteImage(url: state.api?.imageURL(item.stillPath ?? item.backdropPath ?? item.posterPath, size: "w780"))
-                    .overlay(alignment: .bottom) { if let p = item.progress, p.position > 0, !p.watched { ProgressStrip(fraction: p.fraction) } }
+                    .overlay(alignment: .bottom) { if let p = item.progress, p.position > 0 { ProgressStrip(fraction: p.fraction) } }
             }
             Caption(title: item.showTitle ?? item.title, detail: detail, focused: focused, width: width)
         }

@@ -89,6 +89,7 @@ private struct MenuPanel: View {
     let menu: Menus.Open
     @State private var shown = false
     @State private var height: CGFloat = 0
+    @State private var more = More()
 
     var body: some View {
         let center = menu.place == .center
@@ -103,11 +104,16 @@ private struct MenuPanel: View {
                 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: More.self) {
+                    More(above: $0.visibleRect.minY > 8, below: $0.visibleRect.maxY < $0.contentSize.height - 8)
+                } action: { _, m in more = m }
                 .frame(width: menu.width)
                 .frame(maxHeight: max(height, 1))
                 .background(Color(red: 0x20 / 255, green: 0x1D / 255, blue: 0x25 / 255).opacity(0.97), in: shape)
                 .overlay(shape.strokeBorder(.white.opacity(0.1), lineWidth: 2))
                 .clipShape(shape)
+                .overlay(alignment: .topTrailing) { if more.above { arrow("chevron.up") } }
+                .overlay(alignment: .bottomTrailing) { if more.below { arrow("chevron.down") } }
                 .shadow(color: .black.opacity(0.5), radius: 40, y: 20)
             }
             .ignoresSafeArea()
@@ -116,6 +122,20 @@ private struct MenuPanel: View {
             .animation(.wren(0.2), value: shown)
         }
         .onAppear { shown = true }
+    }
+
+    /// Whether the menu goes on past its edges.
+    private struct More: Equatable {
+        var above = false
+        var below = false
+    }
+
+    private func arrow(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.ui(20, .bold)).foregroundStyle(Color.wrenCream)
+            .padding(.horizontal, 26).padding(.vertical, 8)
+            .background(Color(red: 0x3A / 255, green: 0x36 / 255, blue: 0x42 / 255), in: Capsule())
+            .padding(.horizontal, 24).padding(.vertical, 12)
+            .accessibilityHidden(true)
     }
 }
 

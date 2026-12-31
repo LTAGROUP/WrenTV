@@ -153,7 +153,7 @@ private struct AccountPart: View {
                 ListRow("Delete account", detail: "Permanently deletes your Wren TV account", danger: true) { menus.panel(width: 1100) { DeleteAccountPanel() } }
             }
         }
-        ForEach(Tracker.allCases) { TrackerSection(tracker: $0, links: links) }
+        ForEach(links.shown) { TrackerSection(tracker: $0, links: links) }
     }
 
     /// Where the TV reaches the server, in words: the address itself means nothing on the couch.
@@ -236,7 +236,7 @@ private struct SubtitleSample: View {
     var body: some View {
         LinearGradient(colors: [Color(red: 0.16, green: 0.22, blue: 0.36), Color(red: 0.72, green: 0.45, blue: 0.36), Color(red: 0.93, green: 0.78, blue: 0.6)], startPoint: .top, endPoint: .bottom)
             .overlay(alignment: .bottom) {
-                CueText("I’ll meet you by the harbor\nbefore the lights go out.", style: look.style, height: 860).padding(.bottom, 24 + look.style.raised * 340)
+                CueText("I’ll meet you by the harbor\nbefore the lights go out.", style: look.style, height: 860).padding(.bottom, look.style.bottom(24, height: 340))
             }
             .frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .accessibilityHidden(true)
@@ -245,17 +245,27 @@ private struct SubtitleSample: View {
 
 /// The parts of how subtitles look, for the lines here and the player's menu.
 enum SubtitleLookPart: CaseIterable {
-    case size, color, background, edge, height
+    case size, color, custom, background, edge, place, height
 
-    var name: String { "\(self)".capitalized }
+    var name: String {
+        switch self {
+        case .custom: "Custom color"
+        case .place: "Rests on"
+        default: "\(self)".capitalized
+        }
+    }
+
+    /// Typed rather than picked (`HexEntry`).
 
     @MainActor var choices: [(name: String, set: () -> Void)] {
         let look = SubtitleLook.shared
         return switch self {
         case .size: SubtitleStyle.sizes.map { s in (s.name, { look.style.size = s.value }) }
-        case .color: SubtitleStyle.Tint.allCases.map { t in (t.rawValue.capitalized, { look.style.tint = t }) }
+        case .color: SubtitleStyle.Tint.allCases.map { t in (t.rawValue.capitalized, { look.style.pick(t) }) }
+        case .custom: []
         case .background: Self.solid.map { s in (s.1, { look.style.background = s.0 }) }
         case .edge: SubtitleStyle.Edge.allCases.map { e in (e.rawValue.capitalized, { look.style.edge = e }) }
+        case .place: SubtitleStyle.Place.allCases.map { p in (p.name, { look.style.place = p }) }
         case .height: Self.heights.map { h in (h.1, { look.style.raised = h.0 }) }
         }
     }
@@ -265,9 +275,11 @@ enum SubtitleLookPart: CaseIterable {
         let style = SubtitleLook.shared.style
         return switch self {
         case .size: SubtitleStyle.sizes.min { abs($0.value - style.size) < abs($1.value - style.size) }?.name ?? ""
-        case .color: style.tint.rawValue.capitalized
+        case .color: style.hex == nil ? style.tint.rawValue.capitalized : "Custom"
+        case .custom: style.hex ?? "None"
         case .background: Self.near(Self.solid, style.background)
         case .edge: style.edge.rawValue.capitalized
+        case .place: style.place.name
         case .height: Self.near(Self.heights, style.raised)
         }
     }
@@ -280,10 +292,17 @@ enum SubtitleLookPart: CaseIterable {
 /// How subtitles look, one choice to a line.
 private struct SubtitleStyleRows: View {
     private let look = SubtitleLook.shared
+    @Environment(Menus.self) private var menus
 
     var body: some View {
         ForEach(SubtitleLookPart.allCases, id: \.self) { p in
-            PickRow(title: p.name, options: p.choices.map { ($0.name, $0.name) }, selection: p.now) { name in p.choices.first { $0.name == name }?.set() }
+            if p == .custom {
+                ListRow(p.name, value: p.now) { menus.panel { MenuTitle(title: p.name); HexEntry(); MenuRow("Done") {} } }
+            } else {
+                // A color of the viewer's own isn't one of the choices.
+                let own = p == .color && look.style.hex != nil
+                PickRow(title: p.name, options: (own ? [(p.now, p.now)] : []) + p.choices.map { ($0.name, $0.name) }, selection: p.now) { name in p.choices.first { $0.name == name }?.set() }
+            }
         }
         if look.style != SubtitleStyle() { ListRow("Reset") { look.style = SubtitleStyle() } }
     }
@@ -324,6 +343,9 @@ private struct BrowsingPart: View {
             .clipped()
             .accessibilityHidden(true)
             ListRow(title: "Page layouts", detail: "Choose the rows on Home, Movies and TV Shows, and their order", leading: { EmptyView() }, trailing: { Chevron(focused: $0) }) { router.push(LayoutsRoute()) }
+            if !state.isKids {
+                ListRow(title: "My catalogs", detail: "Lists and addon catalogs only you see", leading: { EmptyView() }, trailing: { Chevron(focused: $0) }) { router.push(CatalogsRoute()) }
+            }
         }
         .task {
             guard let p = try? await state.api?.layout("home", offset: 0, limit: 6) else { return }
@@ -357,44 +379,25 @@ private struct Credit: View {
     }
 }
 
-/// The caller's Simkl and Trakt links. The settings page loads them, not the
-/// sections: a section with nothing to show yet never runs its own task.
-@MainActor @Observable
-final class TrackerLinks {
-    private(set) var status: [Tracker: TrackerStatus] = [:]
-    /// Changing it loads again.
-    private(set) var tick = 0
-
-    func reload() { tick += 1 }
-
-    /// Loads both, then keeps checking while one waits on approval or an import.
-    func watch(_ api: WrenTVAPI?) async {
-        guard let api else { return }
-        while !Task.isCancelled {
-            for t in Tracker.allCases { if let s = try? await api.tracker(t) { status[t] = s } }
-            guard status.values.contains(where: \.busy) else { return }
-            try? await Task.sleep(for: .seconds(3))
-        }
-    }
-}
-
-/// Linking Simkl or Trakt: what's watched here is sent there, and its history
-/// imported. The code is entered on a phone. Hidden when the server has no
-/// app for the tracker.
+/// Linking a tracker: what's watched here is sent there, its history imported,
+/// and the watchlists kept alike. The code is entered on a phone.
 private struct TrackerSection: View {
     let tracker: Tracker
     let links: TrackerLinks
     @Environment(AppState.self) private var state
 
     var body: some View {
-        if let s = links.status[tracker], s.available || s.linked {
-            FormSection(tracker.name, footer: footer(s)) {
+        if let s = links.status[tracker] {
+            FormSection(tracker.name, footer: s.note(tracker.name)) {
                 if s.linked, let a = s.account {
                     Fact(title: "Linked to \(a.username ?? tracker.name)", detail: "") { EmptyView() }
                     ToggleRow(title: "Send what I watch to \(tracker.name)", on: a.scrobble) { on in act { try await $0.trackerScrobble(tracker, on) } }
-                    ListRow("Import history again") { act { try await $0.trackerImport(tracker) } }.disabled(s.importing == true || a.importStatus == "running")
+                    if let on = a.watchlist {
+                        ToggleRow(title: "Sync my watchlist", detail: watchlistSyncNote(tracker.name), on: on) { on in act { try await $0.trackerWatchlist(tracker, on) } }
+                    }
+                    ListRow("Import history again") { act { try await $0.trackerImport(tracker) } }.disabled(s.bringing)
                     ListRow("Disconnect") { act { try await $0.trackerUnlink(tracker) } }
-                } else if let p = s.pending, (p.error ?? "").isEmpty {
+                } else if s.waiting, let p = s.pending {
                     HStack(spacing: 56) {
                         QRCode(text: p.urlComplete ?? p.url).padding(18).background(.white, in: RoundedRectangle(cornerRadius: 24)).frame(width: 300, height: 300)
                         VStack(alignment: .leading, spacing: 12) {
@@ -410,20 +413,6 @@ private struct TrackerSection: View {
                 }
             }
         }
-    }
-
-    private func footer(_ s: TrackerStatus) -> String? {
-        if s.linked, let a = s.account {
-            if s.importing == true || a.importStatus == "running" { return "Importing your history…" }
-            if a.importStatus == "done" { return "Last import: \(a.importMovies ?? 0) movies and \(a.importEpisodes ?? 0) episodes marked watched." }
-            if let e = a.importStatus, !e.isEmpty { return "Import failed: \(e)" }
-            return nil
-        }
-        if let p = s.pending {
-            if let e = p.error, !e.isEmpty { return e }
-            return "Waiting for you to approve it on \(tracker.name)…"
-        }
-        return "Link your \(tracker.name) account to import what you’ve already watched and keep \(tracker.name) up to date as you watch here."
     }
 
     private func act(_ f: @escaping (WrenTVAPI) async throws -> Void) {

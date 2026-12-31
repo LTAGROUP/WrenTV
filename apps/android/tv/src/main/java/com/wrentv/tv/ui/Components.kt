@@ -301,7 +301,7 @@ fun LandscapeCard(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier
     Column(modifier.width(width)) {
         ArtCard(onClick, Modifier.width(width).aspectRatio(16f / 9f).onFocusChanged { focused = it.hasFocus }.ambient(item.backdropPath) { item.heroEntry() }, onLongClick) {
             RemoteImage(api?.imageUrl(item.stillPath ?: item.backdropPath, "w780"), Modifier.fillMaxSize())
-            item.progress?.takeIf { it.position > 0 && !it.watched }?.let { ProgressStrip(it.fraction, Modifier.align(Alignment.BottomCenter)) }
+            item.progress?.takeIf { it.position > 0 }?.let { ProgressStrip(it.fraction, Modifier.align(Alignment.BottomCenter)) }
         }
         val left = item.progress?.let(::timeLeft)
         val what = if (item.kind == "episode") "${item.episodeLabel} · ${item.title}" else item.year?.toString()
@@ -503,7 +503,7 @@ fun formatClock(seconds: Double): String {
 /** "52m left" for something partly watched. */
 fun timeLeft(p: WatchState): String? {
     val left = p.duration - p.position
-    if (p.duration <= 0 || left <= 60 || p.watched) return null
+    if (p.duration <= 0 || left <= 60) return null
     return "${formatDuration(left)} left"
 }
 

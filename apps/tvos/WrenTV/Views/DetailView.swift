@@ -15,8 +15,8 @@ struct DetailView: View {
     @State private var season: ItemDetail?
     @State private var scrolled: CGFloat = 0
     @State private var position = ScrollPosition(edge: .top)
-    /// The file to play; nil lets the server pick the best fit.
-    @State private var versionId: String?
+    /// The file to play.
+    @State private var version = VersionPick()
     @State private var looking = false
     @State private var lookNote: String?
     /// The versions there were before the last look, so new ones say so.
@@ -73,7 +73,7 @@ struct DetailView: View {
 
     private func play(_ i: Item, fromStart: Bool = false) {
         guard let d = detail else { return }
-        state.play(i, show: d.show?.title ?? (d.item.kind == "show" ? d.item.title : nil), fromStart: fromStart, fileId: i.id == d.item.id ? versionId : nil)
+        state.play(i, show: d.show?.title ?? (d.item.kind == "show" ? d.item.title : nil), fromStart: fromStart, fileId: i.id == d.item.id ? version.toPlay(d) : nil)
     }
 
     // MARK: Header
@@ -130,7 +130,7 @@ struct DetailView: View {
         let item = d.item
         let parts = [item.year.map(String.init), item.contentRating?.isEmpty == false ? item.contentRating : nil,
                      item.runtimeMin.flatMap { $0 > 0 ? formatDuration(Double($0 * 60)) : nil }, item.rating.flatMap { $0 > 0 ? String(format: "★ %.1f", $0) : nil }].compactMap { $0 }
-        let file = d.files?.first { $0.id == versionId } ?? d.files?.first
+        let file = d.files?.first { $0.id == version.id } ?? d.files?.first
         return HStack(spacing: 18) {
             if !parts.isEmpty { Text(parts.joined(separator: " · ")).font(.ui(30)).foregroundStyle(Color.wrenCream.opacity(0.8)) }
             if item.kind == "movie" || item.kind == "show" {
@@ -195,9 +195,9 @@ struct DetailView: View {
     /// Which file plays, and asking for more of them.
     private func versions(_ d: ItemDetail, _ canLook: Bool) -> some View {
         let files = d.files ?? []
-        let name = files.first { $0.id == versionId }.map(versionName) ?? "Auto"
+        let name = files.first { $0.id == version.id }.map(versionName) ?? "Auto"
         return MenuButton(name: "Version, \(name)", place: .above, width: 700) { _ in
-            VersionRows(files: files, picked: versionId, known: known, looking: looking, look: canLook ? { look(d) } : nil) { versionId = $0 }
+            VersionRows(files: files, picked: version.id, known: known, looking: looking, look: canLook ? { look(d) } : nil) { version.id = $0 }
         } label: { on in
             HStack(spacing: 16) {
                 Text("Version").foregroundStyle(on ? Color.wrenInk.opacity(0.65) : .wrenMuted)
@@ -298,7 +298,7 @@ struct DetailView: View {
             detail = d
             listed = nil
             error = nil
-            if let v = versionId, d.files?.contains(where: { $0.id == v }) != true { versionId = nil }
+            version.loaded(d)
             if d.item.kind == "show" {
                 let all = d.children ?? []
                 let at = all.first { $0.id == seasonId } ?? all.first { $0.id == d.nextEpisode?.parentId } ?? all.first { $0.seasonNumber > 0 } ?? all.first

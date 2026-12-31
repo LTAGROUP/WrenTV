@@ -103,7 +103,7 @@ private struct PlayerBody: View {
             let cue: AttributedString? = model.cue ?? (model.stylingSubtitles ? "This is how subtitles will look" : nil)
             let sub = model.subtitleNote
             Group {
-                if let cue { CueText(cue, style: look.style, height: 1080).padding(.bottom, room + look.style.raised * 1080) }
+                if let cue { CueText(cue, style: look.style, height: 1080).padding(.bottom, look.style.bottom(80, clear: room == 80 ? 0 : room, height: 1080)) }
                 if let text = sub?.text ?? model.notice {
                     PlayerNote(text: text, done: sub?.done == true, busy: sub?.busy ?? model.looking)
                         .padding(.bottom, room + (cue == nil ? 0 : 124)).transition(.opacity)
@@ -233,6 +233,7 @@ private struct Timeline: View {
                 ZStack(alignment: .leading) {
                     ZStack(alignment: .leading) {
                         Rectangle().fill(Color.wrenCream.opacity(0.25))
+                        Rectangle().fill(Color.wrenCream.opacity(0.3)).frame(width: x(model.ready)).opacity(model.ready > model.position ? 1 : 0)
                         ForEach([model.markers.recap, model.markers.intro, model.markers.credits].compactMap { $0 }, id: \.start) { r in
                             Rectangle().fill(Color.wrenEmber.opacity(0.4)).frame(width: max(4, x(r.end) - x(r.start))).offset(x: x(r.start))
                         }
@@ -397,6 +398,7 @@ private struct SubtitlesMenu: View {
                 if SubtitleLook.shared.style != SubtitleStyle() { MenuRow("Reset", stays: true) { SubtitleLook.shared.style = SubtitleStyle() } }
             case .look(let p):
                 top(p.name, to: .style)
+                if p == .custom { HexEntry() }
                 ForEach(p.choices, id: \.name) { c in MenuRow(c.name, selected: c.name == p.now, stays: true) { c.set() } }
             }
         }

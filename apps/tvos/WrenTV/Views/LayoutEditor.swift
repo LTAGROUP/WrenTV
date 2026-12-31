@@ -119,7 +119,7 @@ struct LayoutEditorView: View {
     }
 }
 
-private struct EditorColumn<Actions: View, Content: View>: View {
+struct EditorColumn<Actions: View, Content: View>: View {
     let title: String
     @ViewBuilder var actions: () -> Actions
     @ViewBuilder var content: () -> Content

@@ -118,7 +118,10 @@ private struct Presenter<Content: View>: UIViewControllerRepresentable {
         anchor.back = back
         anchor.input = input
         if shown {
-            if let cover = anchor.cover { cover.rootView = AnyView(content()) } else { anchor.show(AnyView(content())) }
+            if let cover = anchor.cover {
+                cover.rootView = AnyView(content())
+                cover.takeRemote()
+            } else { anchor.show(AnyView(content())) }
         } else { anchor.hide() }
     }
 
@@ -136,6 +139,7 @@ private struct Presenter<Content: View>: UIViewControllerRepresentable {
             c.modalPresentationStyle = .overFullScreen
             c.view.backgroundColor = .clear
             input?.listen(on: c.view)
+            c.needsRemote = input == nil
             cover = c
             // Not in the middle of SwiftUI's update.
             DispatchQueue.main.async { [weak self] in self?.present() }
@@ -176,8 +180,29 @@ final class CoverController: UIHostingController<AnyView> {
     var leaving = false
     private var pressed = false
 
+    /// A menu always has the remote. A player with its controls away needn't.
+    var needsRemote = false
+    private var taking: Task<Void, Never>?
+
+    /// Sees that the remote is in here. A key pressed as this opens can leave it
+    /// on the page behind, and one menu leading to another can leave it nowhere.
+    func takeRemote() {
+        guard needsRemote, taking == nil else { return }
+        taking = Task { [weak self] in
+            for _ in 0..<4 {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard let self, !self.leaving, self.presentedViewController == nil, self.view.window != nil,
+                      let system = UIFocusSystem.focusSystem(for: self) else { continue }
+                if let item = system.focusedItem, (self as any UIFocusEnvironment).contains(item) { continue }
+                system.requestFocusUpdate(to: self)
+            }
+            self?.taking = nil
+        }
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        takeRemote()
         // UIKit closes what's presented on Back as well, from the view around it.
         var around = view.superview
         while let v = around {

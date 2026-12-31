@@ -103,6 +103,7 @@ import com.wrentv.tv.ui.Press
 import com.wrentv.tv.ui.Symbol
 import com.wrentv.tv.ui.Words
 import com.wrentv.tv.ui.WrenSpinner
+import com.wrentv.tv.ui.VersionPick
 import com.wrentv.tv.ui.playTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -123,7 +124,8 @@ fun DetailScreen(id: String, seed: Item?) {
     var showVersions by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     // The file to play; null lets the server pick the best fit.
-    var versionId by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    val version = rememberSaveable(id, saver = VersionPick.Saver) { VersionPick().apply { loaded(detail) } }
+    val versionId = version.id
     // The versions there were before the last look, so new ones say so.
     var known by remember(id) { mutableStateOf<Set<String>?>(null) }
     var looking by remember(id) { mutableStateOf(false) }
@@ -135,7 +137,7 @@ fun DetailScreen(id: String, seed: Item?) {
             detail = d
             nav.kept["item:$id"] = d
             error = null
-            if (versionId != null && d.files?.none { it.id == versionId } == true) versionId = null
+            version.loaded(d)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -203,16 +205,16 @@ fun DetailScreen(id: String, seed: Item?) {
             }
         }
     }
-    fun play(i: Item, fromStart: Boolean = false) = nav.play(i.playTarget(if (i.kind == "episode") d?.show?.title ?: item.title.takeIf { item.kind == "show" } else null, fromStart, if (i.id == id) versionId else null))
+    fun play(i: Item, fromStart: Boolean = false) = nav.play(i.playTarget(if (i.kind == "episode") d?.show?.title ?: item.title.takeIf { item.kind == "show" } else null, fromStart, if (i.id == id) version.toPlay(d) else null))
 
     val picked = d?.files?.firstOrNull { it.id == versionId }
     val hasVersions = !coming && item.isPlayable && ((d?.files?.size ?: 0) > 1 || canLook)
     val titled = item.kind == "movie" || item.kind == "show"
 
     val versionMenu: @Composable () -> Unit = {
-        MenuRow("Auto", { versionId = null }, detail = "Picks what plays best on this device", selected = versionId == null)
+        MenuRow("Auto", { version.pick(null) }, detail = "Picks what plays best on this device", selected = versionId == null)
         MenuDivider()
-        d?.files.orEmpty().forEach { f -> MenuRow(f.shortName, { versionId = f.id }, detail = f.shortDetail, selected = versionId == f.id, isNew = known?.contains(f.id) == false) }
+        d?.files.orEmpty().forEach { f -> MenuRow(f.shortName, { version.pick(f.id) }, detail = f.shortDetail, selected = versionId == f.id, isNew = known?.contains(f.id) == false) }
         if (canLook) {
             MenuDivider()
             // Stays open, filling in as versions come.
@@ -553,7 +555,7 @@ private fun EpisodeArt(e: Item, tag: String?, width: Dp) {
         if (tag != null) Box(Modifier.fillMaxSize().border(2.dp, Wren.ember, shape))
         if (tag != null) CardTag(tag, Modifier.padding(7.dp))
         if (e.isWatched) WatchedTick(Modifier.align(Alignment.TopEnd).padding(7.dp))
-        e.progress?.takeIf { it.position > 0 && !it.watched }?.let { ProgressStrip(it.fraction) }
+        e.progress?.takeIf { it.position > 0 }?.let { ProgressStrip(it.fraction) }
     }
 }
 

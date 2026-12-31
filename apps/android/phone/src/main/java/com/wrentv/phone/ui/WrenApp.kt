@@ -217,6 +217,7 @@ private fun RouteScreen(r: Route) {
         is Route.Person -> PersonScreen(r.id, r.name)
         is Route.Studio -> StudioScreen(r.id, r.name)
         Route.Layouts -> LayoutsScreen()
+        Route.MyCatalogs -> MyCatalogsScreen()
         is Route.LayoutEditor -> LayoutEditorScreen(r.scope, r.title)
         is Route.Page -> TabRoot(r.tab)
     }

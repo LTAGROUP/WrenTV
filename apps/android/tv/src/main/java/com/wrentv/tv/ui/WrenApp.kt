@@ -59,6 +59,7 @@ import com.wrentv.tv.ui.screens.StudioScreen
 import com.wrentv.tv.ui.screens.KindScreen
 import com.wrentv.tv.ui.screens.LayoutEditorScreen
 import com.wrentv.tv.ui.screens.LayoutsScreen
+import com.wrentv.tv.ui.screens.MyCatalogsScreen
 import com.wrentv.tv.ui.screens.LibraryScreen
 import com.wrentv.tv.ui.screens.LiveTvScreen
 import com.wrentv.tv.ui.screens.SearchScreen
@@ -269,6 +270,7 @@ private fun Page(route: Route) {
         Route.Settings -> SettingsScreen()
         is Route.Library -> LibraryScreen(route.id)
         Route.Layouts -> LayoutsScreen()
+        Route.MyCatalogs -> MyCatalogsScreen()
         is Route.LayoutEditor -> LayoutEditorScreen(route.scope, route.title)
         is Route.Detail -> DetailScreen(route.itemId, route.seed)
         is Route.Collection -> CollectionDetailScreen(route.collection)

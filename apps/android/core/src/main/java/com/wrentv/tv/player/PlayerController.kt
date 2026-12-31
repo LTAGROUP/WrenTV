@@ -26,11 +26,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.util.EventLogger
 import com.wrentv.tv.data.Chapter
 import com.wrentv.tv.data.DownloadManager
 import com.wrentv.tv.data.Item
 import com.wrentv.tv.data.Markers
+import com.wrentv.tv.data.MediaStream
 import com.wrentv.tv.data.MediaVersion
 import androidx.media3.common.text.CueGroup
 import com.wrentv.tv.data.AutoSubtitles
@@ -155,11 +157,13 @@ class PlayerController(
     /** Every subtitle the server lists for this file, and those it found since. */
     var subtitles by mutableStateOf<List<SubtitleTrack>>(emptyList()); private set
 
+    private val meter = ConnectionMeter(context)
     val player: ExoPlayer = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
         .setSeekBackIncrementMs(10_000)
         .setSeekForwardIncrementMs(10_000)
         .setHandleAudioBecomingNoisy(true)
         .setLoadControl(loadControl())
+        .setMediaSourceFactory(DefaultMediaSourceFactory(meter))
         .build()
 
     /**
@@ -188,6 +192,9 @@ class PlayerController(
     private var response: PlayResponse? = null
     private var sessionId: String? = null
     var markers by mutableStateOf(Markers()); private set
+    /** How far the video is ready, in seconds from its start. */
+    var ready by mutableDoubleStateOf(0.0); private set
+    private var decoder: String? = null
     /** The episode after this one, offered during the credits. */
     var nextEpisode by mutableStateOf<Item?>(null); private set
     private var dismissed = mutableSetOf<Skip>()
@@ -245,6 +252,9 @@ class PlayerController(
         if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) player.addAnalyticsListener(EventLogger())
         // Every build: audio timing trouble, which shows as lip sync drifting after a seek.
         player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(t: AnalyticsListener.EventTime, name: String, at: Long, took: Long) {
+                decoder = name
+            }
             override fun onAudioSinkError(t: AnalyticsListener.EventTime, e: Exception) {
                 android.util.Log.w("WrenAudio", "sink at ${t.currentPlaybackPositionMs} ms: $e")
             }
@@ -327,6 +337,7 @@ class PlayerController(
             while (isActive) {
                 if (phase == Phase.Playing) {
                     position = player.currentPosition / 1000.0
+                    ready = player.bufferedPosition / 1000.0
                     val d = player.duration
                     if (d != C.TIME_UNSET && d > 0) duration = d / 1000.0
                     updateSkip()
@@ -410,7 +421,7 @@ class PlayerController(
         }
         response = resp
         sessionId = resp.sessionId
-        fileId = resp.fileId ?: fileId
+        fileId = resp.fileId ?: fileId.takeIf { it != "auto" }
         versions = resp.versions.orEmpty()
         watchVersions()
         val audio = resp.info?.audio.orEmpty()
@@ -714,36 +725,51 @@ class PlayerController(
     /** A season's episodes, or a show's seasons. */
     suspend fun children(id: String): List<Item> = api?.item(id)?.children.orEmpty()
 
-    /** What the stats overlay shows: how the title is playing right now. */
+    /** What the stats overlay shows: how the title is playing right now. The rows, their names and their order are the same in every app. */
     fun stats(): List<Pair<String, String>> {
         val rows = mutableListOf<Pair<String, String>>()
+        fun row(name: String, value: String?) { if (!value.isNullOrEmpty()) rows += name to value }
+        fun join(vararg parts: String?) = parts.filter { !it.isNullOrEmpty() }.joinToString(" · ")
         val r = response
-        rows += "Playback" to listOfNotNull(methodLabel.ifEmpty { null }, r?.engine).joinToString(" · ").ifEmpty { if (isOffline) "Downloaded" else "—" }
-        versions.firstOrNull { it.id == fileId }?.label?.takeIf { it.isNotEmpty() }?.let { rows += "Version" to it }
-        r?.info?.let { info ->
-            if (info.container.isNotEmpty()) rows += "Container" to info.container
-            info.bitrate?.takeIf { it > 0 }?.let { rows += "Bitrate" to mbps(it) }
+        val d = r?.decision
+        val info = r?.info
+        val shown = player.videoFormat
+        row("Playback", join(methodLabel, r?.engine).ifEmpty { if (isOffline) "Downloaded" else "—" })
+        row("Version", versions.firstOrNull { it.id == fileId }?.label)
+        row("Container", info?.container)
+        info?.video?.firstOrNull()?.let { v ->
+            row("Video", join(v.codec, v.width?.let { "$it×${v.height ?: 0}" }, v.hdr) + if (d == null) "" else if (d.method == "direct" || d.videoCopy) " → original" else " → transcoded")
         }
-        player.videoFormat?.let { f ->
-            rows += "Video" to listOfNotNull(f.codecs ?: f.sampleMimeType, if (f.width > 0) "${f.width}×${f.height}" else null,
-                f.frameRate.takeIf { it > 0 }?.let { String.format(Locale.ROOT, "%.3g fps", it) },
-                f.bitrate.takeIf { it > 0 }?.let { mbps(it.toLong()) }).joinToString(" · ")
+        val playing = audioIndex ?: d?.audioIndex
+        (info?.audio?.firstOrNull { it.typeIndex == playing } ?: info?.audio?.firstOrNull())?.let { a ->
+            row("Audio", a.codecLabel + if (d == null) "" else " → " + if (d.method == "direct" || d.audioCopy) "original" else d.audioCodec?.takeIf { it.isNotEmpty() }?.uppercase() ?: "transcoded")
         }
-        player.audioFormat?.let { f ->
-            rows += "Audio" to listOfNotNull(f.codecs ?: f.sampleMimeType, f.channelCount.takeIf { it > 0 }?.let { "${it}ch" },
-                f.sampleRate.takeIf { it > 0 }?.let { "${it / 1000.0} kHz" }).joinToString(" · ")
-        }
-        rows += "Buffered" to String.format(Locale.ROOT, "%.1f s", player.totalBufferedDuration / 1000.0)
+        row("Source bitrate", mbps((info?.bitrate ?: 0).toDouble()))
+        row("Showing", shown?.takeIf { it.width > 0 }?.let { "${it.width}×${it.height}" })
+        row("Decoder", decoder)
+        // Only a stream in pieces says; for a file it's the source's.
+        row("Stream bitrate", if (r?.method == "direct") null else mbps((shown?.bitrate ?: 0).toDouble()))
+        row("Buffer ahead", String.format(Locale.ROOT, "%.1f s", player.totalBufferedDuration / 1000.0))
         player.videoDecoderCounters?.let { c ->
             c.ensureUpdated()
-            rows += "Dropped frames" to "${c.droppedBufferCount} of ${c.renderedOutputBufferCount + c.droppedBufferCount}"
+            row("Dropped frames", "${c.droppedBufferCount}")
         }
-        markers.source?.takeIf { it.isNotEmpty() }?.let { rows += "Skip markers" to it }
-        r?.decision?.reasons?.takeIf { it.isNotEmpty() }?.let { rows += "Why" to it.joinToString("; ") }
+        if (!isOffline) row("Connection", mbps(meter.speed))
+        row("Stalls", timing.stalls.takeIf { it > 0 }?.toString())
+        row("Subtitles", subtitlesLabel())
+        row("Skip markers", markers.source?.takeIf { it.isNotEmpty() } ?: "none")
+        row("Why", d?.reasons?.joinToString("; "))
         return rows
     }
 
-    private fun mbps(bps: Long) = String.format(Locale.ROOT, "%.1f Mbps", bps / 1_000_000.0)
+    private fun subtitlesLabel(): String {
+        val on = subtitleKey?.let { k -> subtitleChoices.firstOrNull { it.key == k } } ?: return "Off"
+        if (on.online) return "${on.title} · Found online"
+        val codec = subtitles.firstOrNull { "s${it.index}" == on.key }?.codec.orEmpty()
+        return listOf(on.title, if (codec.isEmpty()) "" else MediaStream(codec = codec).codecLabel).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+
+    private fun mbps(bps: Double): String? = if (bps > 0) String.format(Locale.ROOT, "%.1f Mbps", bps / 1_000_000) else null
 
     private fun play(item: MediaItem, start: Double) {
         startedAt = start
@@ -1315,6 +1341,7 @@ class PlayerController(
         subtitleChosen = false
         subtitleKey = null
         position = 0.0
+        ready = 0.0
         duration = 0.0
         start()
     }

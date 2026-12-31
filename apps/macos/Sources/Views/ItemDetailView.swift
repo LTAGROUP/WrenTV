@@ -14,8 +14,8 @@ struct ItemDetailView: View {
     @State private var extras: Extras?
     @State private var extrasLoaded = false
     @State private var showTrailer = false
-    /// The file to play; nil lets the server pick the best fit.
-    @State private var versionId: String?
+    /// The file to play.
+    @State private var version = VersionPick()
     /// The versions there were before the last look, so new ones say so.
     @State private var known: Set<String>?
     @State private var looking = false
@@ -153,7 +153,7 @@ struct ItemDetailView: View {
         if let r = item.runtimeMin, r > 0 { parts.append(formatDuration(Double(r * 60))) }
         if let r = item.rating, r > 0 { parts.append(String(format: "★ %.1f", r)) }
         let genres = item.kind == "movie" || item.kind == "show" ? Array((item.genres ?? []).prefix(3)) : []
-        let file = detail?.files?.first { $0.id == versionId } ?? detail?.files?.first
+        let file = detail?.files?.first { $0.id == version.id } ?? detail?.files?.first
         return HStack(spacing: 10) {
             if !parts.isEmpty { Text(parts.joined(separator: " · ")).font(.system(size: 14)).foregroundStyle(Color.wrenCream.opacity(0.8)) }
             ForEach(genres, id: \.self) { g in
@@ -191,7 +191,7 @@ struct ItemDetailView: View {
                     }
                 }
                 if item.isPlayable, detail?.canDownload == true, !(detail?.files ?? []).isEmpty || detail?.streaming == true {
-                    DownloadButton(item: item, show: detail?.show, fileId: versionId)
+                    DownloadButton(item: item, show: detail?.show, fileId: version.id)
                 }
             }
             if state.isAdmin, item.kind == "movie" || item.kind == "show" { RoundButton("plus", "Add to collection") { state.collecting = item } }
@@ -223,10 +223,10 @@ struct ItemDetailView: View {
 
     private var versions: some View {
         let files = detail?.files ?? []
-        let picked = files.first { $0.id == versionId }
+        let picked = files.first { $0.id == version.id }
         return MenuButton(id: "version", minWidth: 300, style: { _ in GlassCapsuleStyle() }) {
             // Drawn from the page's own state, so it fills in while it's open.
-            VersionMenu(files: Binding(get: { detail?.files ?? [] }, set: { _ in }), picked: $versionId, looking: $looking,
+            VersionMenu(files: Binding(get: { detail?.files ?? [] }, set: { _ in }), picked: $version.id, looking: $looking,
                         known: known, name: versionName, look: canLook ? look : nil)
         } label: {
             HStack(spacing: 8) {
@@ -387,7 +387,7 @@ struct ItemDetailView: View {
             guard !Task.isCancelled else { return }
             detail = d
             error = nil
-            if let v = versionId, d?.files?.contains(where: { $0.id == v }) == false { versionId = nil }
+            version.loaded(d)
         } catch is CancellationError {
         } catch {
             if detail == nil { self.error = error.localizedDescription }
@@ -395,7 +395,7 @@ struct ItemDetailView: View {
     }
 
     private func play(_ i: Item, fromStart: Bool = false) {
-        state.play(i, show: detail?.show?.title ?? (item?.kind == "show" ? item?.title : nil), fromStart: fromStart, fileId: i.id == itemId ? versionId : nil)
+        state.play(i, show: detail?.show?.title ?? (item?.kind == "show" ? item?.title : nil), fromStart: fromStart, fileId: i.id == itemId ? version.toPlay(detail) : nil)
     }
 }
 

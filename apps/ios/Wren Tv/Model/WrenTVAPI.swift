@@ -220,14 +220,6 @@ struct WrenTVAPI: Sendable {
         return try Self.decoder.decode(UserPrefs.self, from: data)
     }
 
-    // Simkl and Trakt: what's watched here is sent there, and its history imported.
-    func tracker(_ t: Tracker) async throws -> TrackerStatus { try await get("/api/me/\(t.rawValue)") }
-    func trackerLink(_ t: Tracker) async throws { try await send("POST", "/api/me/\(t.rawValue)/link") }
-    func trackerCancelLink(_ t: Tracker) async throws { try await send("DELETE", "/api/me/\(t.rawValue)/link") }
-    func trackerUnlink(_ t: Tracker) async throws { try await send("DELETE", "/api/me/\(t.rawValue)") }
-    func trackerImport(_ t: Tracker) async throws { try await send("POST", "/api/me/\(t.rawValue)/import") }
-    func trackerScrobble(_ t: Tracker, _ on: Bool) async throws { try await send("PATCH", "/api/me/\(t.rawValue)", body: ["scrobble": on]) }
-
     func stats(days: Int) async throws -> StatsResponse {
         let tz = TimeZone.current.secondsFromGMT()
         return try await get("/api/admin/stats", query: [.init(name: "days", value: String(days)), .init(name: "tz", value: String(tz))])

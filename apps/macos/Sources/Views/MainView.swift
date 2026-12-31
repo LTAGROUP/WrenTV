@@ -24,6 +24,7 @@ struct MainView: View {
                 .navigationDestination(for: StudioRoute.self) { StudioView(route: $0).pageChrome() }
                 .navigationDestination(for: HubRoute.self) { HubView(route: $0).pageChrome() }
                 .navigationDestination(for: LayoutsRoute.self) { _ in LayoutsView().pageChrome() }
+                .navigationDestination(for: CatalogsRoute.self) { _ in MyCatalogsView().pageChrome() }
                 .navigationDestination(for: LayoutEditorRoute.self) { LayoutEditorView(route: $0).pageChrome() }
                 .navigationDestination(for: Library.self) { LibraryView(library: $0).pageChrome() }
                 .navigationDestination(for: CatalogRoute.self) { CatalogView(route: $0).pageChrome() }

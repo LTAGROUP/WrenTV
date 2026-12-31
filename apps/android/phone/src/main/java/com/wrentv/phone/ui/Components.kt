@@ -193,7 +193,7 @@ fun BoxScope.ProgressStrip(fraction: Double) {
 /** "52m left" for something partly watched. */
 fun timeLeft(p: WatchState): String? {
     val left = p.duration - p.position
-    if (p.duration <= 0 || left <= 60 || p.watched) return null
+    if (p.duration <= 0 || left <= 60) return null
     return "${formatDuration(left)} left"
 }
 
@@ -270,7 +270,7 @@ fun LandscapeCard(item: Item, width: Dp? = null, continuing: Boolean = false) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(CardShape)) {
                 RemoteImage(state.api?.imageUrl(item.stillPath ?: item.backdropPath, "w500"), Modifier.fillMaxSize())
-                item.progress?.takeIf { it.position > 0 && !it.watched }?.let { ProgressStrip(it.fraction) }
+                item.progress?.takeIf { it.position > 0 }?.let { ProgressStrip(it.fraction) }
             }
             val left = item.progress?.let(::timeLeft)
             if (item.kind == "episode") CardWords(item.showTitle ?: item.title, listOfNotNull("${item.episodeLabel} · ${item.title}", left).joinToString(" · "))

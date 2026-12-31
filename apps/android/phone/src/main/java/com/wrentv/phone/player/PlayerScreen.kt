@@ -196,7 +196,9 @@ fun PlayerScreen(target: PlayTarget) {
         val picture = if (fill) full.height else minOf(full.height, full.width * 9f / 16f)
         val gap = (full.height - picture) / 2
         val below = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
-        val clear = if (pip) 4.dp else if (up) deck + below + 6.dp else if (shape == PlayerShape.Wide) 44.dp else 20.dp
+        val rest = if (pip) 4.dp else if (shape == PlayerShape.Wide) 44.dp else 20.dp
+        // The controls push the words up, wherever they rest.
+        val clear = if (up && !pip) deck + below + 6.dp else 0.dp
         val look = SubtitleLook.style
 
         VideoSurface(c.player, Modifier.fillMaxSize(), fill, c.cue != null, if (up && shape != PlayerShape.Upright && !pip) 0.2f else 0f)
@@ -207,7 +209,7 @@ fun PlayerScreen(target: PlayTarget) {
         }
         val line = c.cue?.let { t -> remember(t) { cueWords(t) } } ?: if (c.stylingSubtitles && !c.picturesOn) AnnotatedString("This is how subtitles will look") else null
         if (line != null && playing) {
-            val lift by animateDpAsState(maxOf(gap + 10.dp, clear) + picture * look.raised, label = "words")
+            val lift by animateDpAsState(look.bottom(maxOf(gap + 10.dp, rest), clear, picture), label = "words")
             Box(Modifier.fillMaxSize().padding(bottom = lift.coerceAtLeast(0.dp), end = if (menu != null && shape == PlayerShape.Sideways) 340.dp else 0.dp), contentAlignment = Alignment.BottomCenter) { CueText(line, look, picture) }
         }
         if (pip) return@BoxWithConstraints
@@ -385,6 +387,8 @@ private fun Timeline(c: PlayerController, drag: Double?, onDrag: (Double?) -> Un
             clipPath(Path().apply { addRoundRect(RoundRect(0f, top, size.width, top + h, CornerRadius(h / 2))) }) {
                 fun bar(from: Float, to: Float, color: Color) = drawRect(color, Offset(from, top), Size((to - from).coerceAtLeast(0f), h))
                 bar(0f, size.width, Wren.cream.copy(alpha = 0.25f))
+                // What's ready to play.
+                bar(0f, x(c.ready), Wren.cream.copy(alpha = 0.32f))
                 listOfNotNull(c.markers.recap, c.markers.intro, c.markers.credits).forEach { bar(x(it.start), maxOf(x(it.end), x(it.start) + 2.dp.toPx()), Wren.ember.copy(alpha = 0.4f)) }
                 bar(0f, x(at), Wren.ember)
                 c.chapters.filter { it.start > 0.5 }.forEach { bar(x(it.start) - 1.dp.toPx(), x(it.start) + 1.dp.toPx(), Wren.background.copy(alpha = 0.7f)) }

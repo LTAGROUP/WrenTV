@@ -2,6 +2,7 @@ package com.wrentv.tv.ui.screens
 
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import com.wrentv.tv.ui.VersionPick
 import com.wrentv.tv.ui.LocalRouteKey
 import kotlinx.coroutines.android.awaitFrame
 import androidx.compose.ui.platform.LocalDensity
@@ -165,7 +166,8 @@ private fun DetailPage(item: Item, loaded: Loaded<ItemDetail>, extras: Extras?, 
     val nav = LocalNavigator.current
     val detail = loaded.value
     // The file to play; null lets the server pick the best fit.
-    var versionId by rememberSaveable(item.id) { mutableStateOf<String?>(null) }
+    val version = rememberSaveable(item.id, saver = VersionPick.Saver) { VersionPick() }
+    val versionId = version.id
     var downloading by remember { mutableStateOf<Item?>(null) }
     val look = remember(item.id) { Look() }
     val menu = rememberItemMenu()
@@ -174,11 +176,11 @@ private fun DetailPage(item: Item, loaded: Loaded<ItemDetail>, extras: Extras?, 
     val backdrop = item.backdropPath ?: detail?.show?.backdropPath ?: item.stillPath
     ThemeEffect(item, show)
     WatchLook(item.id, loaded, look)
-    LaunchedEffect(detail?.files) { if (versionId != null && detail?.files?.none { it.id == versionId } == true) versionId = null }
+    LaunchedEffect(detail) { version.loaded(detail) }
 
     fun play(target: Item, fromStart: Boolean = false) {
         val showTitle = if (target.kind == "episode") detail?.show?.title ?: (if (item.kind == "show") item.title else null) ?: target.showTitle else null
-        nav.play(target.playTarget(showTitle, fromStart, if (target.id == item.id) versionId else null))
+        nav.play(target.playTarget(showTitle, fromStart, if (target.id == item.id) version.toPlay(detail) else null))
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -220,7 +222,7 @@ private fun DetailPage(item: Item, loaded: Loaded<ItemDetail>, extras: Extras?, 
                     ) {
                         FitTitle(logoRoom, { TitleBlock(item, detail, it) }) {
                             Hero(item, detail, extras, versionId)
-                            Actions(item, detail, extras, versionId, { versionId = it }, look, ::play, { menu.collect(it) }) { downloading = it }
+                            Actions(item, detail, extras, versionId, version::pick, look, ::play, { menu.collect(it) }) { downloading = it }
                             val note = look.note ?: if (detail?.coming == true) "This isn’t out to watch at home yet. Add it to your watchlist to find it when it is." else null
                             Box(Modifier.height(if (note != null) 54.dp else 30.dp).padding(top = 32.dp)) { if (note != null) Words(note, 14.sp, color = Wren.secondary, lines = 1) }
                         }

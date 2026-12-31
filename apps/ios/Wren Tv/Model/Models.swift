@@ -42,7 +42,8 @@ struct Item: Codable, Hashable, Identifiable {
 
     var isPlayable: Bool { kind == "movie" || kind == "episode" }
     var isWatched: Bool { progress?.watched ?? false }
-    var inProgress: Bool { (progress.map { !$0.watched && $0.position > 30 }) ?? false }
+    /// Partway through, for the first time or again.
+    var inProgress: Bool { (progress?.position ?? 0) > 30 }
 
     /// "S1 · E4" for episodes.
     var episodeLabel: String { "S\(seasonNumber) · E\(episodeNumber)" }
@@ -538,43 +539,6 @@ struct UserPrefs: Codable, Hashable {
                                                   (300, "5 minutes"), (600, "10 minutes")]
 }
 
-/// A watch tracker accounts can be linked to.
-enum Tracker: String, CaseIterable, Identifiable {
-    case simkl, trakt
-    var id: String { rawValue }
-    var name: String { self == .trakt ? "Trakt" : "Simkl" }
-}
-
-/// The caller's Simkl or Trakt link, from /api/me/simkl or /api/me/trakt.
-struct TrackerStatus: Decodable {
-    var available: Bool
-    var linked: Bool
-    var account: Account?
-    var pending: Pending?
-    var importing: Bool?
-
-    struct Account: Decodable {
-        var username: String?
-        var scrobble: Bool
-        var importStatus: String?
-        var importAt: Int64?
-        var importMovies: Int?
-        var importEpisodes: Int?
-    }
-
-    struct Pending: Decodable {
-        var userCode: String
-        var url: String
-        var urlComplete: String?
-        var error: String?
-    }
-
-    /// Worth checking again soon: waiting on approval or an import.
-    var busy: Bool {
-        (pending != nil && (pending?.error ?? "").isEmpty) || importing == true || account?.importStatus == "running"
-    }
-}
-
 struct GenreRow: Codable, Hashable {
     var genre: String
     var items: [Item]
@@ -785,6 +749,8 @@ struct ItemDetail: Codable {
     var nextEpisode: Item?
     var show: Item?
     var files: [MediaFileView]?
+    /// The version this viewer chose here last time, if it's still there.
+    var pickedFileId: String?
     /// The item lives in a streaming library.
     var streaming: Bool?
     var canDownload: Bool?
@@ -797,6 +763,33 @@ struct ItemDetail: Codable {
     var looking: Bool?
     /// A streamed season's episodes that haven't aired.
     var upcoming: [UpcomingEpisode]?
+}
+
+/// The version a title's page plays: what the viewer picks there, and until
+/// they do, what they chose last time.
+struct VersionPick: Equatable {
+    private var chosen: String?
+    private var byHand = false
+
+    /// nil lets the server pick the best fit.
+    var id: String? {
+        get { chosen }
+        set { chosen = newValue; byHand = true }
+    }
+
+    /// The page's title, loaded or loaded again.
+    mutating func loaded(_ d: ItemDetail?) {
+        guard let d else { return }
+        if !byHand { chosen = d.pickedFileId }
+        if let v = chosen, d.files?.contains(where: { $0.id == v }) != true { chosen = nil }
+    }
+
+    /// The file to ask for. Going back to Auto says so, or the server would
+    /// go on with the one it remembers.
+    mutating func toPlay(_ d: ItemDetail?) -> String? {
+        defer { byHand = false } // the server remembers it from here
+        return chosen ?? (byHand && d?.pickedFileId != nil ? "auto" : nil)
+    }
 }
 
 /// An episode that hasn't aired yet.
@@ -862,6 +855,9 @@ struct PlayRequest: Codable {
 struct Decision: Codable {
     var engine: String
     var method: String
+    /// The file's own picture and sound, rather than made again.
+    var videoCopy: Bool?
+    var audioCopy: Bool?
     var audioCodec: String?
     var audioIndex: Int?
     var reasons: [String]?

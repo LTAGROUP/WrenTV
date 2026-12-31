@@ -28,6 +28,7 @@ sealed interface Route {
     data class Person(val id: Int, val name: String) : Route
     data class Studio(val id: Int, val name: String) : Route
     data object Layouts : Route
+    data object MyCatalogs : Route
     data class LayoutEditor(val scope: String, val title: String) : Route
     data class DashboardPerson(val id: String) : Route
     data object LinkTv : Route

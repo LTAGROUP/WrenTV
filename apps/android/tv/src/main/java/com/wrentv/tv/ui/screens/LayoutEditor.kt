@@ -200,7 +200,7 @@ private fun EditButton(icon: ImageVector, label: String, enabled: Boolean, modif
 }
 
 @Composable
-private fun EditorColumn(title: String, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
+internal fun EditorColumn(title: String, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
     val list = rememberLazyListState()
     ReportScroll(list)
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(top = TopBarSpace, bottom = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {

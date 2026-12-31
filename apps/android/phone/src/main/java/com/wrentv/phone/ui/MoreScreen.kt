@@ -42,7 +42,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,7 +61,15 @@ import com.wrentv.tv.data.AppState
 import com.wrentv.tv.data.ContinueAfters
 import com.wrentv.tv.data.ProfilePage
 import com.wrentv.tv.data.Tracker
+import com.wrentv.tv.data.TrackerLinks
 import com.wrentv.tv.data.TrackerStatus
+import com.wrentv.tv.data.trackerCancelLink
+import com.wrentv.tv.data.trackerImport
+import com.wrentv.tv.data.trackerLink
+import com.wrentv.tv.data.trackerScrobble
+import com.wrentv.tv.data.trackerUnlink
+import com.wrentv.tv.data.trackerWatchlist
+import com.wrentv.tv.data.watchlistSyncNote
 import com.wrentv.tv.data.UserPrefs
 import com.wrentv.tv.data.WatchedPercents
 import com.wrentv.tv.data.about
@@ -155,20 +162,11 @@ fun PreferencesScreen() {
     var prefs by remember(state.user?.id) { mutableStateOf<UserPrefs?>(null) }
     var signingOut by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
-    val trackers = remember(state.user?.id) { mutableStateMapOf<Tracker, TrackerStatus>() }
-    var tick by remember { mutableIntStateOf(0) }
+    val links = remember(state.user?.id) { TrackerLinks() }
     LaunchedEffect(state.user?.id, state.api) {
         runCatching { state.api?.prefs() }.onSuccess { prefs = it }.onFailure { if (it is CancellationException) throw it; notices.show(it.message) }
     }
-    // Both links, then again while one waits on approval or an import.
-    LaunchedEffect(state.user?.id, tick, state.api) {
-        val api = state.api ?: return@LaunchedEffect
-        while (true) {
-            Tracker.entries.forEach { t -> runCatching { api.tracker(t) }.onSuccess { trackers[t] = it }.onFailure { if (it is CancellationException) throw it } }
-            if (trackers.values.none { it.busy }) return@LaunchedEffect
-            delay(3000)
-        }
-    }
+    LaunchedEffect(links, links.tick, state.api) { links.watch(state.api) }
     fun save(change: (UserPrefs) -> UserPrefs) {
         val before = prefs ?: return notices.show("Your settings haven’t loaded yet")
         val next = change(before)
@@ -179,7 +177,7 @@ fun PreferencesScreen() {
     }
     val list = rememberLazyListState()
     val me = state.profile
-    val shown = Tracker.entries.filter { t -> trackers[t]?.let { it.available || it.linked } == true }
+    val shown = links.shown
     val p = prefs ?: UserPrefs()
     // Which row of the page each part starts at, for the tabs down the side of a tablet.
     val at = remember { HashMap<Part, Int>() }
@@ -247,7 +245,7 @@ fun PreferencesScreen() {
                             p.continueAfter, "How long you watch before it’s there", line = true, width = 200.dp) { v -> save { it.copy(continueAfter = v) } }
                     }
                 }
-                shown.forEach { t -> part(Part.Trackers) { TrackerCard(t, trackers.getValue(t)) { tick++ } } }
+                shown.forEach { (t, s) -> part(Part.Trackers) { TrackerCard(t, s, links::reload) } }
                 part(Part.Browsing) {
                     RowCard(title = "Browsing") {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -258,6 +256,7 @@ fun PreferencesScreen() {
                             Segments(PosterSizes, state.posterSize) { state.posterSize = it }
                         }
                         LinkRow("Page layouts", detail = "The rows on Home, Movies and TV Shows, and their order", line = true) { nav.push(Route.Layouts) }
+                        if (!state.isKids) LinkRow("My catalogs", detail = "Lists and addon catalogs only you see", line = true) { nav.push(Route.MyCatalogs) }
                     }
                 }
                 part(Part.Device) {
@@ -321,7 +320,7 @@ fun DeleteAccountSheet(close: () -> Unit) = Sheet(close, "Delete account", whole
     }
 }
 
-/** Linking Simkl or Trakt: what's watched here is sent there, and its history imported. */
+/** Linking a tracker: what's watched here is sent there, its history imported, and the watchlists follow each other. */
 @Composable
 private fun TrackerCard(tracker: Tracker, s: TrackerStatus, reload: () -> Unit) {
     val state = LocalAppState.current
@@ -335,25 +334,16 @@ private fun TrackerCard(tracker: Tracker, s: TrackerStatus, reload: () -> Unit) 
     }
     val a = s.account
     val pending = s.pending
-    val note = error ?: when {
-        s.linked && a != null -> when {
-            s.importing || a.importStatus == "running" -> "Importing your history…"
-            a.importStatus == "done" -> "Last import: ${a.importMovies} movies and ${a.importEpisodes} episodes marked watched."
-            a.importStatus.isNotEmpty() -> "Import failed: ${a.importStatus}"
-            else -> "What you watch here is marked watched on ${tracker.label}."
-        }
-        pending != null -> pending.error?.takeIf { it.isNotEmpty() } ?: "Open the link and enter the code. Waiting for you to approve it on ${tracker.label}…"
-        else -> "Link your ${tracker.label} account to import what you’ve already watched and keep ${tracker.label} up to date as you watch here."
-    }
-    RowCard(title = tracker.label, note = note) {
+    RowCard(title = tracker.label, note = error ?: s.note(tracker.label)) {
         when {
             s.linked && a != null -> {
                 CardRow("Linked to") { Words(a.username.ifEmpty { tracker.label }, 15.sp, color = Wren.secondary, lines = 1) }
                 SwitchRow("Send what I watch to ${tracker.label}", a.scrobble, line = true) { act { state.api?.trackerScrobble(tracker, it) } }
-                CardRow("Import history again", onClick = { act { state.api?.trackerImport(tracker) } }, enabled = !s.importing && a.importStatus != "running", line = true)
+                a.watchlist?.let { w -> SwitchRow("Sync my watchlist", w, watchlistSyncNote(tracker.label), line = true) { act { state.api?.trackerWatchlist(tracker, it) } } }
+                CardRow("Import history again", onClick = { act { state.api?.trackerImport(tracker) } }, enabled = !s.bringing, line = true)
                 CardRow("Disconnect", onClick = { act { state.api?.trackerUnlink(tracker) } }, danger = true, line = true)
             }
-            pending != null && pending.error.isNullOrEmpty() -> {
+            pending != null && s.waiting -> {
                 CardRow("Code") { SelectionContainer { androidx.compose.material3.Text(pending.userCode, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = Wren.cream) } }
                 CardRow("Open ${pending.url.removePrefix("https://").removePrefix("http://")}", onClick = { runCatching { uri.openUri(pending.urlComplete ?: pending.url) } }, line = true)
                 CardRow("Cancel", onClick = { act { state.api?.trackerCancelLink(tracker) } }, line = true)

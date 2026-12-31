@@ -28,13 +28,14 @@ struct PlayerPicture: UIViewControllerRepresentable {
     }
 }
 
-/// Darkens the picture behind the controls; `more` reaches higher, for a row under them.
+/// Darkens the picture behind the controls, in pure black: the app's own ground would light up the bars around the picture.
+/// `more` reaches higher, for a row under them.
 struct PlayerScrims: View {
     var more = false
 
     var body: some View {
-        LinearGradient(stops: [.init(color: .wrenBackground.opacity(0.85), location: 0), .init(color: .wrenBackground.opacity(0), location: 0.22),
-                               .init(color: .wrenBackground.opacity(0), location: more ? 0.3 : 0.6), .init(color: .wrenBackground.opacity(0.92), location: 1)],
+        LinearGradient(stops: [.init(color: .black.opacity(0.85), location: 0), .init(color: .black.opacity(0), location: 0.22),
+                               .init(color: .black.opacity(0), location: more ? 0.3 : 0.6), .init(color: .black.opacity(0.92), location: 1)],
                        startPoint: .top, endPoint: .bottom)
             .animation(.wren(0.3), value: more)
             .allowsHitTesting(false)

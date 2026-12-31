@@ -119,6 +119,8 @@ final class PlayerModel {
     var shown: Double { seekTarget ?? position }
     var paused = false
     var buffering = false
+    /// How far the video is ready to play, for the timeline.
+    private(set) var ready = 0.0
 
     var audioStreams: [MediaStream] = []
     var audioIndex: Int?
@@ -463,6 +465,13 @@ final class PlayerModel {
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
         }
+        ready = 0
+        // It goes on filling while the picture is paused.
+        item.publisher(for: \.loadedTimeRanges).receive(on: DispatchQueue.main).sink { [weak self, weak item] _ in
+            guard let self, let item, self.avPlayer?.currentItem === item else { return }
+            let to = (item.ready ?? 0).rounded(.down)
+            if to != self.ready { self.ready = to }
+        }.store(in: &subs)
         item.publisher(for: \.status).receive(on: DispatchQueue.main).sink { [weak self] status in
             if status == .failed {
                 self?.failed(item.error?.localizedDescription ?? "Playback failed")
@@ -1303,43 +1312,17 @@ final class PlayerModel {
 
     /// What the stats overlay shows: how the title is playing right now.
     func stats() -> [(String, String)] {
-        var rows: [(String, String)] = []
-        let r = response
-        rows.append(("Playback", [methodLabel, r?.engine ?? ""].filter { !$0.isEmpty }.joined(separator: " · ").nonEmpty ?? (isOffline ? "Downloaded" : "—")))
-        if let v = versions.first(where: { $0.id == fileId }), !v.label.isEmpty { rows.append(("Version", v.label)) }
-        if let info = r?.info {
-            if !info.container.isEmpty { rows.append(("Container", info.container)) }
-            if let b = info.bitrate, b > 0 { rows.append(("Source bitrate", Self.mbps(Double(b)))) }
-            if let v = info.video?.first {
-                let size = v.width.map { "\($0)×\(v.height ?? 0)" }
-                rows.append(("Video", [v.codec, size, v.hdr].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")))
-            }
-            if let a = info.audio?.first(where: { $0.typeIndex == (audioIndex ?? r?.decision?.audioIndex) }) ?? info.audio?.first {
-                var s = a.codecLabel
-                if let c = r?.decision?.audioCodec, !c.isEmpty, c != a.codec { s += " → " + c.uppercased() }
-                rows.append(("Audio", s))
-            }
-        }
-        if let item = avPlayer?.currentItem {
-            let size = item.presentationSize
-            if size.width > 0 { rows.append(("Showing", "\(Int(size.width))×\(Int(size.height))")) }
-            let now = item.currentTime().seconds
-            let ahead = item.loadedTimeRanges.map(\.timeRangeValue).first { $0.start.seconds <= now + 0.5 && $0.end.seconds > now }
-                .map { $0.end.seconds - now } ?? 0
-            rows.append(("Buffer ahead", String(format: "%.1f s", ahead)))
-            if let e = item.accessLog()?.events.last {
-                if e.indicatedBitrate > 0 { rows.append(("Stream bitrate", Self.mbps(e.indicatedBitrate))) }
-                if e.observedBitrate > 0 { rows.append(("Connection", Self.mbps(e.observedBitrate))) }
-                if e.numberOfDroppedVideoFrames >= 0 { rows.append(("Dropped frames", "\(e.numberOfDroppedVideoFrames)")) }
-                if e.numberOfStalls > 0 { rows.append(("Stalls", "\(e.numberOfStalls)")) }
-            }
-        }
-        rows.append(("Skip markers", markers.source?.nonEmpty ?? "none"))
-        if let why = r?.decision?.reasons, !why.isEmpty { rows.append(("Why", why.joined(separator: "; "))) }
-        return rows
+        var r = PlaybackRows()
+        r.method = methodLabel
+        r.offline = isOffline
+        r.response = response
+        r.version = versions.first { $0.id == fileId }?.label
+        r.audioIndex = audioIndex
+        r.subtitles = sideSubtitle.map { "\($0.track.label) · Found online" } ?? selectedLegible.map { track(of: $0)?.label ?? $0.displayName }
+        r.markers = markers.source
+        if let item = avPlayer?.currentItem { r.read(item) }
+        return r.all
     }
-
-    private static func mbps(_ bps: Double) -> String { String(format: "%.1f Mbps", bps / 1_000_000) }
 
     private func describe(_ r: PlayResponse) -> String {
         var parts: [String] = []
@@ -1357,8 +1340,4 @@ final class PlayerModel {
         }
         return parts.joined(separator: " · ")
     }
-}
-
-private extension String {
-    var nonEmpty: String? { isEmpty ? nil : self }
 }

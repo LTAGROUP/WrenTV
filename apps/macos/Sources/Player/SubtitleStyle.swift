@@ -1,47 +1,19 @@
 import AVFoundation
 import SwiftUI
 
-/// How subtitles look, on this Mac. Every kind follows it: the file's own and
-/// found online, in either player. Pictures of text (Blu-ray, DVD), and in
-/// mpv subtitles with a design of their own (ASS), only change size and height.
-struct SubtitleStyle: Codable, Equatable {
-    enum Tint: String, Codable, CaseIterable {
-        case white, yellow, grey, cyan, green
+// Every kind of subtitle follows the look: the file's own and found online, in
+// either player. Pictures of text (Blu-ray, DVD), and in mpv subtitles with a
+// design of their own (ASS), only change size and height.
 
-        var rgb: (Double, Double, Double) {
-            switch self {
-            case .white: (1, 1, 1)
-            case .yellow: (1, 0.9, 0.3)
-            case .grey: (0.76, 0.76, 0.76)
-            case .cyan: (0.5, 0.93, 1)
-            case .green: (0.55, 0.96, 0.58)
-            }
-        }
-
-        var color: Color { Color(red: rgb.0, green: rgb.1, blue: rgb.2) }
-    }
-
-    enum Edge: String, Codable, CaseIterable { case outline, shadow, none }
-
-    static let sizes: [(value: Double, name: String, short: String)] = [(0.75, "Small", "S"), (1, "Medium", "M"), (1.3, "Large", "L"), (1.65, "Extra large", "XL")]
-    static let highest = 0.3
-
-    var size = 1.0
-    var tint = Tint.white
-    /// How solid the black behind the words is.
-    var background = 0.0
-    var edge = Edge.outline
-    /// How far up from the usual place, as a part of the picture's height.
-    var raised = 0.0
-
-    /// The letters' size on a picture this tall.
-    func points(_ height: CGFloat) -> CGFloat { height * 0.045 * size }
-
+extension SubtitleStyle {
     /// The same look in mpv's words.
-    var mpv: [(String, String)] {
-        let (r, g, b) = tint.rgb
+    /// `clear` is the room the controls need under a line, as a part of the
+    /// window's height.
+    func mpv(clear: Double = 0) -> [(String, String)] {
+        let (r, g, b) = rgb
         let hex = { (x: Double) in String(format: "%02X", Int((min(max(x, 0), 1) * 255).rounded())) }
-        let boxed = background > 0.005
+        let boxed = background > 0.005, onEdge = place == .screen
+        let margin = onEdge ? 6.0 : 34, up = max(0, clear - margin / 720)
         return [
             ("sub-scale", String(size)),
             ("sub-color", "#FF" + hex(r) + hex(g) + hex(b)),
@@ -51,25 +23,12 @@ struct SubtitleStyle: Codable, Equatable {
             ("sub-back-color", "#" + (boxed ? hex(background) : edge == .shadow ? "D0" : "00") + "000000"),
             // The box's margin, or the shadow's distance.
             ("sub-shadow-offset", boxed ? "5" : edge == .shadow ? "2" : "0"),
-            ("sub-pos", String(Int((100 - raised * 100).rounded()))),
+            // In 720ths of the window's height; 34 is mpv's own.
+            ("sub-margin-y", String(Int(margin))),
+            // Styled ones go into the black under a wide picture too.
+            ("sub-ass-force-margins", onEdge ? "yes" : "no"),
+            ("sub-pos", String(max(0, Int((100 - (raised + up) * 100).rounded())))),
         ]
-    }
-}
-
-/// The look in use, kept on this Mac.
-@Observable @MainActor
-final class SubtitleLook {
-    static let shared = SubtitleLook()
-    private static let key = "subtitleStyle"
-
-    var style: SubtitleStyle {
-        didSet {
-            if style != oldValue, let d = try? JSONEncoder().encode(style) { UserDefaults.standard.set(d, forKey: Self.key) }
-        }
-    }
-
-    private init() {
-        style = UserDefaults.standard.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(SubtitleStyle.self, from: $0) } ?? SubtitleStyle()
     }
 }
 
@@ -92,7 +51,7 @@ struct CueText: View {
         Text(text)
             .font(.system(size: size, weight: .semibold))
             .multilineTextAlignment(.center)
-            .foregroundStyle(style.tint.color)
+            .foregroundStyle(style.color)
             .shadow(color: .black.opacity(line > 0 ? 1 : 0), radius: 0, x: line, y: line)
             .shadow(color: .black.opacity(line > 0 ? 1 : 0), radius: 0, x: -line, y: -line)
             .shadow(color: .black.opacity(style.edge == .none ? 0 : 0.9), radius: size * 0.09, y: style.edge == .shadow ? size * 0.06 : 0)
@@ -149,8 +108,8 @@ struct SubtitleStyleRows: View {
         row("Color") {
             HStack(spacing: 8) {
                 ForEach(SubtitleStyle.Tint.allCases, id: \.self) { t in
-                    let on = look.style.tint == t
-                    Button { look.style.tint = t } label: {
+                    let on = look.style.hex == nil && look.style.tint == t
+                    Button { look.style.pick(t) } label: {
                         Circle().fill(t.color).frame(width: 20, height: 20)
                             .padding(3)
                             .overlay(Circle().strokeBorder(on ? Color.wrenEmber : .clear, lineWidth: 2))
@@ -162,8 +121,10 @@ struct SubtitleStyleRows: View {
                 }
             }
         }
+        row("Custom color") { HexField() }
         row("Background") { amount("Background", $look.style.background, in: 0...1) }
         row("Edge") { Segments(SubtitleStyle.Edge.allCases.map { ($0, $0.rawValue.capitalized) }, selection: $look.style.edge) }
+        row("Rests on") { Segments(SubtitleStyle.Place.allCases.map { ($0, $0.name) }, selection: $look.style.place) }
         row("Height") { amount("Height", $look.style.raised, in: 0...SubtitleStyle.highest) }
         if look.style != SubtitleStyle() {
             HStack {
@@ -196,6 +157,46 @@ struct SubtitleStyleRows: View {
     }
 }
 
+/// A color of the viewer's own: picked, or typed as a HEX code.
+private struct HexField: View {
+    private let look = SubtitleLook.shared
+    @State private var typed = ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ColorPicker("Pick a color", selection: Binding(get: { look.style.color }, set: { look.style.hex = $0.hexCode }), supportsOpacity: false).labelsHidden()
+            TextField("HEX color", text: $typed, prompt: Text("#FF8800"))
+                .textFieldStyle(.plain).font(.system(size: 13, design: .monospaced)).autocorrectionDisabled()
+                .focused($typing)
+                .padding(.horizontal, 10).frame(width: 96, height: 30)
+                .background(Color.wrenCream.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                // A whole code shows at once; a short or empty one once it's done.
+                .onChange(of: typed) { _, t in
+                    if typing, t.filter(\.isHexDigit).count == 6, let h = SubtitleStyle.hex(t) { look.style.hex = h }
+                }
+                .onSubmit { typing = false }
+                .onChange(of: typing) { _, on in if !on { done() } }
+        }
+        .onAppear { typed = look.style.hex ?? "" }
+        .onChange(of: look.style.hex) { _, h in if !typing { typed = h ?? "" } }
+    }
+
+    private func done() {
+        let empty = typed.trimmingCharacters(in: .whitespaces).isEmpty
+        if empty || SubtitleStyle.hex(typed) != nil { look.style.hex = SubtitleStyle.hex(typed) }
+        typed = look.style.hex ?? ""
+    }
+}
+
+private extension Color {
+    var hexCode: String? {
+        guard let c = NSColor(self).usingColorSpace(.sRGB) else { return nil }
+        let n = { (v: CGFloat) in Int((min(max(v, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", n(c.redComponent), n(c.greenComponent), n(c.blueComponent))
+    }
+}
+
 /// The look on a made-up scene.
 struct SubtitlePreview: View {
     private let look = SubtitleLook.shared
@@ -205,7 +206,7 @@ struct SubtitlePreview: View {
                        startPoint: .top, endPoint: .bottom)
             .overlay(alignment: .bottom) {
                 CueText("I’ll meet you by the harbor\nbefore the lights go out.", style: look.style, height: 560)
-                    .padding(.bottom, 18 + look.style.raised * 200)
+                    .padding(.bottom, look.style.bottom(18, height: 200))
             }
             .frame(height: 190)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

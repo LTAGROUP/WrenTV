@@ -1,58 +1,6 @@
 import AVFoundation
 import SwiftUI
 
-/// How subtitles look, on this device: the file's own and those found online.
-struct SubtitleStyle: Codable, Equatable {
-    enum Tint: String, Codable, CaseIterable {
-        case white, yellow, grey, cyan, green
-
-        var rgb: (Double, Double, Double) {
-            switch self {
-            case .white: (1, 1, 1)
-            case .yellow: (1, 0.9, 0.3)
-            case .grey: (0.76, 0.76, 0.76)
-            case .cyan: (0.5, 0.93, 1)
-            case .green: (0.55, 0.96, 0.58)
-            }
-        }
-
-        var color: Color { Color(red: rgb.0, green: rgb.1, blue: rgb.2) }
-    }
-
-    enum Edge: String, Codable, CaseIterable { case outline, shadow, none }
-
-    static let sizes: [(value: Double, name: String, short: String)] = [(0.75, "Small", "S"), (1, "Medium", "M"), (1.3, "Large", "L"), (1.65, "Extra large", "XL")]
-    static let highest = 0.3
-
-    var size = 1.0
-    var tint = Tint.white
-    /// How solid the black behind the words is.
-    var background = 0.0
-    var edge = Edge.outline
-    /// How far up from the usual place, as a part of the picture's height.
-    var raised = 0.0
-
-    /// The letters' size on a picture this tall.
-    func points(_ height: CGFloat) -> CGFloat { max(height * 0.048, 15) * size }
-}
-
-/// The look in use, kept on this device.
-@Observable @MainActor
-final class SubtitleLook {
-    static let shared = SubtitleLook()
-    private static let key = "subtitleStyle"
-
-    var style: SubtitleStyle {
-        didSet {
-            if style != oldValue, let d = try? JSONEncoder().encode(style) { UserDefaults.standard.set(d, forKey: Self.key) }
-        }
-    }
-
-    private init() {
-        style = UserDefaults.standard.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(SubtitleStyle.self, from: $0) } ?? SubtitleStyle()
-    }
-}
-
 /// A line of subtitles as the app draws it.
 struct CueText: View {
     let text: AttributedString
@@ -72,7 +20,7 @@ struct CueText: View {
         Text(text)
             .font(.system(size: size, weight: .semibold))
             .multilineTextAlignment(.center)
-            .foregroundStyle(style.tint.color)
+            .foregroundStyle(style.color)
             .shadow(color: .black.opacity(line > 0 ? 1 : 0), radius: 0, x: line, y: line)
             .shadow(color: .black.opacity(line > 0 ? 1 : 0), radius: 0, x: -line, y: -line)
             .shadow(color: .black.opacity(style.edge == .none ? 0 : 0.9), radius: size * 0.09, y: style.edge == .shadow ? size * 0.06 : 0)
@@ -168,8 +116,8 @@ struct SubtitleStyleRows: View {
         row("Color") {
             HStack(spacing: 2) {
                 ForEach(SubtitleStyle.Tint.allCases, id: \.self) { t in
-                    let on = look.style.tint == t
-                    Button { look.style.tint = t } label: {
+                    let on = look.style.hex == nil && look.style.tint == t
+                    Button { look.style.pick(t) } label: {
                         Circle().fill(t.color).frame(width: 22, height: 22)
                             .padding(3)
                             .overlay(Circle().strokeBorder(on ? Color.wrenEmber : .clear, lineWidth: 2))
@@ -182,8 +130,10 @@ struct SubtitleStyleRows: View {
                 }
             }
         }
+        row("Custom color") { HexField() }
         row("Background") { amount("Background", $look.style.background, in: 0...1) }
         row("Edge") { Segments(SubtitleStyle.Edge.allCases.map { ($0, $0.rawValue.capitalized) }, selection: $look.style.edge) }
+        row("Rests on") { Segments(SubtitleStyle.Place.allCases.map { ($0, $0.name) }, selection: $look.style.place) }
         row("Height") { amount("Height", $look.style.raised, in: 0...SubtitleStyle.highest) }
         if look.style != SubtitleStyle() {
             HStack {
@@ -211,6 +161,47 @@ struct SubtitleStyleRows: View {
     }
 }
 
+/// A color of the viewer's own: picked, or typed as a HEX code.
+private struct HexField: View {
+    private let look = SubtitleLook.shared
+    @State private var typed = ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            TextField("#FF8800", text: $typed)
+                .font(.subheadline.monospaced()).multilineTextAlignment(.trailing)
+                .textInputAutocapitalization(.characters).autocorrectionDisabled().submitLabel(.done)
+                .focused($typing).frame(width: 92)
+                .accessibilityLabel("HEX color")
+                // A whole code shows at once; a short or empty one once it's done.
+                .onChange(of: typed) { _, t in
+                    if typing, t.filter(\.isHexDigit).count == 6, let h = SubtitleStyle.hex(t) { look.style.hex = h }
+                }
+                .onSubmit { typing = false }
+                .onChange(of: typing) { _, on in if !on { done() } }
+            ColorPicker("Pick a color", selection: Binding(get: { look.style.color }, set: { look.style.hex = $0.hexCode }), supportsOpacity: false).labelsHidden()
+        }
+        .onAppear { typed = look.style.hex ?? "" }
+        .onChange(of: look.style.hex) { _, h in if !typing { typed = h ?? "" } }
+    }
+
+    private func done() {
+        let empty = typed.trimmingCharacters(in: .whitespaces).isEmpty
+        if empty || SubtitleStyle.hex(typed) != nil { look.style.hex = SubtitleStyle.hex(typed) }
+        typed = look.style.hex ?? ""
+    }
+}
+
+private extension Color {
+    var hexCode: String? {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        guard UIColor(self).getRed(&r, green: &g, blue: &b, alpha: nil) else { return nil }
+        let n = { (v: CGFloat) in Int((min(max(v, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", n(r), n(g), n(b))
+    }
+}
+
 #endif
 
 /// The look on a made-up scene.
@@ -222,7 +213,7 @@ struct SubtitlePreview: View {
                        startPoint: .top, endPoint: .bottom)
             .overlay(alignment: .bottom) {
                 CueText("I’ll meet you by the harbor\nbefore the lights go out.", style: look.style, height: 400)
-                    .padding(.bottom, 18 + look.style.raised * 180)
+                    .padding(.bottom, look.style.bottom(18, height: 180))
             }
             .frame(height: 170)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

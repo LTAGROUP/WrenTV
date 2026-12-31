@@ -199,7 +199,7 @@ private struct PlayerContent: View {
             if up { PlayerScrims(shape: shape).transition(.opacity) }
             if let cue = shownCue {
                 CueText(cue, style: look.style, height: picture)
-                    .padding(.bottom, max(gap + 10, clear) + look.style.raised * picture)
+                    .padding(.bottom, look.style.bottom(max(gap + 10, rest), clear: up ? clear : 0, height: picture))
                     // Beside an open menu rather than under it.
                     .padding(.trailing, menu != nil && shape == .sideways ? 330 + (full.width - room.width) / 2 : 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -391,6 +391,7 @@ private struct Timeline: View {
             ZStack(alignment: .leading) {
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color.wrenCream.opacity(0.25))
+                    Rectangle().fill(Color.wrenCream.opacity(0.3)).frame(width: x(model.ready)).opacity(model.ready > model.position ? 1 : 0)
                     ForEach([model.markers.recap, model.markers.intro, model.markers.credits].compactMap { $0 }, id: \.start) { r in
                         Rectangle().fill(Color.wrenEmber.opacity(0.4)).frame(width: max(2, x(r.end) - x(r.start))).offset(x: x(r.start))
                     }

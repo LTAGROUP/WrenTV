@@ -356,7 +356,7 @@ private struct EpisodesInfo: View {
                 RemoteImage(url: state.api?.imageURL(e.stillPath ?? e.backdropPath, size: "w500"))
                     .frame(width: 340, height: 191)
                     .overlay(alignment: .bottom) {
-                        if let p = e.progress, p.position > 0, !p.watched, !playing { ProgressStrip(fraction: p.fraction) }
+                        if let p = e.progress, p.position > 0, !playing { ProgressStrip(fraction: p.fraction) }
                     }
                     .overlay(alignment: .topLeading) {
                         if playing {

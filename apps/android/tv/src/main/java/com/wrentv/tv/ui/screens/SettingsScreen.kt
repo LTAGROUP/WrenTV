@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +58,15 @@ import com.wrentv.tv.data.WrenCollection
 import com.wrentv.tv.data.about
 import com.wrentv.tv.data.profile
 import com.wrentv.tv.data.viewerName
+import com.wrentv.tv.data.TrackerLinks
+import com.wrentv.tv.data.isKids
+import com.wrentv.tv.data.trackerCancelLink
+import com.wrentv.tv.data.trackerImport
+import com.wrentv.tv.data.trackerLink
+import com.wrentv.tv.data.trackerScrobble
+import com.wrentv.tv.data.trackerUnlink
+import com.wrentv.tv.data.trackerWatchlist
+import com.wrentv.tv.data.watchlistSyncNote
 import com.wrentv.tv.player.DeviceCaps
 import com.wrentv.tv.ui.AddFace
 import com.wrentv.tv.ui.ConfirmPanel
@@ -192,7 +202,10 @@ private fun AccountPart() {
         }
         ListRow("Sign out", { leaving = true }, Modifier.rememberFocus("set:signout"), detail = "Downloads stay on this TV")
     }
-    Tracker.entries.forEach { TrackerSection(it) }
+    // One place asks about them all, and keeps asking while one is waiting.
+    val links = remember(state.user?.id) { TrackerLinks() }
+    LaunchedEffect(links, links.tick, state.api) { links.watch(state.api) }
+    links.shown.forEach { (t, s) -> key(t.id) { TrackerSection(t, s, links::reload) } }
     val saved = state.downloads.items
     if (saved.isNotEmpty() || state.limits?.canDownload == true) FormSection("Downloads") {
         val done = saved.count { it.status == OfflineItem.Status.DONE }
@@ -244,6 +257,7 @@ private fun BrowsingPart() {
             samples.value.orEmpty().forEach { RemoteImage(state.api?.imageUrl(it), Modifier.size(w, w * 1.5f).clip(RoundedCornerShape(8.dp))) }
         }
         ListRow("Page layouts", { nav.push(Route.Layouts) }, Modifier.rememberFocus("set:layouts"), "Choose the rows on Home, Movies and TV Shows, and their order", trailing = { Symbol(Icons.AutoMirrored.Rounded.KeyboardArrowRight, 22.dp, if (it) Wren.ink.copy(alpha = 0.7f) else Wren.secondary) })
+        if (!state.isKids) ListRow("My catalogs", { nav.push(Route.MyCatalogs) }, Modifier.rememberFocus("set:catalogs"), "Lists and addon catalogs only you see", trailing = { Symbol(Icons.AutoMirrored.Rounded.KeyboardArrowRight, 22.dp, if (it) Wren.ink.copy(alpha = 0.7f) else Wren.secondary) })
     }
 }
 
@@ -285,52 +299,38 @@ private fun connectionLabel(url: String?): String? {
 }
 
 /**
- * Linking Simkl or Trakt: what's watched here is sent there, and its history
- * imported. The code is entered on a phone. Hidden when the server has no
- * app for the tracker.
+ * Linking a tracker: what's watched here is sent there, its history imported,
+ * and the watchlists follow each other. The code is entered on a phone.
  */
 @Composable
-private fun TrackerSection(tracker: Tracker) {
+private fun TrackerSection(tracker: Tracker, s: TrackerStatus, reload: () -> Unit) {
     val state = LocalAppState.current
     val notices = LocalNotices.current
-    var st by remember { mutableStateOf<TrackerStatus?>(null) }
-    var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tick) {
-        st = runCatching { state.api?.tracker(tracker) }.getOrNull()
-        // Waiting on approval or an import: check again shortly.
-        if (st?.busy == true) { delay(3000); tick++ }
-    }
-    val s = st ?: return
-    if (!s.available && !s.linked) return
     fun act(f: suspend () -> Unit) {
-        state.scope.launch { runCatching { f() }.onFailure { notices.show("${tracker.label}: ${it.message}") }; tick++ }
+        state.scope.launch { runCatching { f() }.onFailure { notices.show("${tracker.label}: ${it.message}") }; reload() }
     }
     val a = s.account
     val pending = s.pending
-    when {
-        s.linked && a != null -> FormSection(tracker.label, when {
-            s.importing || a.importStatus == "running" -> "Importing your history…"
-            a.importStatus == "done" -> "Last import: ${a.importMovies} movies and ${a.importEpisodes} episodes marked watched."
-            a.importStatus.isNotEmpty() -> "Import failed: ${a.importStatus}"
-            else -> null
-        }) {
-            ListRow("Linked to ${a.username.ifEmpty { tracker.label }}", {}, Modifier.rememberFocus("set:${tracker.id}"))
-            ToggleRow("Send what I watch to ${tracker.label}", a.scrobble, { on -> act { state.api?.trackerScrobble(tracker, on) } }, Modifier.rememberFocus("set:${tracker.id}-scrobble"))
-            ListRow("Import history again", { act { state.api?.trackerImport(tracker) } }, Modifier.rememberFocus("set:${tracker.id}-import"), enabled = !s.importing)
-            ListRow("Disconnect", { act { state.api?.trackerUnlink(tracker) } }, Modifier.rememberFocus("set:${tracker.id}-unlink"))
-        }
-        pending != null && pending.error.isNullOrEmpty() -> FormSection(tracker.label, "Waiting for you to approve it on ${tracker.label}…") {
-            Row(Modifier.fillMaxWidth().padding(18.dp), horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
-                QrCode(pending.urlComplete ?: pending.url, size = 160.dp)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Words("On your phone, open ${pending.url.removePrefix("https://")} and enter", 15.sp, color = Wren.secondary)
-                    Words(pending.userCode, 34.sp, heading = true)
-                }
+    FormSection(tracker.label, s.note(tracker.label)) {
+        when {
+            s.linked && a != null -> {
+                ListRow("Linked to ${a.username.ifEmpty { tracker.label }}", {}, Modifier.rememberFocus("set:${tracker.id}"))
+                ToggleRow("Send what I watch to ${tracker.label}", a.scrobble, { on -> act { state.api?.trackerScrobble(tracker, on) } }, Modifier.rememberFocus("set:${tracker.id}-scrobble"))
+                a.watchlist?.let { w -> ToggleRow("Sync my watchlist", w, { on -> act { state.api?.trackerWatchlist(tracker, on) } }, Modifier.rememberFocus("set:${tracker.id}-watchlist"), watchlistSyncNote(tracker.label)) }
+                ListRow("Import history again", { act { state.api?.trackerImport(tracker) } }, Modifier.rememberFocus("set:${tracker.id}-import"), enabled = !s.bringing)
+                ListRow("Disconnect", { act { state.api?.trackerUnlink(tracker) } }, Modifier.rememberFocus("set:${tracker.id}-unlink"))
             }
-            ListRow("Cancel", { act { state.api?.trackerCancelLink(tracker) } }, Modifier.rememberFocus("set:${tracker.id}-cancel"))
-        }
-        else -> FormSection(tracker.label, pending?.error ?: "Link your ${tracker.label} account to import what you've already watched and keep ${tracker.label} up to date as you watch here.") {
-            ListRow("Connect ${tracker.label}", { act { state.api?.trackerLink(tracker) } }, Modifier.rememberFocus("set:${tracker.id}-link"))
+            pending != null && s.waiting -> {
+                Row(Modifier.fillMaxWidth().padding(18.dp), horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
+                    QrCode(pending.urlComplete ?: pending.url, size = 160.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Words("On your phone, open ${pending.url.removePrefix("https://").removePrefix("http://")} and enter", 15.sp, color = Wren.secondary)
+                        Words(pending.userCode, 34.sp, heading = true)
+                    }
+                }
+                ListRow("Cancel", { act { state.api?.trackerCancelLink(tracker) } }, Modifier.rememberFocus("set:${tracker.id}-cancel"))
+            }
+            else -> ListRow("Connect ${tracker.label}", { act { state.api?.trackerLink(tracker) } }, Modifier.rememberFocus("set:${tracker.id}-link"))
         }
     }
 }

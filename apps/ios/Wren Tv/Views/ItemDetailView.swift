@@ -18,8 +18,8 @@ struct ItemDetailView: View {
     @State private var showVersions = false
     @State private var showFiles = false
     @State private var wholeOverview = false
-    /// The file to play; nil lets the server pick the best fit.
-    @State private var versionId: String?
+    /// The file to play.
+    @State private var version = VersionPick()
     /// The versions there were before the last look, so new ones say so.
     @State private var known: Set<String>?
     @State private var looking = false
@@ -228,7 +228,7 @@ struct ItemDetailView: View {
                 ActionButton(symbol: "play.rectangle", name: "Trailer", caption: "Trailer") { showTrailer = true }.actionCell()
             }
             if !coming, item.isPlayable, detail?.canDownload == true, !(detail?.files ?? []).isEmpty || detail?.streaming == true {
-                DownloadButton(item: item, show: detail?.show, fileId: versionId).actionCell()
+                DownloadButton(item: item, show: detail?.show, fileId: version.id).actionCell()
             }
             moreButton(item).actionCell()
         }
@@ -269,7 +269,7 @@ struct ItemDetailView: View {
 
     // MARK: Versions
 
-    private var picked: MediaFileView? { detail?.files?.first { $0.id == versionId } }
+    private var picked: MediaFileView? { detail?.files?.first { $0.id == version.id } }
 
     @ViewBuilder
     private var versionRow: some View {
@@ -317,10 +317,10 @@ struct ItemDetailView: View {
 
     @ViewBuilder
     private var versionMenu: some View {
-        MenuRow("Auto", detail: "Picks what plays best on this \(UIDevice.current.model)", selected: versionId == nil) { versionId = nil }
+        MenuRow("Auto", detail: "Picks what plays best on this \(UIDevice.current.model)", selected: version.id == nil) { version.id = nil }
         MenuDivider()
         ForEach(detail?.files ?? []) { f in
-            MenuRow(f.shortName, detail: f.shortDetail, selected: versionId == f.id, isNew: known.map { !$0.contains(f.id) } ?? false) { versionId = f.id }
+            MenuRow(f.shortName, detail: f.shortDetail, selected: version.id == f.id, isNew: known.map { !$0.contains(f.id) } ?? false) { version.id = f.id }
         }
         if canLook {
             MenuDivider()
@@ -471,7 +471,7 @@ struct ItemDetailView: View {
             guard !Task.isCancelled else { return }
             detail = d
             error = nil
-            if let v = versionId, d?.files?.contains(where: { $0.id == v }) == false { versionId = nil }
+            version.loaded(d)
         } catch is CancellationError {
         } catch {
             if detail == nil, !Task.isCancelled { self.error = error.localizedDescription }
@@ -479,7 +479,7 @@ struct ItemDetailView: View {
     }
 
     private func play(_ i: Item, fromStart: Bool = false) {
-        state.play(i, show: detail?.show?.title ?? (item?.kind == "show" ? item?.title : nil), fromStart: fromStart, fileId: i.id == itemId ? versionId : nil)
+        state.play(i, show: detail?.show?.title ?? (item?.kind == "show" ? item?.title : nil), fromStart: fromStart, fileId: i.id == itemId ? version.toPlay(detail) : nil)
     }
 }
 
