@@ -49,7 +49,7 @@ abstract class PlayerScreen : Cover
     protected readonly Button fill;
     /// For finding what keeps the controls whole in full screen on a real
     /// graphics card: F8 goes through these. To be taken out once it's known.
-    static readonly string[] Ways = ["1: one row short of the screen", "2: everything drawn again each frame", "3: video through Windows’ own drawing", "4: as it was before"];
+    static readonly string[] Ways = ["1: both 2 and 3", "2: everything drawn again each frame", "3: video through Windows’ own drawing", "4: one row short of the screen", "5: as it was before"];
     static int way;
     readonly Border again = new() { Background = Kit.Black(1), Opacity = 0, IsHitTestVisible = false };
     readonly TextBlock wayName = Ui.Text("", 15);
@@ -163,10 +163,10 @@ abstract class PlayerScreen : Cover
 
     void UseWay()
     {
-        App.Shell!.SetShort(way == 0);
+        App.Shell!.SetShort(way == 3);
         // Video that is even slightly see-through can't be shown by itself.
-        surface.Panel.Opacity = way == 2 ? 0.996 : 1;
-        Redraw(way == 1);
+        surface.Panel.Opacity = way is 0 or 2 ? 0.996 : 1;
+        Redraw(way is 0 or 1);
     }
 
     void Redraw(bool on)
@@ -206,6 +206,7 @@ abstract class PlayerScreen : Cover
         hide.Stop();
         wayGone.Stop();
         Redraw(false);
+        App.Shell!.SetShort(false);
         Overlay.Changed -= Poke;
         if (keySource != null) keySource.PreviewKeyDown -= keys;
         Menu.Close();

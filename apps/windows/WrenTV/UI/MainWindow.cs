@@ -232,14 +232,14 @@ sealed class MainWindow : Window
         if (on) App.OnUi(async () => { for (var i = 0; i < 4 && IsFullScreen; i++) { await Task.Delay(i == 0 ? 50 : 250); if (IsFullScreen) { ToHeight(); ToEdges(); } } });
     }
 
-    /// Full screen leaves out the screen's last row. A window that covers a
-    /// screen exactly can skip Windows' own drawing and go straight to the
-    /// graphics card, and there parts of the controls were left behind or
-    /// missing over the video. In a window it never happened.
-    public bool ShortOfScreen { get; private set; } = true;
+    /// Full screen leaves out the screen's last row, one of the ways the player
+    /// tries with F8. A window that covers a screen exactly can skip Windows'
+    /// own drawing and go straight to the graphics card.
+    public bool ShortOfScreen { get; private set; }
 
     public void SetShort(bool on)
     {
+        if (on == ShortOfScreen) return;
         ShortOfScreen = on;
         if (!IsFullScreen) return;
         OnTop(on);
@@ -258,7 +258,33 @@ sealed class MainWindow : Window
     }
 
     /// The taskbar only makes way by itself for a window that covers the screen.
-    void OnTop(bool on) => SetWindowPos(WinRT.Interop.WindowNative.GetWindowHandle(this), on ? -1 : -2, 0, 0, 0, 0, 0x0013);
+    void OnTop(bool on)
+    {
+        if (on == onTop) return;
+        onTop = on;
+        var window = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        SetWindowPos(window, on ? -1 : -2, 0, 0, 0, 0, 0x0013);
+        try
+        {
+            var bar = (ITaskbarList2)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"))!)!;
+            bar.HrInit();
+            bar.MarkFullscreenWindow(window, on);
+        }
+        catch (Exception e) { Log.Write("taskbar: " + e.Message); }
+    }
+
+    bool onTop;
+
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("602D4995-B13A-429b-A66E-1935E44F4317"), System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsIUnknown)]
+    interface ITaskbarList2
+    {
+        void HrInit();
+        void AddTab(IntPtr window);
+        void DeleteTab(IntPtr window);
+        void ActivateTab(IntPtr window);
+        void SetActiveAlt(IntPtr window);
+        void MarkFullscreenWindow(IntPtr window, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] bool on);
+    }
 
     /// WinUI puts the page a pixel down in a window whose title bar is the
     /// app's own, for the window's line, and in full screen too, where it's a
