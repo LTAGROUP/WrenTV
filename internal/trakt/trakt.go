@@ -32,13 +32,14 @@ var (
 )
 
 type Client struct {
-	// ClientID and ClientSecret are an app registered at
-	// trakt.tv/oauth/applications. An empty ID or secret disables Trakt.
+	// ClientID is an app registered with Trakt; empty disables it.
+	// ClientSecret is sent if there is one: apps made since October 2026
+	// have none.
 	ClientID     func() string
 	ClientSecret func() string
 	AppVersion   string
 	HTTP         *http.Client
-	// Base overrides https://api.trakt.tv (tests).
+	// Base overrides https://api.trakt.tv and https://auth.trakt.tv (tests).
 	Base string
 }
 
@@ -46,19 +47,21 @@ func New(clientID, secret func() string, version string) *Client {
 	return &Client{ClientID: clientID, ClientSecret: secret, AppVersion: version, HTTP: &http.Client{Timeout: 60 * time.Second}}
 }
 
-func (c *Client) Enabled() bool {
-	return c != nil && c.ClientID != nil && c.ClientID() != "" && c.ClientSecret != nil && c.ClientSecret() != ""
-}
-
-// Public reports whether public endpoints (trending, popular) can be read:
-// they only need the client ID.
-func (c *Client) Public() bool { return c != nil && c.ClientID != nil && c.ClientID() != "" }
+func (c *Client) Enabled() bool { return c != nil && c.ClientID != nil && c.ClientID() != "" }
 
 func (c *Client) base() string {
 	if c.Base != "" {
 		return c.Base
 	}
 	return "https://api.trakt.tv"
+}
+
+// authBase is where signing in happens; everything else is on base.
+func (c *Client) authBase() string {
+	if c.Base != "" {
+		return c.Base
+	}
+	return "https://auth.trakt.tv"
 }
 
 func (c *Client) userAgent() string {
@@ -85,6 +88,17 @@ type Token struct {
 	Expires int64 // unix seconds
 }
 
+// app is the fields every sign-in call carries.
+func (c *Client) app(m map[string]string) map[string]string {
+	m["client_id"] = c.ClientID()
+	if c.ClientSecret != nil {
+		if s := c.ClientSecret(); s != "" {
+			m["client_secret"] = s
+		}
+	}
+	return m
+}
+
 func (c *Client) StartDevice(ctx context.Context) (Device, error) {
 	var d Device
 	_, err := c.post(ctx, "/oauth/device/code", map[string]string{"client_id": c.ClientID()}, &d)
@@ -101,10 +115,13 @@ func (c *Client) StartDevice(ctx context.Context) (Device, error) {
 // ErrSlowDown, ErrExpired or ErrDenied.
 func (c *Client) PollDevice(ctx context.Context, deviceCode string) (Token, error) {
 	var out tokenBody
-	code, err := c.post(ctx, "/oauth/device/token", map[string]string{"code": deviceCode,
-		"client_id": c.ClientID(), "client_secret": c.ClientSecret()}, &out)
+	code, err := c.post(ctx, "/oauth/device/token", c.app(map[string]string{"code": deviceCode}), &out)
 	switch code {
 	case http.StatusBadRequest:
+		// Pending has no error of its own; one that names the app is final.
+		if err != nil && strings.Contains(err.Error(), "client") {
+			return Token{}, err
+		}
 		return Token{}, ErrPending
 	case http.StatusTooManyRequests:
 		return Token{}, ErrSlowDown
@@ -121,8 +138,8 @@ func (c *Client) PollDevice(ctx context.Context, deviceCode string) (Token, erro
 
 func (c *Client) Refresh(ctx context.Context, refresh string) (Token, error) {
 	var out tokenBody
-	if _, err := c.post(ctx, "/oauth/token", map[string]string{"refresh_token": refresh, "client_id": c.ClientID(),
-		"client_secret": c.ClientSecret(), "redirect_uri": "urn:ietf:wg:oauth:2.0:oob", "grant_type": "refresh_token"}, &out); err != nil {
+	if _, err := c.post(ctx, "/oauth/token", c.app(map[string]string{"refresh_token": refresh,
+		"redirect_uri": "urn:ietf:wg:oauth:2.0:oob", "grant_type": "refresh_token"}), &out); err != nil {
 		return Token{}, err
 	}
 	return out.token()
@@ -154,7 +171,7 @@ func (b tokenBody) token() (Token, error) {
 // the status code alongside any error.
 func (c *Client) post(ctx context.Context, path string, body, out any) (int, error) {
 	b, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base()+path, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.authBase()+path, bytes.NewReader(b))
 	if err != nil {
 		return 0, err
 	}

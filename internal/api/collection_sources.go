@@ -150,7 +150,7 @@ func (s *Server) simklTitles(ctx context.Context, ref, userID string) (name stri
 // traktTitles reads a Trakt chart ("trending/movies", "popular/shows",
 // "anticipated/movies") or the linked account's watchlist ("watchlist").
 func (s *Server) traktTitles(ctx context.Context, ref, userID string) (name string, out []db.CollectionTitle, err error) {
-	if s.Tracking == nil || !s.Tracking.Trakt.Public() {
+	if s.Tracking == nil || !s.Tracking.Trakt.Enabled() {
 		return "", nil, errors.New("Trakt needs a client ID (Settings)")
 	}
 	add := func(li trakt.ListItem) {
