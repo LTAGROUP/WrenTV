@@ -82,7 +82,7 @@ sealed class VideoSurface
                 Native.SetSwapChain(Panel, chain);
                 shown = chain;
                 shownScaleX = 0;
-                Log.Write($"video surface: {Pixels.Width}x{Pixels.Height} at {Panel.CompositionScaleX:0.##}");
+                Log.Write($"video surface: {Pixels.Width}x{Pixels.Height} at {Panel.CompositionScaleX:0.##}, HDR {Hdr}, {Environment.OSVersion.Version}, WinUI {typeof(SwapChainPanel).Assembly.GetName().Version}");
             }
             if (shownScaleX == Panel.CompositionScaleX && shownScaleY == Panel.CompositionScaleY) return;
             Native.SetScale(chain, 1 / Panel.CompositionScaleX, 1 / Panel.CompositionScaleY);
