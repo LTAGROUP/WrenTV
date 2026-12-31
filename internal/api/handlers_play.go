@@ -127,6 +127,8 @@ func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	u := principal(r).User
+	files = s.shownVersions(r.Context(), u.ID, deviceID(r, u.AccountKey()), it, files)
 	looking := checking || s.Streaming != nil && s.Streaming.Looking(it.ID)
 	writeJSON(w, 200, map[string]any{"versions": versionViews(files), "looking": looking})
 }
@@ -524,7 +526,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		Chapters: nonNil(info.Chapters), Markers: s.markersFor(ctx, it, f, info),
 		SubtitleIndex: startingSubtitle(info, prefs, dec.AudioIndex),
 	}
-	resp.Versions = versionViews(files)
+	resp.Versions = versionViews(lookalikesOnce(files, map[string]bool{f.ID: true}))
 	s.recordPlay(r, it, f, sess, dec, info)
 	if iv := s.startThumbs(f, src, info, sess); iv > 0 {
 		resp.Thumbs = &thumbsView{URL: "/stream/" + sess.ID + "/thumbs/", Interval: iv, Width: thumbs.Width}

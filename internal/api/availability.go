@@ -65,6 +65,55 @@ func (s *Server) offeredFiles(ctx context.Context, it *db.Item) (files []*db.Med
 	return files, s.measure(it, pending), nil
 }
 
+// shownVersions is what a version picker lists. The same video is posted under
+// many names, and those copies would read exactly alike, so each is listed
+// once: the best of them, or the one this viewer picked or is playing. The
+// others stay stored, for when it stops working.
+func (s *Server) shownVersions(ctx context.Context, userID, device string, it *db.Item, files []*db.MediaFile) []*db.MediaFile {
+	keep := map[string]bool{}
+	if f := s.recall(ctx, userID, device, it).picked(ctx, files); f != nil {
+		keep[f.ID] = true
+	}
+	if s.Streams != nil {
+		for _, x := range s.Streams.List() {
+			if x.UserID == userID && x.ItemID == it.ID {
+				keep[currentFile(x)] = true
+			}
+		}
+	}
+	return lookalikesOnce(files, keep)
+}
+
+// lookalikesOnce keeps the first of the streams a viewer couldn't tell apart,
+// or those in keep where there are any.
+func lookalikesOnce(files []*db.MediaFile, keep map[string]bool) []*db.MediaFile {
+	name := func(f *db.MediaFile) string {
+		if f.StreamID == "" || f.Size == 0 {
+			return ""
+		}
+		x := *f
+		x.Duration = 0 // only known once it's been read
+		return versionLabel(&x)
+	}
+	listed := map[string]bool{}
+	for _, f := range files {
+		if n := name(f); n != "" && keep[f.ID] {
+			listed[n] = true
+		}
+	}
+	out := make([]*db.MediaFile, 0, len(files))
+	for _, f := range files {
+		n := name(f)
+		if n == "" || keep[f.ID] || !listed[n] {
+			out = append(out, f)
+		}
+		if n != "" {
+			listed[n] = true
+		}
+	}
+	return out
+}
+
 // measureAgain is how long a stream that couldn't be measured is left.
 const measureAgain = time.Minute
 
@@ -217,6 +266,7 @@ func (s *Server) handleFindVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	files, _, _ := s.offeredFiles(ctx, it)
+	files = s.shownVersions(ctx, u.ID, deviceID(r, u.AccountKey()), it, files)
 	writeJSON(w, http.StatusAccepted, map[string]any{"itemId": it.ID, "looking": true, "versions": versionViews(files)})
 }
 
