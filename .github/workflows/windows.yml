@@ -103,7 +103,7 @@ jobs:
         run: |
           foreach ($arch in 'x64', 'arm64') {
             Get-ChildItem "dist/app/$arch" -Filter *.pri | Format-Table Name, Length
-            foreach ($f in 'WrenTV.exe', 'libmpv-2.dll', 'resources.pri', 'Assets\lockup.png', 'Assets\WrenTV.ico') {
+            foreach ($f in 'WrenTV.exe', 'libmpv-2.dll', 'WrenTV.pri', 'Assets\lockup.png', 'Assets\WrenTV.ico') {
               if (-not (Test-Path "dist/app/$arch/$f")) { throw "missing $f in the published $arch app" }
             }
           }
