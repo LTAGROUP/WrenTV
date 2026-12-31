@@ -215,6 +215,7 @@ sealed class MainWindow : Window
             FullScreen(false);
             body.Visibility = Visibility.Visible;
             Chrome();
+            Rest();
             // The server hears where it stopped before the pages ask.
             App.OnUi(async () => { await Task.Delay(600); State.Bump(); });
         };
@@ -326,6 +327,21 @@ sealed class MainWindow : Window
         menu.Search.Text = "";
         ShowTop();
         RefreshMenu();
+        Rest();
+    }
+
+    /// The keyboard stays with the page. When what was clicked goes away, it
+    /// would otherwise jump to the first thing there is, the search box.
+    void Rest()
+    {
+        if (TopPage is not { } p) return;
+        if (p.IsLoaded) { p.Focus(FocusState.Programmatic); return; }
+        void Once(object sender, RoutedEventArgs e)
+        {
+            p.Loaded -= Once;
+            if (p == TopPage && !Covered && !Overlay.Busy) p.Focus(FocusState.Programmatic);
+        }
+        p.Loaded += Once;
     }
 
     /// What matches, in place of the page: clearing the box returns to it.
@@ -355,6 +371,7 @@ sealed class MainWindow : Window
         page.Sub = true;
         over.Add(page);
         ShowTop();
+        Rest();
     }
 
     public bool Back()
@@ -364,6 +381,7 @@ sealed class MainWindow : Window
         over.RemoveAt(over.Count - 1);
         if (over.Count == 0 && shape == "downloads") { shape = ""; Rebuild(); return true; }
         ShowTop();
+        Rest();
         return true;
     }
 

@@ -69,6 +69,7 @@ abstract class PlayerScreen : Cover
         {
             // Things appearing under a resting pointer count as moves too.
             var at = e.GetCurrentPoint(this).Position;
+            if (!Up) Log.Write($"moved {at.X:0},{at.Y:0}");
             if (Math.Abs(at.X - pointer.X) + Math.Abs(at.Y - pointer.Y) < 2) return;
             pointer = at;
             Poke();
@@ -139,6 +140,7 @@ abstract class PlayerScreen : Cover
         Finish();
         surface.Close();
         Awake(false);
+        Pointer(true);
         Buttons(true);
         Tell();
     }
@@ -169,9 +171,15 @@ abstract class PlayerScreen : Cover
         Shown(up);
     }
 
+    [DllImport("user32.dll")] static extern int ShowCursor(bool show);
+    bool pointerHidden;
+
     /// The pointer goes with the controls; moving it brings both back.
     void Pointer(bool show)
     {
+        if (pointerHidden == !show) return;
+        pointerHidden = !show;
+        if (Environment.GetEnvironmentVariable("WRENTV_POINTER") != "dispose") { ShowCursor(show); return; }
         try
         {
             var arrow = InputSystemCursor.Create(InputSystemCursorShape.Arrow);

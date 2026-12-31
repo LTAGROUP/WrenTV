@@ -200,6 +200,7 @@ jobs:
         run: python apps/windows/tests/drive.py try/app/WrenTV.exe pictures ${{ matrix.part }}
         env:
           PYTHONUTF8: '1'
+          WRENTV_POINTER: ${{ matrix.part == 'live' && 'dispose' || '' }}
       - name: What went wrong
         if: always()
         run: |

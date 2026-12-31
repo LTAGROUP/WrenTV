@@ -43,6 +43,8 @@ abstract class Page : Grid
 
     protected Page()
     {
+        IsTabStop = true;
+        UseSystemFocusVisuals = false;
         Children.Add(behind);
         Children.Add(front);
         Loaded += (_, _) =>

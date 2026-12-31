@@ -11,8 +11,7 @@ proc = subprocess.Popen([EXE])
 app = Application(backend='uia').connect(process=proc.pid, timeout=60)
 win = app.top_window(); win.wait('visible', 60)
 win.set_focus()
-try: win.maximize()
-except Exception as e: print('maximize', e)
+ctypes.windll.user32.ShowWindow(win.handle, 3); time.sleep(1)
 
 def shot(name, wait=0.0):
     global count
@@ -44,10 +43,14 @@ def click(name, nth=0, button='left', double=False):
     p = find(name, nth)
     mouse.move((p.x - 3, p.y - 3)); time.sleep(.1)
     (mouse.double_click if double else mouse.click)(button=button, coords=(p.x, p.y))
+class Cursor(ctypes.Structure): _fields_ = [('size', ctypes.c_uint), ('flags', ctypes.c_uint), ('h', ctypes.c_void_p), ('x', ctypes.c_long), ('y', ctypes.c_long)]
+def pointer(when):
+    c = Cursor(); c.size = ctypes.sizeof(c); ctypes.windll.user32.GetCursorInfo(ctypes.byref(c)); print(f'pointer {when}: flags {c.flags} shape {c.h} at {c.x},{c.y}')
 def key(k, wait=.3): keyboard.send_keys(k); time.sleep(wait)
 def wake():
-    r = win.rectangle(); x, y = r.mid_point()
-    mouse.move((x, y - 60)); time.sleep(.05); mouse.move((x + 30, y - 40)); time.sleep(.3)
+    r = win.rectangle(); p = r.mid_point(); x, y = p.x, p.y; pointer('before')
+    for i in range(6): mouse.move((x + i * 6, y - 60 + i * 4)); time.sleep(.04)
+    time.sleep(.3); pointer('after')
 def wheel(n):
     r = win.rectangle(); mouse.scroll(coords=(r.mid_point().x, r.top + r.height() * 3 // 4), wheel_dist=n); time.sleep(.8)
 def step(name, f, wait=1.5):
@@ -64,7 +67,7 @@ def pages():
     step('movies', lambda: click('Movies'), 3)
     step('film', lambda: click('Harbor Lights'), 3)
     step('film-down', lambda: wheel(-10))
-    step('back', lambda: key('{BACKSPACE}'))
+    step('back', lambda: key('{ESC}'), 3)
     step('shows', lambda: click('TV Shows'), 3)
     step('show', lambda: click('Night Ferry'), 3)
     step('show-down', lambda: wheel(-5))
@@ -124,7 +127,7 @@ def live():
     step('sports', lambda: click('Sports'), 2)
     step('search', lambda: (click('Search channels'), keyboard.send_keys('desk')), 2)
     step('watch', lambda: click('Watch live'), 12)
-    step('controls', lambda: wake())
+    step('controls', lambda: wake(), .5)
     step('channels', lambda: key('l'), 2)
     step('up', lambda: (key('l'), key('{DOWN}')), 10)
     step('left', lambda: key('{ESC}'), 4)
