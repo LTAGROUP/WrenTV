@@ -373,7 +373,7 @@ private struct ThisTVPart: View {
 private struct Credit: View {
     @FocusState private var focused: Bool
     var body: some View {
-        TMDBCredit().padding(28).frame(maxWidth: .infinity, alignment: .leading)
+        DataCredits().padding(28).frame(maxWidth: .infinity, alignment: .leading)
             .background(.white.opacity(focused ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             .focusable().focused($focused)
     }

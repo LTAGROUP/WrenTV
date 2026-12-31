@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.wrentv.tv.data.ContinueAfters
 import com.wrentv.tv.data.OfflineItem
 import com.wrentv.tv.data.ProfilePage
+import com.wrentv.tv.data.TRAKT_CREDIT
 import com.wrentv.tv.data.Tracker
 import com.wrentv.tv.data.TrackerStatus
 import com.wrentv.tv.data.UserPrefs
@@ -321,7 +322,7 @@ private fun TrackerSection(tracker: Tracker, s: TrackerStatus, reload: () -> Uni
     }
     val a = s.account
     val pending = s.pending
-    FormSection(tracker.label, s.note(tracker.label)) {
+    FormSection(tracker.label, s.note(tracker.label) + if (tracker.id == "trakt") "\n$TRAKT_CREDIT" else "") {
         when {
             s.linked && a != null -> {
                 ListRow("Linked to ${a.username.ifEmpty { tracker.label }}", {}, Modifier.rememberFocus("set:${tracker.id}"))

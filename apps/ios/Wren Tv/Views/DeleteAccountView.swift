@@ -94,8 +94,8 @@ struct DeleteAccountView: View {
     }
 }
 
-/// The credit TMDB's terms ask for wherever its data is used.
-struct TMDBCredit: View {
+/// The credits TMDB's and Trakt's terms ask for.
+struct DataCredits: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Image("TMDB").resizable().scaledToFit()
@@ -106,6 +106,9 @@ struct TMDBCredit: View {
                 #endif
                 .accessibilityLabel("TMDB")
             Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Text(Tracker.traktCredit)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }

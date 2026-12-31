@@ -237,7 +237,7 @@ struct PreferencesView: View {
         } header: { RowsHeading(Part.device.name) } footer: {
             Text(state.account != nil ? "Downloads stay on this device when you sign out. Deleting your account is permanent." : "Downloads stay on this device when you sign out.")
         }
-        Section { TMDBCredit() } header: { RowsHeading("About") }
+        Section { DataCredits() } header: { RowsHeading("About") }
     }
 
     // MARK: Saving

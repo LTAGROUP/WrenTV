@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.wrentv.tv.data.AppState
 import com.wrentv.tv.data.ContinueAfters
 import com.wrentv.tv.data.ProfilePage
+import com.wrentv.tv.data.TRAKT_CREDIT
 import com.wrentv.tv.data.Tracker
 import com.wrentv.tv.data.TrackerLinks
 import com.wrentv.tv.data.TrackerStatus
@@ -282,6 +283,7 @@ fun PreferencesScreen() {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             androidx.compose.foundation.Image(painterResource(com.wrentv.phone.R.drawable.tmdb), "TMDB", Modifier.height(20.dp))
                             Words("This product uses the TMDB API but is not endorsed or certified by TMDB.", 13.sp, color = Wren.secondary)
+                            Words(TRAKT_CREDIT, 13.sp, color = Wren.secondary)
                         }
                     }
                 }

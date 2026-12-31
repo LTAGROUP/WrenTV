@@ -5,6 +5,9 @@ struct Tracker: Identifiable, Hashable {
     let id: String
     let name: String
 
+    /// The credit Trakt's API policy asks for in an app's About or Settings.
+    static let traktCredit = "Wren TV uses Trakt but is not endorsed or certified by Trakt."
+
     /// What servers from before the list have.
     static let first = [Tracker(id: "simkl", name: "Simkl"), Tracker(id: "trakt", name: "Trakt")]
 }

@@ -100,6 +100,8 @@ sealed class SettingsPage : Page
         var row = Ui.Row(10, check, Ui.Button("Release notes", () => Ui.Open(new Uri(Updates.ReleasesPage)), ""));
         about.Children.Add(row);
         about.Children.Add(status);
+        // The credit Trakt's API policy asks for.
+        about.Children.Add(Ui.Secondary("Wren TV uses Trakt but is not endorsed or certified by Trakt.", 13, 3));
         if (Updates.Available is { } avail)
             about.Children.Add(Ui.Button($"Download {avail.Version}", () => Ui.Open(avail.Download), "", accent: true));
 

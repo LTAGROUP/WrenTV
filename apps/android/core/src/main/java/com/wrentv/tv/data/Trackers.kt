@@ -11,6 +11,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+/** The credit Trakt's API policy asks for in an app's About or Settings. */
+const val TRAKT_CREDIT = "Wren TV uses Trakt but is not endorsed or certified by Trakt."
+
 /** A watch tracker accounts can be linked to. The server says which it has. */
 data class Tracker(val id: String, val label: String) {
     companion object {

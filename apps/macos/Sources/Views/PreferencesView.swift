@@ -273,7 +273,8 @@ struct TrackerSection: View {
 
     var body: some View {
         if let s = links.status[tracker] {
-            CardSection(tracker.name, footer: error ?? s.note(tracker.name)) { rows(s) }
+            let note = error ?? s.note(tracker.name)
+            CardSection(tracker.name, footer: tracker.id == "trakt" ? "\(note)\n\(Tracker.traktCredit)" : note) { rows(s) }
         }
     }
 
