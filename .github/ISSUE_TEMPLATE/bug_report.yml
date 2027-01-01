@@ -63,12 +63,12 @@ body:
     attributes:
       label: App version
       description: For the web player, give the browser and its version.
-      placeholder: 1.8.5
+      placeholder: 1.8.6
   - type: input
     id: server-version
     attributes:
       label: Server version
-      placeholder: 1.8.5, or "I don't know"
+      placeholder: 1.8.6, or "I don't know"
     validations:
       required: true
   - type: dropdown
