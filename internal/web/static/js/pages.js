@@ -3,8 +3,8 @@
 import { api, state } from './api.js';
 import { esc, $, $$, el, toast } from './ui.js';
 import { ic, emptyState } from './kit.js';
-import { go, setTitle, canStream, isAdmin, getLibraries, savePrefs, refresh } from './app.js';
-import { posterCard, titleCard, wideCard, collectionTile, shelf, endless, isWatched, measure } from './cards.js';
+import { go, setTitle, canStream, isAdmin, getLibraries, savePrefs, refresh, readdress } from './app.js';
+import { posterCard, titleCard, wideCard, collectionTile, moreCard, shelf, endless, isWatched, measure } from './cards.js';
 import { hero, heroEntry } from './hero.js';
 import { showQuery } from './shell.js';
 
@@ -83,6 +83,17 @@ export const libraryChips = (id, active) => {
 
 const plainTitle = (t) => t.replace(/^(the|a|an)\s+/i, '');
 
+// lettersBar goes from A to Z through titles in order, once there's enough to
+// jump through. cards are the ones on the page, one for each.
+function lettersBar(items, cards) {
+  if (items.length <= 30) return '';
+  const at = new Map();
+  items.forEach((it, i) => { const c = plainTitle(it.title)[0]?.toUpperCase() || '#', k = /[A-Z]/.test(c) ? c : '#'; if (!at.has(k)) at.set(k, i); });
+  const bar = el(`<div class="letters" role="group" aria-label="Jump to a letter">${[...at.keys()].map((k) => `<button type="button">${k}</button>`).join('')}</div>`);
+  bar.onclick = (e) => { const c = cards[at.get(e.target.textContent)]; if (e.target.matches('button') && c) scrollTo({ top: c.getBoundingClientRect().top + scrollY - 110, behavior: 'smooth' }); };
+  return bar;
+}
+
 export async function viewLibrary(id) {
   const lib = getLibraries().find((l) => l.id === id), path = `/library/${id}/all`;
   setTitle(lib?.name || 'Library');
@@ -112,14 +123,7 @@ export async function viewLibrary(id) {
     cards.forEach((c, i) => { const on = !q || res.items[i].title.toLowerCase().includes(q); c.hidden = !on; if (on) n++; });
     $('.count', node).textContent = q ? `${n} of ${count(res.total)}` : count(res.total);
   };
-  // A to Z, once there's enough to jump through.
-  if (sort === 'title' && res.items.length > 30) {
-    const at = new Map();
-    res.items.forEach((it, i) => { const c = plainTitle(it.title)[0]?.toUpperCase() || '#', k = /[A-Z]/.test(c) ? c : '#'; if (!at.has(k)) at.set(k, i); });
-    const bar = el(`<div class="letters" role="group" aria-label="Jump to a letter">${[...at.keys()].map((k) => `<button type="button">${k}</button>`).join('')}</div>`);
-    bar.onclick = (e) => { const c = cards[at.get(e.target.textContent)]; if (e.target.matches('button') && c) scrollTo({ top: c.getBoundingClientRect().top + scrollY - 110, behavior: 'smooth' }); };
-    node.append(bar);
-  }
+  if (sort === 'title') node.append(lettersBar(res.items, cards));
   return node;
 }
 
@@ -130,14 +134,79 @@ export async function viewWatchlist() {
   const all = await api('/api/watchlist');
   const hide = state.prefs?.hideWatched !== false;
   const items = all.filter((it) => !hide || !isWatched(it)), movies = items.filter((it) => it.kind === 'movie'), shows = items.filter((it) => it.kind !== 'movie');
-  const row = (title, list) => (list.length ? shelf(title, list.map((it) => posterCard(it, { row: 'watchlist' })).join(''), { sub: String(list.length) }) : '');
+  // A row is for what was added last. The rest of a long list is in its grid,
+  // and the tile that opens it shows the last of them.
+  const row = (title, list, kind) => (list.length ? shelf(title, (list.length > 10 ? moreCard(`All ${title}`, `/watchlist/${kind}`, list.length.toLocaleString(), list.map((it) => it.posterPath).filter(Boolean).slice(-4)) : '')
+    + list.slice(0, 20).map((it) => posterCard(it, { row: 'watchlist' })).join(''), { href: `/watchlist/${kind}`, sub: list.length.toLocaleString() }) : '');
   const tools = all.length ? `<div class="chips pad">${chip(hide, 'Hide watched', 'id="hide"', hide ? 'eyeOff' : 'eye')}</div>` : '';
-  const node = el(`<div><div class="rows">${tools}${row('Movies', movies)}${row('TV Shows', shows)}
+  const node = el(`<div><div class="rows">${tools}${row('Movies', movies, 'movies')}${row('TV Shows', shows, 'shows')}
     ${items.length ? '' : all.length ? emptyState('checkCircle', 'You’ve watched everything', 'Turn off Hide watched to see it all.') : emptyState('bookmark', 'Your watchlist is empty', 'Add movies and shows from their pages to find them here.')}</div></div>`);
   const first = items.find((it) => it.backdropPath), h = first && hero([{ entry: heroEntry(first), label: 'Watchlist' }], { cls: 'cine', follow: $('.rows', node) });
   if (h) node.prepend(h); else { node.classList.add('plain'); node.prepend(el(`<div class="page-head"><h1>Watchlist</h1></div>`)); }
   // Saved to the account, so every app hides the same titles.
   $('#hide', node)?.addEventListener('click', () => savePrefs({ hideWatched: !hide }).then(refresh).catch((e) => toast(e.message)));
+  return node;
+}
+
+// The whole watchlist of one kind, to narrow down and pick from. Everything is
+// here already, so it's sorted and filtered on the page.
+const listSorts = [['', 'Newest added'], ['oldest', 'Oldest added'], ['title', 'Title'], ['year', 'Year'], ['rating', 'Rating'], ['short', 'Shortest']];
+const lengths = [['', 'Any'], ['90', 'Under 90 min'], ['120', 'Under 2 hours'], ['long', '2 hours or more']];
+const fits = (it, length) => !length || (it.runtimeMin > 0 && (length === 'long' ? it.runtimeMin >= 120 : it.runtimeMin < Number(length)));
+const byTitle = (a, b) => plainTitle(a.title).localeCompare(plainTitle(b.title), undefined, { numeric: true });
+const orders = {
+  title: byTitle, year: (a, b) => (b.year || 0) - (a.year || 0) || byTitle(a, b), rating: (a, b) => (b.rating || 0) - (a.rating || 0) || byTitle(a, b),
+  short: (a, b) => (a.runtimeMin || Infinity) - (b.runtimeMin || Infinity) || byTitle(a, b),
+};
+let lastPick = '';
+
+export async function viewWatchlistGrid(kind) {
+  const films = kind === 'movies', noun = films ? 'movie' : 'show', path = `/watchlist/${kind}`;
+  setTitle(films ? 'Watchlist Movies' : 'Watchlist TV Shows');
+  // Newest added first, as the server sends it.
+  const all = (await api('/api/watchlist')).filter((it) => (it.kind === 'movie') === films);
+  const q = qs(), choice = { genre: q.get('genre') || '', length: films ? q.get('length') || '' : '', sort: q.get('sort') || '' };
+  let find = '', shown = [];
+  const count = (n) => `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`;
+  const node = el(`<div class="plain"><div class="page-head"><h1>${films ? 'Watchlist Movies' : 'Watchlist TV Shows'}</h1><span class="count" aria-live="polite"></span>
+    <div class="chips"><button type="button" class="chip" id="pick">${ic.dice}Pick for me</button><span class="chips-gap"></span>${pick('genre', 'Genre', [['', 'All']], '')}${films ? pick('length', 'Length', lengths, choice.length) : ''}
+      ${all.some(isWatched) ? chip(false, 'Hide watched', 'id="hide"', 'eye') : ''}${pick('sort', 'Sort', films ? listSorts : listSorts.filter(([k]) => k !== 'short'), choice.sort)}<label class="filter">${ic.search}<input type="search" placeholder="Filter" aria-label="Filter"></label></div></div>
+    <div class="found"></div></div>`);
+  const draw = () => {
+    const hide = state.prefs?.hideWatched !== false, open = all.filter((it) => !hide || !isWatched(it)), near = open.filter((it) => fits(it, choice.length));
+    // Only the genres there are, and how many of each the other choices leave.
+    const genres = new Map(choice.genre ? [[choice.genre, 0]] : []);
+    for (const it of near) for (const g of it.genres || []) genres.set(g, (genres.get(g) || 0) + 1);
+    $('#genre', node).innerHTML = [['', 'All'], ...[...genres].sort(([a], [b]) => a.localeCompare(b)).map(([g, n]) => [g, `${g} (${n})`])].map(([v, l]) => `<option value="${esc(v)}"${v === choice.genre ? ' selected' : ''}>${esc(l)}</option>`).join('');
+    shown = near.filter((it) => (!choice.genre || it.genres?.includes(choice.genre)) && it.title.toLowerCase().includes(find));
+    if (choice.sort === 'oldest') shown.reverse(); else if (orders[choice.sort]) shown.sort(orders[choice.sort]);
+    $('.count', node).textContent = shown.length === open.length ? count(open.length) : `${shown.length.toLocaleString()} of ${count(open.length)}`;
+    const b = $('#hide', node);
+    if (b) b.outerHTML = chip(hide, 'Hide watched', 'id="hide"', hide ? 'eyeOff' : 'eye');
+    $('#pick', node).disabled = !shown.length;
+    $('.found', node).innerHTML = shown.length ? `<div class="grid">${shown.map((it) => posterCard(it, { row: 'watchlist' })).join('')}</div>`
+      : !all.length ? emptyState('bookmark', `No ${noun}s on your watchlist`, 'Add them from their pages to find them here.')
+      : !open.length ? emptyState('checkCircle', 'You’ve watched everything', 'Turn off Hide watched to see it all.')
+      : emptyState('film', 'Nothing matches', 'Try fewer filters.');
+    if (choice.sort === 'title') $('.found', node).append(lettersBar(shown, $$('.grid > .card', node)));
+  };
+  const choose = (patch) => {
+    Object.assign(choice, patch);
+    const n = new URLSearchParams(Object.entries(choice).filter(([, v]) => v)).toString();
+    readdress(path + (n ? '?' + n : ''));
+    draw();
+  };
+  for (const id of ['genre', 'length', 'sort']) $('#' + id, node)?.addEventListener('change', (e) => choose({ [id]: e.target.value }));
+  $('.filter input', node).oninput = (e) => { find = e.target.value.trim().toLowerCase(); draw(); };
+  node.addEventListener('click', (e) => {
+    // Saved to the account, so every app hides the same titles.
+    if (e.target.closest('#hide')) { const saved = savePrefs({ hideWatched: state.prefs?.hideWatched === false }); draw(); $('#hide', node).focus(); saved.catch((x) => { toast(x.message); refresh(); }); }
+    if (!e.target.closest('#pick')) return;
+    // Not the same one twice running.
+    const from = shown.length > 1 ? shown.filter((it) => it.id !== lastPick) : shown, it = from[Math.floor(Math.random() * from.length)];
+    if (it) { lastPick = it.id; go(`/item/${it.id}`); }
+  });
+  draw();
   return node;
 }
 

@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -84,6 +85,7 @@ import com.wrentv.tv.data.Item
 import com.wrentv.tv.data.TitleView
 import com.wrentv.tv.data.WatchState
 import com.wrentv.tv.data.comingDay
+import com.wrentv.tv.ui.PosterMosaic
 import com.wrentv.tv.ui.Symbol
 import com.wrentv.tv.ui.Words
 import kotlinx.coroutines.delay
@@ -256,6 +258,22 @@ fun PosterCard(item: Item, modifier: Modifier = Modifier, width: Dp? = null, onW
             }
             val n = item.childCount ?: 0
             CardWords(item.displayTitle, if (item.kind == "show" && n > 0) "$n episode${if (n == 1) "" else "s"}" else if (item.kind != "season") item.year?.toString() else null)
+        }
+    }
+}
+
+/** The card that opens all of what a row shows a part of, over some of its [posters]. */
+@Composable
+fun MoreCard(label: String, sub: String, posters: List<String>, width: Dp, onClick: () -> Unit) {
+    val state = LocalAppState.current
+    Tappable(onClick, "$label, $sub", Modifier.width(width)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(CardShape).background(Wren.surfaceHigh).border(1.dp, Color.White.copy(alpha = 0.1f), CardShape), contentAlignment = Alignment.Center) {
+            PosterMosaic(posters.mapNotNull { state.api?.imageUrl(it, "w185") }, Modifier.fillMaxSize())
+            Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Symbol(Icons.AutoMirrored.Rounded.ArrowForward, 24.dp)
+                Words(label, 15.sp, Modifier.padding(top = 8.dp), weight = FontWeight.Medium, lines = 2, align = TextAlign.Center)
+                Words(sub, 13.sp, color = Wren.cream.copy(alpha = 0.8f), lines = 1)
+            }
         }
     }
 }

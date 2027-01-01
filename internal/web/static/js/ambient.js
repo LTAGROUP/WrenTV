@@ -3,7 +3,7 @@
 import { img } from './api.js';
 import { entryFor } from './cards.js';
 
-const pages = [/^\/library\/[^/]+(\/(all|genres|collections))?$/, /^\/(movies|shows)\/all$/, /^\/collections$/, /^\/genre$/, /^\/search$/, /^\/studio\/\d+$/, /^\/person\/\d+$/, /^\/watchlist$/];
+const pages = [/^\/library\/[^/]+(\/(all|genres|collections))?$/, /^\/(movies|shows)\/all$/, /^\/collections$/, /^\/genre$/, /^\/search$/, /^\/studio\/\d+$/, /^\/person\/\d+$/, /^\/watchlist(\/(movies|shows))?$/];
 let layers = [], front = 0, current = '', timer = 0, on = false;
 
 // mount puts the layers in the page's frame, once.

@@ -372,13 +372,11 @@ struct CollectionView: View {
 
 // MARK: Watchlist
 
-/// Opens the watchlist page.
-struct WatchlistRoute: Hashable {}
-
 /// Movies and shows saved for later, newest added first: the banner over
 /// them, then a row of each. Watched ones are hidden unless asked for.
 struct WatchlistView: View {
     @Environment(AppState.self) private var state
+    @Environment(Router.self) private var router
     @State private var items: [Item]? = PageCache.get("watchlist")
     @State private var error: String?
     /// Saved to the account; what this TV last knew shows until the server answers.
@@ -398,8 +396,8 @@ struct WatchlistView: View {
             }
         } rows: {
             if let items {
-                row("Movies", movies)
-                row("TV Shows", shows)
+                row("Movies", movies, to: WatchlistRoute(shows: false))
+                row("TV Shows", shows, to: WatchlistRoute(shows: true))
                 if items.isEmpty {
                     EmptyState(title: "Your watchlist is empty", message: "Add movies and shows from their pages to find them here.", symbol: "bookmark")
                 } else if shown.isEmpty {
@@ -424,9 +422,17 @@ struct WatchlistView: View {
         .task(id: state.user?.id) { if let hide = try? await state.api?.prefs().hideWatched { hideWatched = hide } }
     }
 
-    @ViewBuilder private func row(_ title: String, _ list: [Item]) -> some View {
+    @ViewBuilder private func row(_ title: String, _ list: [Item], to grid: WatchlistRoute) -> some View {
         if !list.isEmpty {
-            CinematicRow(id: title) { Shelf(title: title, subtitle: "\(list.count)") { ForEach(list) { PosterCard(item: $0, width: Cinematic.poster, onWatchlist: true) } } }
+            CinematicRow(id: title) {
+                Shelf(title: title, subtitle: list.count.formatted()) {
+                    // A row is for what was added last. The rest of a long list is in its grid.
+                    if WatchlistChoices.leadsToGrid(list.count) {
+                        MoreCard(label: "All \(title)", sub: list.count.formatted(), posters: WatchlistChoices.cardPosters(list), width: Cinematic.poster) { router.push(grid) }
+                    }
+                    ForEach(list.prefix(WatchlistChoices.rowLimit)) { PosterCard(item: $0, width: Cinematic.poster, onWatchlist: true) }
+                }
+            }
         }
     }
 }

@@ -29,6 +29,8 @@ targets:
         group: Shared
       - path: "../ios/Wren Tv/Shared/ProfileFace.swift"
         group: Shared
+      - path: "../ios/Wren Tv/Shared/PosterMosaic.swift"
+        group: Shared
       - path: "../ios/Wren Tv/PrivacyInfo.xcprivacy"
         group: Shared
         buildPhase: resources

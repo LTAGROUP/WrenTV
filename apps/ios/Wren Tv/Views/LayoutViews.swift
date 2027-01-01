@@ -317,20 +317,39 @@ struct HubTile: View {
 }
 
 /// The card at the end of a row that opens the whole of it.
-private struct MoreCard<V: Hashable>: View {
+struct MoreCard<V: Hashable>: View {
     @Environment(\.metrics) private var m
     let label: String
+    /// Under the words, such as how many there are.
+    var sub: String?
+    /// Artwork behind the words, from what it opens.
+    var posters: [String] = []
     let value: V
 
     var body: some View {
+        // As tall as a poster with its lines: a row takes its height from its
+        // first card, and would squeeze the posters after a shorter one.
+        VStack(alignment: .leading, spacing: 6) {
+            card
+            Text(" ").font(.subheadline.weight(.medium)).accessibilityHidden(true)
+            Text(" ").font(.footnote).accessibilityHidden(true)
+        }
+    }
+
+    private var card: some View {
         NavigationLink(value: value) {
             VStack(spacing: 10) {
                 Image(systemName: "arrow.right").font(.title2)
-                Text(label).font(.callout).multilineTextAlignment(.center).lineLimit(2)
+                VStack(spacing: 2) {
+                    Text(label).font(.callout).multilineTextAlignment(.center).lineLimit(2)
+                    if let sub { Text(sub).font(.footnote).foregroundStyle(Color.wrenCream.opacity(0.8)) }
+                }
             }
             .padding(10)
             .frame(width: m.poster, height: m.poster * 1.5)
-            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            .background { PosterMosaic(posters: posters) }
+            .background(.white.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
     }

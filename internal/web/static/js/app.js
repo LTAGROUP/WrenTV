@@ -63,6 +63,12 @@ document.addEventListener('click', (e) => {
   ('site' in a.dataset ? goTo : go)(a.getAttribute('href'));
 });
 
+// readdress names the page's choices in its address when it has redrawn itself.
+export function readdress(path) {
+  history.replaceState(history.state, '', host.base() + path);
+  shown = here() + location.search;
+}
+
 // The pages seen last are kept as they were, so going back puts each right
 // back where it had been scrolled to. Live pages keep their own timers and
 // streams, so they start afresh.
@@ -83,6 +89,7 @@ const lib = (id) => libraries.find((l) => l.id === id);
 const routes = [
   [/^\/$/, () => layouts.viewLayoutPage('home', 'Home', pages.viewHome)],
   [/^\/watchlist$/, pages.viewWatchlist],
+  [/^\/watchlist\/(movies|shows)$/, pages.viewWatchlistGrid],
   [/^\/live$/, viewLive],
   [/^\/movies$/, () => (canStream() ? layouts.viewLayoutPage('movies', 'Movies', () => pages.viewCatalog('movie'), '/movies/all') : go('/', true))],
   [/^\/shows$/, () => (canStream() ? layouts.viewLayoutPage('shows', 'TV Shows', () => pages.viewCatalog('show'), '/shows/all') : go('/', true))],
@@ -138,6 +145,8 @@ export async function refresh() {
   restoreRows($('#page'), rows);
 }
 let quiet = false;
+// The pages gone through are out of date, and the one on show isn't.
+export const forgetPages = () => kept.clear();
 const restoreRows = (page, rows) => { if (page) [...page.querySelectorAll('.row')].forEach((r, i) => { if (rows[i]) { r.style.scrollBehavior = 'auto'; r.scrollLeft = rows[i]; r.style.scrollBehavior = ''; } }); };
 
 // Gone to another profile or server: nothing drawn before belongs to it.

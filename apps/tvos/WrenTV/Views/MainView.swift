@@ -106,7 +106,7 @@ private extension View {
             .navigationDestination(for: CatalogRoute.self) { CatalogView(type: $0.type) }
             .navigationDestination(for: LibraryTitlesRoute.self) { LibraryView(library: $0.library) }
             .navigationDestination(for: WrenCollection.self) { CollectionView(collection: $0) }
-            .navigationDestination(for: WatchlistRoute.self) { _ in WatchlistView() }
+            .navigationDestination(for: WatchlistRoute.self) { WatchlistGridView(route: $0) }
             .navigationDestination(for: GenreRoute.self) { GenreView(route: $0) }
             .navigationDestination(for: PersonRoute.self) { PersonView(route: $0) }
             .navigationDestination(for: StudioRoute.self) { StudioView(route: $0) }

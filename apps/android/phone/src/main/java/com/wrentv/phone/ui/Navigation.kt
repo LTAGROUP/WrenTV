@@ -32,6 +32,8 @@ sealed interface Route {
     data class LayoutEditor(val scope: String, val title: String) : Route
     data class DashboardPerson(val id: String) : Route
     data object LinkTv : Route
+    /** The whole watchlist of one kind, as a grid. */
+    data class WatchlistGrid(val shows: Boolean) : Route
     /** One of the menu's pages, opened from More on a phone. */
     data class Page(val tab: Tab) : Route
 }

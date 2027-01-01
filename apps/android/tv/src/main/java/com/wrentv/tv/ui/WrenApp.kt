@@ -46,6 +46,7 @@ import kotlinx.coroutines.launch
 import com.wrentv.tv.player.LivePlayerScreen
 import com.wrentv.tv.player.PlayerScreen
 import com.wrentv.tv.ui.screens.CollectionDetailScreen
+import com.wrentv.tv.ui.screens.WatchlistGridScreen
 import com.wrentv.tv.ui.screens.WatchlistScreen
 import com.wrentv.tv.ui.screens.CalendarScreen
 import com.wrentv.tv.ui.screens.CatalogScreen
@@ -238,7 +239,7 @@ private fun Main(state: AppState, nav: Navigator) {
     val bar = remember { TopBarState() }
     val ambient = remember { AmbientState() }
     val route = nav.current
-    ambient.quiet = route is Route.Catalog || route is Route.LibraryTitles || route is Route.GenreItems || route == Route.Search
+    ambient.quiet = route is Route.Catalog || route is Route.LibraryTitles || route is Route.WatchlistGrid || route is Route.GenreItems || route == Route.Search
     BackHandler(enabled = nav.stack.isNotEmpty() || nav.tab != Route.Home) { nav.back() }
     ExitOnDoubleBack(nav)
     OpenLinks(state, nav)
@@ -262,7 +263,7 @@ private fun Main(state: AppState, nav: Navigator) {
             // Browsing pages take on the focused title's artwork.
             if (route == Route.Home || route == Route.Collections || route == Route.Calendar || route == Route.Movies || route == Route.Shows || route is Route.Library ||
                 route is Route.Catalog || route is Route.LibraryTitles || route is Route.GenreItems || route == Route.Search ||
-                route is Route.Hub || route is Route.Collection || route is Route.Watchlist || route is Route.Person || route is Route.Studio) {
+                route is Route.Hub || route is Route.Collection || route is Route.Watchlist || route is Route.WatchlistGrid || route is Route.Person || route is Route.Studio) {
                 AmbientBackdrop(route.key)
             }
             Box(Modifier.fillMaxSize().focusRequester(page).focusGroup()) {
@@ -303,6 +304,7 @@ private fun Page(route: Route) {
         is Route.Detail -> DetailScreen(route.itemId, route.seed)
         is Route.Collection -> CollectionDetailScreen(route.collection)
         Route.Watchlist -> WatchlistScreen()
+        is Route.WatchlistGrid -> WatchlistGridScreen(route.shows)
         is Route.Hub -> HubScreen(route.id, route.name)
         is Route.Person -> PersonScreen(route.id, route.name)
         is Route.Studio -> StudioScreen(route.id, route.name)

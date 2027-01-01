@@ -233,6 +233,7 @@ private fun RouteScreen(r: Route) {
         is Route.Genre -> GenreScreen(r.genre, r.libraryId)
         is Route.DashboardPerson -> DashboardPersonScreen(r.id)
         Route.LinkTv -> LinkTvScreen()
+        is Route.WatchlistGrid -> WatchlistGridScreen(r.shows)
         is Route.LibraryPage -> LayoutPageScreen("library:${r.library.id}", r.library.name, root = false, browseAll = Route.LibraryItems(r.library)) { LibraryScreen(r.library) }
         is Route.Catalog -> CatalogScreen(r.type)
         is Route.Hub -> HubScreen(r.id, r.name)

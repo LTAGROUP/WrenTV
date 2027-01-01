@@ -193,6 +193,89 @@ struct LibraryView: View {
     }
 }
 
+/// The whole watchlist of one kind, to narrow down and pick from.
+struct WatchlistGridView: View {
+    @Environment(AppState.self) private var state
+    @Environment(Router.self) private var router
+    let route: WatchlistRoute
+    @State private var items: [Item]?
+    @State private var error: String?
+    @State private var choices = WatchlistChoices()
+    @State private var lastPick: String?
+    /// Shared with the watchlist page.
+    @AppStorage("watchlistHideWatched") private var hideWatched = true
+
+    var body: some View {
+        let all = items ?? [], shown = choices.shown(all)
+        ScrollViewReader { proxy in
+            ZStack(alignment: .topTrailing) {
+                page(all, shown)
+                if choices.sort == .title, shown.count > 30 {
+                    LetterRail(items: shown) { id in withAnimation(.wren(0.35)) { proxy.scrollTo(id, anchor: .center) } }
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .onChange(of: hideWatched, initial: true) { choices.hideWatched = hideWatched }
+        .task(id: state.refreshTick) {
+            do {
+                let list = try await state.api?.watchlist() ?? []
+                PageCache.set("watchlist", list)
+                items = list.filter { ($0.kind != "movie") == route.shows }
+                error = nil
+            } catch is CancellationError {
+            } catch {
+                if items == nil { self.error = error.localizedDescription }
+            }
+        }
+        .task(id: state.user?.id) { if let hide = try? await state.api?.prefs().hideWatched { hideWatched = hide } }
+    }
+
+    private func page(_ all: [Item], _ shown: [Item]) -> some View {
+        GridPage(title: route.title, subtitle: items == nil ? nil : count(shown.count, of: choices.open(all).count), art: shown.first { $0.backdropPath != nil }?.backdropPath) {
+            Chip("Pick for me", symbol: "dice") {
+                guard let it = WatchlistChoices.pick(from: shown, after: lastPick) else { return state.say("Nothing to pick from") }
+                lastPick = it.id
+                router.open(it)
+            }
+            ChipLine()
+            PickChip(options: [(String?.none, "All genres")] + choices.genres(all).map { (String?.some($0.name), "\($0.name) (\($0.count))") }, selection: $choices.genre, on: choices.genre != nil)
+            if !route.shows {
+                PickChip(options: WatchlistChoices.Length.allCases.map { ($0, $0.label) }, selection: $choices.length, symbol: "clock", on: choices.length != .any)
+            }
+            if all.contains(where: \.isWatched) {
+                // Saved to the account, so every app hides the same titles.
+                Chip("Hide watched", on: hideWatched) {
+                    hideWatched.toggle()
+                    let on = hideWatched
+                    Task { try? await state.api?.setHideWatched(on) }
+                }
+            }
+            PickChip(options: WatchlistChoices.Sort.allCases.filter { !route.shows || $0 != .shortest }.map { ($0, $0.label) }, selection: $choices.sort, symbol: "arrow.up.arrow.down")
+        } rows: {
+            if items == nil {
+                if let error { EmptyState(title: "Couldn’t load", message: error, symbol: "wifi.exclamationmark") } else { Loading() }
+            } else if all.isEmpty {
+                EmptyState(title: "No \(noun)s on your watchlist", message: "Add them from their pages to find them here.", symbol: "bookmark")
+            } else if choices.open(all).isEmpty {
+                EmptyState(title: "You’ve watched everything", message: "Turn off Hide watched to see it all.", symbol: "bookmark")
+            } else if shown.isEmpty {
+                EmptyState(title: "Nothing matches", message: "Try fewer filters.", symbol: "line.3.horizontal.decrease")
+            }
+            LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 44) {
+                ForEach(shown) { PosterCard(item: $0, width: TV.gridPoster, onWatchlist: true).id($0.id) }
+            }
+        }
+    }
+
+    private var noun: String { route.shows ? "show" : "movie" }
+
+    private func count(_ n: Int, of total: Int) -> String {
+        let words = "\(total.formatted()) \(noun)\(total == 1 ? "" : "s")"
+        return n == total ? words : "\(n.formatted()) of \(words)"
+    }
+}
+
 private struct GenreTile: View {
     let genre: GenreCount
     let action: () -> Void

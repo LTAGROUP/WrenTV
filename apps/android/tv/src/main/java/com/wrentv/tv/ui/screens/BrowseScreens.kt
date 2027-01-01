@@ -50,7 +50,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.Refresh
@@ -92,7 +95,11 @@ import com.wrentv.tv.data.WrenCollection
 import com.wrentv.tv.ui.ArtCard
 import com.wrentv.tv.ui.CardCaption
 import com.wrentv.tv.ui.Chip
+import com.wrentv.tv.data.WatchlistChoices
+import com.wrentv.tv.data.ofWatchlist
 import com.wrentv.tv.ui.EmptyState
+import com.wrentv.tv.ui.LocalNotices
+import com.wrentv.tv.ui.MoreCard
 import com.wrentv.tv.ui.LandscapeCard
 import com.wrentv.tv.ui.Loading
 import com.wrentv.tv.ui.LocalAppState
@@ -513,15 +520,15 @@ fun CollectionDetailScreen(seed: WrenCollection) {
 fun WatchlistScreen() {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
-    var hideWatched by rememberSaveable { mutableStateOf(state.store.bool("watchlistHideWatched", true)) }
+    var hideWatched by remember { mutableStateOf(state.store.bool("watchlistHideWatched", true)) }
     LaunchedEffect(state.user?.id) {
         runCatching { state.api?.prefs() }.getOrNull()?.let { hideWatched = it.hideWatched; state.store.setBool("watchlistHideWatched", it.hideWatched) }
     }
     val all = rememberLoaded<List<Item>>("watchlist", state.refreshTick) { state.api?.watchlist() }
     val menu = rememberItemMenu()
     val items = all.value?.filter { !hideWatched || !it.isWatched }
-    val movies = items.orEmpty().filter { it.kind == "movie" }
-    val shows = items.orEmpty().filter { it.kind != "movie" }
+    val movies = items.orEmpty().ofWatchlist(shows = false)
+    val shows = items.orEmpty().ofWatchlist(shows = true)
     val hero = (movies.firstOrNull() ?: shows.firstOrNull())?.heroEntry()
         ?: HeroEntry(id = "watchlist", title = "Watchlist", backdrop = null, overview = "Movies and shows you saved for later.")
     val list = rememberLazyListState()
@@ -536,9 +543,14 @@ fun WatchlistScreen() {
     })) {
         val first = (movies.firstOrNull() ?: shows.firstOrNull())?.id
         val shelf = { key: String, title: String, list: List<Item> ->
+            // A long row starts with the way to all of it.
+            val long = WatchlistChoices.leadsToGrid(list.size)
             if (list.isNotEmpty()) row(key) {
                 Shelf(title, subtitle = "${list.size}") {
-                    items(list, key = { it.id }) { item ->
+                    if (long) item("all") {
+                        MoreCard("All $title", { nav.push(Route.WatchlistGrid(key == "shows")) }, Modifier.rememberFocus("$key:all"), CinematicPoster, "${list.size}", WatchlistChoices.cardPosters(list))
+                    }
+                    items(if (long) list.take(WatchlistChoices.RowLimit) else list, key = { it.id }) { item ->
                         PosterCard(item, { nav.push(Route.Detail(item.id, item)) }, Modifier.rememberFocus("$key:${item.id}", default = item.id == first),
                             width = CinematicPoster, onLongClick = { menu.open(item, onWatchlist = true) })
                     }
@@ -555,6 +567,60 @@ fun WatchlistScreen() {
                 shelf("shows", "TV Shows", shows)
             }
         }
+    }
+}
+
+/** The whole watchlist of movies or shows as a grid, for lists too long for a row. */
+@Composable
+fun WatchlistGridScreen(shows: Boolean) {
+    val state = LocalAppState.current
+    val nav = LocalNavigator.current
+    val notices = LocalNotices.current
+    val menu = rememberItemMenu()
+    val scope = rememberCoroutineScope()
+    val grid = rememberLazyGridState()
+    var genre by rememberSaveable { mutableStateOf<String?>(null) }
+    var length by rememberSaveable { mutableStateOf(WatchlistChoices.Length.Any) }
+    var sort by rememberSaveable { mutableStateOf(WatchlistChoices.Sort.Newest) }
+    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    // The same choice as on the watchlist page.
+    var hideWatched by remember { mutableStateOf(state.store.bool("watchlistHideWatched", true)) }
+    val loaded = rememberLoaded<List<Item>>("watchlist", state.refreshTick) { state.api?.watchlist() }
+    val items = remember(loaded.value) { loaded.value?.ofWatchlist(shows) }
+    val all = items.orEmpty()
+    val choices = WatchlistChoices(genre, length, sort, hideWatched)
+    val shown = remember(all, choices) { choices.shown(all) }
+    HeaderArt(shown.firstOrNull { it.backdropPath != null }?.backdropPath)
+    Row(Modifier.fillMaxSize()) {
+        PosterGrid(grid, Modifier.weight(1f)) {
+            header(WatchlistChoices.gridTitle(shows), items?.let { choices.count(shown.size, all, shows) }) {
+                Chip("Pick for me", false, {
+                    val it = WatchlistChoices.pick(shown, picked)
+                    if (it == null) notices.show("Nothing to pick from") else { picked = it.id; nav.push(Route.Detail(it.id, it)) }
+                }, Modifier.rememberFocus("chip:pick", default = true), icon = Icons.Rounded.Casino)
+                Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(24.dp).background(Wren.line))
+                PickChip(listOf<Pair<String?, String>>(null to "All genres") + choices.genres(all).map { it.genre to "${it.genre} (${it.count})" }, genre, { genre = it }, Modifier.rememberFocus("chip:genre"), on = genre != null)
+                if (!shows) PickChip(WatchlistChoices.lengths, length, { length = it }, Modifier.rememberFocus("chip:length"), icon = Icons.Rounded.Schedule, on = length != WatchlistChoices.Length.Any)
+                if (all.any { it.isWatched }) Chip("Hide watched", hideWatched, {
+                    val v = !hideWatched
+                    hideWatched = v
+                    state.store.setBool("watchlistHideWatched", v)
+                    state.scope.launch { runCatching { state.api?.setHideWatched(v) } }
+                }, Modifier.rememberFocus("chip:watched"))
+                PickChip(WatchlistChoices.sorts(shows), sort, { sort = it }, Modifier.rememberFocus("chip:sort"), icon = Icons.AutoMirrored.Rounded.Sort)
+            }
+            when {
+                items == null && loaded.error != null -> fullWidth("error") { EmptyState("Couldn’t load", loaded.error, icon = Icons.Rounded.WifiOff) }
+                items == null -> fullWidth("loading") { Loading() }
+                all.isEmpty() -> fullWidth("none") { EmptyState("No ${if (shows) "shows" else "movies"} on your watchlist", "Add them from their pages to find them here.", icon = Icons.Rounded.BookmarkBorder) }
+                choices.open(all).isEmpty() -> fullWidth("none") { EmptyState("You’ve watched everything", "Turn off Hide watched to see it all.", icon = Icons.Rounded.BookmarkBorder) }
+                shown.isEmpty() -> fullWidth("none") { EmptyState("Nothing matches", "Try fewer filters.", icon = Icons.Rounded.FilterList) }
+                else -> items(shown, key = { it.id }) { item ->
+                    PosterCard(item, { nav.push(Route.Detail(item.id, item)) }, Modifier.rememberFocus("i:${item.id}"), width = CardWidth, onLongClick = { menu.open(item, onWatchlist = true) })
+                }
+            }
+        }
+        if (sort == WatchlistChoices.Sort.Title && shown.size > 30) LetterRail(shown) { index -> scope.launch { grid.animateScrollToItem(index + 1) } }
     }
 }
 

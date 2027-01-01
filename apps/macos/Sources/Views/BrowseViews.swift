@@ -306,7 +306,7 @@ struct LibraryView: View {
 }
 
 /// A–Z down the edge of a title-sorted grid; a letter jumps to its first title.
-private struct LetterBar: View {
+struct LetterBar: View {
     let items: [Item]
     let jump: (String) -> Void
     @State private var hover: String?

@@ -309,15 +309,20 @@ fun LandscapeCard(item: Item, onClick: () -> Unit, modifier: Modifier = Modifier
     }
 }
 
-/** The last card of a shelf that shows only some of a page: opens it all. */
+/** The card of a shelf that shows only some of a page: opens it all, over some of its [posters]. */
 @Composable
-fun MoreCard(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp = 150.dp) {
+fun MoreCard(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp = 150.dp, sub: String? = null, posters: List<String> = emptyList()) {
+    val api = LocalAppState.current.api
     Column(modifier.width(width)) {
         ArtCard(onClick, Modifier.width(width).aspectRatio(2f / 3f)) {
-            Column(Modifier.fillMaxSize().background(Wren.cream.copy(alpha = 0.07f)).padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            PosterMosaic(posters.mapNotNull { api?.imageUrl(it, "w185") }, Modifier.fillMaxSize())
+            Column(Modifier.fillMaxSize().background(Wren.cream.copy(alpha = if (posters.isEmpty()) 0.07f else 0f)).padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
                 Symbol(Icons.AutoMirrored.Rounded.ArrowForward, 28.dp)
-                Words(label, 14.5.sp, weight = FontWeight.Medium, lines = 3, align = TextAlign.Center)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Words(label, 14.5.sp, weight = FontWeight.Medium, lines = 3, align = TextAlign.Center)
+                    if (sub != null) Words(sub, 13.sp, color = Wren.cream.copy(alpha = 0.8f), lines = 1)
+                }
             }
         }
     }

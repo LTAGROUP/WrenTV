@@ -32,7 +32,10 @@ import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -67,7 +70,9 @@ import com.wrentv.tv.data.GenreCount
 import com.wrentv.tv.data.Item
 import com.wrentv.tv.data.Library
 import com.wrentv.tv.data.TitleView
+import com.wrentv.tv.data.WatchlistChoices
 import com.wrentv.tv.data.WrenCollection
+import com.wrentv.tv.data.ofWatchlist
 import com.wrentv.tv.ui.Capsule
 import com.wrentv.tv.data.CollectionPager
 import com.wrentv.tv.ui.Press
@@ -275,11 +280,80 @@ fun WatchlistScreen() {
                     shown == null -> item { Loading(Failed) }
                     items.isNullOrEmpty() -> item { EmptyState(Icons.Rounded.BookmarkBorder, "Your watchlist is empty", "Add movies and shows from their pages to find them here.", Failed) }
                     shown.isEmpty() -> item { EmptyState(Icons.Rounded.BookmarkBorder, "You’ve watched everything", "Turn off Hide watched to see it all.", Failed) }
-                    else -> listOf("Movies" to shown.filter { it.kind == "movie" }, "TV Shows" to shown.filter { it.kind != "movie" }).forEach { (title, list) ->
-                        if (list.isNotEmpty()) item(title) { Shelf(title, "${list.size}") { items(list, { it.id }) { PosterCard(it, width = m.poster, onWatchlist = true) } } }
+                    else -> listOf("Movies" to false, "TV Shows" to true).forEach { (title, shows) ->
+                        val list = shown.ofWatchlist(shows)
+                        // A long row starts with the way to all of it.
+                        val all = if (WatchlistChoices.leadsToGrid(list.size)) ({ nav.push(Route.WatchlistGrid(shows)) }) else null
+                        if (list.isNotEmpty()) item(title) {
+                            Shelf(title, "${list.size}", onOpen = all) {
+                                if (all != null) item("all") { MoreCard("All $title", "${list.size}", WatchlistChoices.cardPosters(list), m.poster, all) }
+                                items(if (all != null) list.take(WatchlistChoices.RowLimit) else list, { it.id }) { PosterCard(it, width = m.poster, onWatchlist = true) }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/** The whole watchlist of movies or shows as a grid, for lists too long for a row. */
+@Composable
+fun WatchlistGridScreen(shows: Boolean) {
+    val state = LocalAppState.current
+    val nav = LocalNavigator.current
+    val notices = LocalNotices.current
+    val scope = rememberCoroutineScope()
+    val m = metrics()
+    @Suppress("UNCHECKED_CAST")
+    var items by remember { mutableStateOf((nav.kept["watchlist"] as? List<Item>)?.ofWatchlist(shows)) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var genre by rememberSaveable { mutableStateOf<String?>(null) }
+    var length by rememberSaveable { mutableStateOf(WatchlistChoices.Length.Any) }
+    var sort by rememberSaveable { mutableStateOf(WatchlistChoices.Sort.Newest) }
+    var find by rememberSaveable { mutableStateOf("") }
+    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    // The same choice as on the watchlist page.
+    var hideWatched by remember { mutableStateOf(state.store.bool("watchlistHideWatched", true)) }
+    LaunchedEffect(state.refreshTick, state.api) {
+        try { items = state.api?.watchlist().orEmpty().also { nav.kept["watchlist"] = it }.ofWatchlist(shows); error = null } catch (e: CancellationException) { throw e } catch (e: Exception) { if (items == null) error = e.message }
+    }
+    val title = WatchlistChoices.gridTitle(shows)
+    val all = items.orEmpty()
+    val choices = WatchlistChoices(genre, length, sort, hideWatched, find)
+    val shown = remember(all, choices) { choices.shown(all) }
+    val grid = rememberLazyGridState()
+    Page(title, items?.let { choices.count(shown.size, all, shows) }) {
+        PullDown({ state.refreshTick++ }) {
+            CardGrid(grid) {
+                fullWidth("find") { FindField("Find in $title", find, { find = it }, if (m.compact) Modifier.fillMaxWidth() else Modifier.width(420.dp)) }
+                fullWidth("chips") {
+                    ChipRow(Modifier.wide(m.gutter)) {
+                        Chip("Pick for me", false, Icons.Rounded.Casino) {
+                            val it = WatchlistChoices.pick(shown, picked)
+                            if (it == null) notices.show("Nothing to pick from") else { picked = it.id; nav.push(Route.Detail(it.id, it)) }
+                        }
+                        ChipMenu(Icons.Rounded.Category, listOf<Pair<String?, String>>(null to "All genres") + choices.genres(all).map { it.genre to "${it.genre} (${it.count})" }, genre) { genre = it }
+                        if (!shows) ChipMenu(Icons.Rounded.Schedule, WatchlistChoices.lengths, length) { length = it }
+                        ChipMenu(Icons.AutoMirrored.Rounded.Sort, WatchlistChoices.sorts(shows), sort) { sort = it }
+                        if (all.any { it.isWatched }) Chip("Hide watched", hideWatched, Icons.Rounded.VisibilityOff) {
+                            val v = !hideWatched
+                            hideWatched = v
+                            state.store.setBool("watchlistHideWatched", v)
+                            state.scope.launch { runCatching { state.api?.setHideWatched(v) } }
+                        }
+                    }
+                }
+                when {
+                    items == null && error != null -> fullWidth { EmptyState(Icons.Rounded.WifiOff, "Couldn’t load", error, Failed) }
+                    items == null -> fullWidth { Loading(Modifier.fillMaxWidth().padding(top = 120.dp)) }
+                    all.isEmpty() -> fullWidth { EmptyState(Icons.Rounded.BookmarkBorder, "No ${if (shows) "shows" else "movies"} on your watchlist", "Add them from their pages to find them here.", Failed) }
+                    choices.open(all).isEmpty() -> fullWidth { EmptyState(Icons.Rounded.BookmarkBorder, "You’ve watched everything", "Turn off Hide watched to see it all.", Failed) }
+                    shown.isEmpty() -> fullWidth { EmptyState(Icons.Rounded.FilterList, "Nothing matches", "Try fewer filters.", Failed) }
+                    else -> items(shown, { it.id }) { PosterCard(it, onWatchlist = true) }
+                }
+            }
+            if (sort == WatchlistChoices.Sort.Title && shown.size > 30) LetterBar(shown) { i -> scope.launch { grid.scrollToItem(i + 2) } }
         }
     }
 }

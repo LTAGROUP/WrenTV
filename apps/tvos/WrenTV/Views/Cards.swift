@@ -262,17 +262,36 @@ func comingDay(_ day: String?) -> String? {
 /// The last card of a row that opens the rest of it.
 struct MoreCard: View {
     let label: String
+    /// Under the words, such as how many there are.
+    var sub: String?
+    /// Artwork behind the words, from what it opens.
+    var posters: [String] = []
     var width: CGFloat = TV.poster
     let action: () -> Void
 
+    // As tall as a poster with its lines: a row takes its height from its
+    // first card, and the next row would cover the lines after a shorter one.
     var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            card
+            Caption(title: " ", focused: false, width: width)
+        }
+        .frame(width: width)
+    }
+
+    private var card: some View {
         ArtCard(name: label, width: width, height: width * 1.5, action: action) {
             VStack(spacing: 20) {
                 Image(systemName: "arrow.right").font(.ui(46, .medium))
-                Text(label).font(.ui(28, .medium)).multilineTextAlignment(.center).lineLimit(3)
+                VStack(spacing: 4) {
+                    Text(label).font(.ui(28, .medium)).multilineTextAlignment(.center).lineLimit(3)
+                    if let sub { Text(sub).font(.ui(25)).opacity(0.8) }
+                }
             }
             .foregroundStyle(Color.wrenCream).padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.wrenCream.opacity(0.05))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { PosterMosaic(posters: posters) }
+            .background(Color.wrenCream.opacity(0.05))
         }
     }
 }

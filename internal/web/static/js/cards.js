@@ -94,7 +94,8 @@ export function wideCard(it, { row } = {}) {
     ${bar(it.progress)}<button type="button" class="go" data-play="${esc(it.id)}" tabindex="-1" aria-label="Play">${ic.play}</button></span>${text(title, sub)}</a>`;
 }
 
-export const moreCard = (label, href) => `<a class="card more" href="${href}"><span class="pic">${ic.arrow}<span>${esc(label)}</span></span></a>`;
+// posters, when there are four, go behind the words.
+export const moreCard = (label, href, sub = '', posters = []) => `<a class="card more" href="${href}"><span class="pic">${posters.length > 3 ? `<span class="mosaic">${posters.slice(0, 4).map((p) => `<img loading="lazy" data-error="remove" src="${img(p, 'w300')}" alt="">`).join('')}</span>` : ''}${ic.arrow}<span>${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></span></a>`;
 
 export function collectionTile(c) {
   remember(Object.assign(c, { mediaType: 'collection', tmdbId: c.id }));

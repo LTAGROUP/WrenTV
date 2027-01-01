@@ -27,6 +27,7 @@ struct MainView: View {
                 .navigationDestination(for: CatalogsRoute.self) { _ in MyCatalogsView().pageChrome() }
                 .navigationDestination(for: LayoutEditorRoute.self) { LayoutEditorView(route: $0).pageChrome() }
                 .navigationDestination(for: Library.self) { LibraryView(library: $0).pageChrome() }
+                .navigationDestination(for: WatchlistRoute.self) { WatchlistGridView(route: $0).pageChrome() }
                 .navigationDestination(for: CatalogRoute.self) { CatalogView(route: $0).pageChrome() }
         }
         // Card sizes are read as pages draw, so a new size redraws them.

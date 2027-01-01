@@ -235,6 +235,7 @@ extension View {
             .page(CatalogRoute.self, opened) { CatalogView(type: $0.type) }
             .page(Library.self, opened) { LibraryView(library: $0) }
             .page(LibraryPageRoute.self, opened) { LibraryPage(library: $0.library) }
+            .page(WatchlistRoute.self, opened) { WatchlistGridView(route: $0) }
             .page(LayoutsRoute.self, opened) { _ in LayoutsView() }
             .page(CatalogsRoute.self, opened) { _ in MyCatalogsView() }
             .page(PageRoute.self, opened) { $0.page }
