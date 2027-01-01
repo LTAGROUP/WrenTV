@@ -499,6 +499,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 			s.warmItem(it, p.User, device)
 		}
 		files, checking, _ := s.offeredFiles(ctx, it)
+		files = s.shownVersions(ctx, p.User.ID, device, it, files)
 		views := []FileView{}
 		for _, f := range files {
 			v := FileView{MediaFile: f, FileName: displayFileName(f.Path), Label: versionLabel(f)}

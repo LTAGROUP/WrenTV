@@ -18,6 +18,9 @@ on:
       release_tag:
         description: 'Attach the installer to this release (e.g. v0.1.3); leave empty to only build'
         required: false
+      parts:
+        description: 'Parts of the app to try when only building, as a list (["player"])'
+        required: false
 
 permissions:
   contents: write
@@ -100,7 +103,7 @@ jobs:
         run: |
           foreach ($arch in 'x64', 'arm64') {
             Get-ChildItem "dist/app/$arch" -Filter *.pri | Format-Table Name, Length
-            foreach ($f in 'WrenTV.exe', 'libmpv-2.dll', 'resources.pri', 'Assets\lockup.png', 'Assets\WrenTV.ico') {
+            foreach ($f in 'WrenTV.exe', 'libmpv-2.dll', 'WrenTV.pri', 'Assets\lockup.png', 'Assets\WrenTV.ico') {
               if (-not (Test-Path "dist/app/$arch/$f")) { throw "missing $f in the published $arch app" }
             }
           }
@@ -115,6 +118,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
           Get-Item dist/WrenTV-Windows-Setup.exe | Format-List Name, Length
 
+      # As an update from inside the app does it: silently, and the app opens again.
+      - name: Try the installer
+        if: github.event_name == 'workflow_dispatch' && !inputs.release_tag
+        timeout-minutes: 3
+        run: |
+          $p = Start-Process dist/WrenTV-Windows-Setup.exe -ArgumentList '/SP- /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /REOPEN=1' -PassThru
+          # Not -Wait, which waits for the app it opens as well.
+          if (-not $p.WaitForExit(120000)) { throw 'the installer never finished' }
+          if ($p.ExitCode -ne 0) { throw "the installer said $($p.ExitCode)" }
+          Start-Sleep 8
+          $app = Get-Process WrenTV -ErrorAction SilentlyContinue
+          if (-not $app) { throw 'the app did not open again' }
+          Write-Host "open: $($app.Path) $($app.MainModule.FileVersionInfo.ProductVersion) '$($app.MainWindowTitle)'"
+          $app | Stop-Process
+
       - uses: actions/upload-artifact@v4
         with:
           name: WrenTV-Windows-Setup
@@ -125,3 +143,96 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ steps.v.outputs.tag }}" dist/WrenTV-Windows-Setup.exe --clobber --repo "${{ github.repository }}"
+
+  # A run by hand without a release also opens the app: against a server with
+  # made-up titles, clicking through it and taking pictures.
+  try-build:
+    if: github.event_name == 'workflow_dispatch' && !inputs.release_tag
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: microsoft/setup-msbuild@v2
+      - name: Fetch libmpv
+        run: |
+          $archive = "$env:RUNNER_TEMP\mpv.7z"
+          Invoke-WebRequest -Uri "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$env:MPV_TAG/$env:MPV_ASSET" -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLower() -ne $env:MPV_SHA256) { throw 'libmpv checksum mismatch' }
+          7z x $archive -o"$env:RUNNER_TEMP\mpv" -y | Out-Null
+          New-Item -ItemType Directory -Force apps/windows/WrenTV/lib/x64 | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\mpv\libmpv-2.dll" apps/windows/WrenTV/lib/x64/
+      - name: App
+        working-directory: apps/windows
+        run: >
+          msbuild WrenTV/WrenTV.csproj -restore -t:Publish -v:m -nologo
+          -p:Configuration=Release -p:RuntimeIdentifier=win-x64 -p:Platform=x64 -p:PublishDir=$env:GITHUB_WORKSPACE\try\app\
+      # One that says it's older than the latest release, to try updating.
+      - name: Older app
+        if: contains(inputs.parts || 'update', 'update')
+        working-directory: apps/windows
+        run: >
+          msbuild WrenTV/WrenTV.csproj -restore -t:Publish -v:m -nologo -p:Version=1.0.0
+          -p:Configuration=Release -p:RuntimeIdentifier=win-x64 -p:Platform=x64 -p:PublishDir=$env:GITHUB_WORKSPACE\try\old\
+      - name: Server
+        run: |
+          go build -o try/wrentv.exe ./cmd/wrentv
+          go build -o try/seed.exe ./apps/windows/tests/seed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: try
+          path: try
+          compression-level: 1
+          retention-days: 1
+
+  try:
+    needs: try-build
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.parts || '["pages","rest","player","styles","live","update"]') }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: try
+          path: try
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Tools
+        run: |
+          pip install --quiet pillow pywinauto pywin32
+          choco install ffmpeg -y --no-progress | Select-Object -Last 3
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "display: $_" }
+      - name: Server
+        run: python apps/windows/tests/start.py "$env:RUNNER_TEMP\work" try/wrentv.exe try/seed.exe
+        env:
+          PYTHONUTF8: '1'
+      - name: Try the app
+        timeout-minutes: 8
+        run: python apps/windows/tests/drive.py try/${{ matrix.part == 'update' && 'old' || 'app' }}/WrenTV.exe pictures ${{ matrix.part }}
+        env:
+          PYTHONUTF8: '1'
+      - name: What went wrong
+        if: always()
+        run: |
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2 } -MaxEvents 6 -ErrorAction SilentlyContinue | Format-List TimeCreated, ProviderName, Message
+          Get-Content "$env:RUNNER_TEMP\work\server.log" -Tail 25
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ matrix.part }}
+          path: pictures
+          retention-days: 5

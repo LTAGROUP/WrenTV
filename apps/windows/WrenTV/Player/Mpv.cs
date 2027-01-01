@@ -3,9 +3,10 @@ using System.Text;
 
 namespace WrenTV.Player;
 
-public sealed record MpvTrack(int Id, string Type, string Title, bool Selected);
+/// External: added while it plays, rather than in the file.
+public sealed record MpvTrack(int Id, string Type, string Title, bool Selected, string? Lang = null, string? Codec = null, bool External = false);
 
-/// Owns an mpv handle drawing into a native window. Events are read on a
+/// Owns an mpv handle drawing into a swapchain. Events are read on a
 /// background thread and handed to the UI thread.
 public sealed class Mpv
 {
@@ -24,8 +25,9 @@ public sealed class Mpv
     [DllImport(Lib)] static extern IntPtr mpv_wait_event(IntPtr ctx, double timeout);
     [DllImport(Lib)] static extern void mpv_free(IntPtr data);
     [DllImport(Lib)] static extern IntPtr mpv_error_string(int error);
+    [DllImport(Lib)] static extern int mpv_request_log_messages(IntPtr ctx, byte[] level);
 
-    const int EventShutdown = 1, EventEndFile = 7, EventFileLoaded = 8, EventClientMessage = 16, EventSeek = 20, EventPlaybackRestart = 21, EventPropertyChange = 22;
+    const int EventShutdown = 1, EventLog = 2, EventStartFile = 6, EventEndFile = 7, EventFileLoaded = 8, EventSeek = 20, EventPlaybackRestart = 21, EventVideoReconfig = 17, EventPropertyChange = 22;
     const int FormatFlag = 3, FormatInt64 = 4, FormatDouble = 5;
     const int EndReasonError = 4;
 
@@ -39,12 +41,11 @@ public sealed class Mpv
     struct MpvEventEndFile { public int Reason; public int Error; }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct MpvEventClientMessage { public int NumArgs; public IntPtr Args; }
+    struct MpvEventLog { public IntPtr Prefix, Level, Text; public int LogLevel; }
 
     IntPtr handle;
     readonly object gate = new();
     volatile bool stopping;
-    readonly ManualResetEventSlim exited = new();
     readonly Action<Action> post;
 
     public Action<double, double>? OnTime;
@@ -56,13 +57,16 @@ public sealed class Mpv
     /// The picture started, or started again after a seek.
     public Action? OnStarted;
     public Action? OnSeek;
-    /// Keys and clicks on the video (bound below), e.g. "fullscreen".
-    public Action<string>? OnInput;
+    /// The picture's surface may be new or have changed.
+    public Action? OnSurface;
+    /// The file is open: subtitles can be added to it.
+    public Action? OnLoaded;
+    /// How far it's ready to play, in whole seconds.
+    public Action<double>? OnReady;
 
-    /// Whether subtitles are in heavier letters, kept on this PC.
-    public const string BoldKey = "subtitleBold";
-
-    double position, duration, publishedPosition = -1;
+    double position, duration, publishedPosition = -1, publishedReady = -1;
+    /// Why the file failed, as far as mpv's log tells.
+    string? reason;
 
     /// Whether libmpv-2.dll loads; see LoadError when it doesn't.
     public static bool Available => LoadError is null;
@@ -88,19 +92,26 @@ public sealed class Mpv
         }
     });
 
-    /// post runs a callback on the UI thread.
-    public Mpv(IntPtr window, Action<Action> post)
+    /// mpv has no window: it draws into a swapchain the app shows itself (see
+    /// VideoSurface), at the size the app gives it, in pixels. post runs a
+    /// callback on the UI thread.
+    public static Mpv ForSurface(int width, int height, Action<Action> post) => new(post,
+        ("gpu-context", "d3d11"), ("d3d11-output-mode", "composition"), ("d3d11-composition-size", $"{width}x{height}"),
+        // One surface from start to finish, whatever is playing.
+        ("force-window", "yes"), ("input-vo-keyboard", "no"),
+        // mpv can't see the display in this mode; VideoSurface turns HDR on.
+        ("target-colorspace-hint", "auto"));
+
+    Mpv(Action<Action> post, params (string, string)[] output)
     {
         this.post = post;
         handle = mpv_create();
         if (handle == IntPtr.Zero) throw new InvalidOperationException("Couldn't start the video player.");
         var opts = new (string, string)[]
         {
-            ("wid", window.ToInt64().ToString()),
             ("vo", "gpu-next"),
             ("gpu-api", "d3d11"),
             ("hwdec", "auto-safe"),
-            ("target-colorspace-hint", "yes"),
             // Scale 4K down to the window cleanly instead of with the fast
             // default, which looks soft and grainy on a 1080p or 1440p screen.
             ("scale", "spline36"),
@@ -113,38 +124,25 @@ public sealed class Mpv
             ("keep-open", "yes"),
             ("idle", "yes"),
             ("input-default-bindings", "no"),
-            ("input-vo-keyboard", "yes"),
             ("osc", "no"),
             ("osd-level", "0"),
             ("terminal", "no"),
-            ("cursor-autohide", "2500"),
             ("cache", "yes"),
             ("demuxer-max-bytes", "400MiB"),
             ("demuxer-readahead-secs", "60"),
             ("user-agent", "WrenTV/0.1"),
-            ("sub-font-size", "44"),
-            ("sub-border-size", "2.5"),
-            ("sub-bold", WrenTV.Core.Store.Get<bool>(BoldKey) ? "yes" : "no"),
+            ("sub-font-size", "39"),
             ("audio-channels", "auto"),
             ("alang", "eng,en"),
             ("slang", "eng,en"),
         };
-        foreach (var (k, v) in opts) mpv_set_option_string(handle, Z(k), Z(v));
+        foreach (var (k, v) in opts.Concat(output)) mpv_set_option_string(handle, Z(k), Z(v));
         if (mpv_initialize(handle) < 0) throw new InvalidOperationException("Couldn't start the video player.");
-        // The video window gets the keyboard and mouse while it has focus.
-        foreach (var (key, action) in new[]
-                 {
-                     ("MBTN_LEFT_DBL", "fullscreen"), ("MBTN_LEFT", "pause"), ("MOUSE_MOVE", "mouse"),
-                     ("SPACE", "pause"), ("k", "pause"), ("f", "fullscreen"), ("ESC", "escape"),
-                     ("LEFT", "back"), ("RIGHT", "forward"), ("j", "back"), ("l", "forward"),
-                     ("UP", "volup"), ("DOWN", "voldown"), ("WHEEL_UP", "volup"), ("WHEEL_DOWN", "voldown"),
-                     ("m", "mute"), ("s", "skip"), ("n", "next"), ("PGUP", "prev"), ("PGDWN", "next"),
-                 })
-            Command("keybind", key, $"script-message wren {action}");
+        mpv_request_log_messages(handle, Z("error"));
         foreach (var (name, format) in new[]
                  {
                      ("time-pos", FormatDouble), ("duration", FormatDouble), ("pause", FormatFlag),
-                     ("eof-reached", FormatFlag), ("paused-for-cache", FormatFlag), ("track-list/count", FormatInt64),
+                     ("eof-reached", FormatFlag), ("paused-for-cache", FormatFlag), ("demuxer-cache-time", FormatDouble), ("track-list/count", FormatInt64),
                  })
             mpv_observe_property(handle, 0, Z(name), format);
         new Thread(EventLoop) { IsBackground = true, Name = "mpv events" }.Start();
@@ -152,10 +150,13 @@ public sealed class Mpv
 
     static byte[] Z(string s) => Encoding.UTF8.GetBytes(s + "\0");
 
-    public void Load(Uri url, double start)
+    /// Plays an address, or a file by its path.
+    public void Load(string what, double start)
     {
-        if (start > 1) Set("start", "+" + start.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        Command("loadfile", url.AbsoluteUri);
+        (position, duration, publishedPosition, publishedReady) = (0, 0, -1, -1);
+        Set("start", start > 1 ? "+" + start.ToString(System.Globalization.CultureInfo.InvariantCulture) : "none");
+        Set("pause", "no");
+        Command("loadfile", what);
     }
 
     public void Command(params string[] args)
@@ -184,6 +185,19 @@ public sealed class Mpv
         }
     }
 
+    /// Sets a property without waiting for mpv, for changes that come in
+    /// quick succession (dragging the window's edge).
+    public void SetSoon(string name, string value)
+    {
+        lock (gate)
+        {
+            if (handle == IntPtr.Zero) return;
+            var ptrs = new[] { "set", name, value }.Select(Marshal.StringToCoTaskMemUTF8).Append(IntPtr.Zero).ToArray();
+            try { mpv_command_async(handle, 0, ptrs); }
+            finally { foreach (var p in ptrs) if (p != IntPtr.Zero) Marshal.FreeCoTaskMem(p); }
+        }
+    }
+
     public string? Get(string name)
     {
         lock (gate)
@@ -196,7 +210,7 @@ public sealed class Mpv
     }
 
     public void TogglePause() => Command("cycle", "pause");
-    public void Seek(double t) => Command("seek", t.ToString(System.Globalization.CultureInfo.InvariantCulture), "absolute+keyframes");
+    public void Seek(double t) => Command("seek", t.ToString(System.Globalization.CultureInfo.InvariantCulture), "absolute+exact");
     public void SelectTrack(MpvTrack t) => Set(t.Type == "audio" ? "aid" : "sid", t.Id.ToString());
     public void DisableSubtitles() => Set("sid", "no");
 
@@ -229,27 +243,28 @@ public sealed class Mpv
                 case EventSeek:
                     post(() => OnSeek?.Invoke());
                     break;
+                case EventVideoReconfig:
+                    post(() => OnSurface?.Invoke());
+                    break;
                 case EventPlaybackRestart:
                     post(() => OnStarted?.Invoke());
                     break;
+                case EventStartFile:
+                    reason = null;
+                    break;
+                case EventLog:
+                    reason ??= Reason(Marshal.PtrToStringUTF8(Marshal.PtrToStructure<MpvEventLog>(ev.Data).Text) ?? "");
+                    break;
                 case EventFileLoaded:
                     PublishTracks();
+                    post(() => OnLoaded?.Invoke());
                     break;
                 case EventEndFile:
                     var end = Marshal.PtrToStructure<MpvEventEndFile>(ev.Data);
                     if (end.Reason == EndReasonError)
                     {
-                        var msg = Marshal.PtrToStringUTF8(mpv_error_string(end.Error)) ?? "Playback failed";
+                        var msg = reason ?? $"The video couldn't be opened ({Marshal.PtrToStringUTF8(mpv_error_string(end.Error))}).";
                         post(() => OnError?.Invoke(msg));
-                    }
-                    break;
-                case EventClientMessage:
-                    var m = Marshal.PtrToStructure<MpvEventClientMessage>(ev.Data);
-                    if (m.NumArgs >= 2)
-                    {
-                        var first = Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(m.Args, 0));
-                        var action = Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(m.Args, IntPtr.Size));
-                        if (first == "wren" && action != null) post(() => OnInput?.Invoke(action));
                     }
                     break;
             }
@@ -260,11 +275,20 @@ public sealed class Mpv
             handle = IntPtr.Zero;
             if (h != IntPtr.Zero) mpv_terminate_destroy(h);
         }
-        exited.Set();
     }
 
-    /// Waits for mpv to let go of the window before the window goes away.
-    public void WaitForExit(TimeSpan timeout) => exited.Wait(timeout);
+    /// What a line of mpv's log means to a viewer. The line itself isn't
+    /// shown: it can hold the stream's private address.
+    static string? Reason(string line)
+    {
+        var l = line.ToLowerInvariant();
+        if (l.Contains("certificate verify failed")) return "The server's security certificate couldn't be verified.";
+        if (System.Text.RegularExpressions.Regex.Match(l, @"http error (\d{3})") is { Success: true } m) return $"The server answered with error {m.Groups[1].Value}.";
+        if (l.Contains("connection refused")) return "The server refused the connection.";
+        if (l.Contains("timed out")) return "The server took too long to answer.";
+        if (l.Contains("failed to resolve")) return "The server's address couldn't be found.";
+        return null;
+    }
 
     void HandleProperty(MpvEventProperty p)
     {
@@ -281,6 +305,12 @@ public sealed class Mpv
                 break;
             case "duration" when p.Format == FormatDouble:
                 duration = Marshal.PtrToStructure<double>(p.Data);
+                break;
+            case "demuxer-cache-time" when p.Format == FormatDouble:
+                var to = Math.Floor(Marshal.PtrToStructure<double>(p.Data));
+                if (to == publishedReady) return;
+                publishedReady = to;
+                post(() => OnReady?.Invoke(to));
                 break;
             case "pause" when p.Format == FormatFlag:
                 var paused = Marshal.ReadInt32(p.Data) != 0;
@@ -311,9 +341,9 @@ public sealed class Mpv
             var parts = new List<string>();
             if (Get(p + "lang") is { Length: > 0 } lang) parts.Add(Core.Languages.Name(lang));
             if (Get(p + "title") is { Length: > 0 } title) parts.Add(title);
-            if (Get(p + "codec") is { } codec) parts.Add(codec.ToUpperInvariant());
             if (Get(p + "forced") == "yes") parts.Add("Forced");
-            tracks.Add(new MpvTrack(id, type, parts.Count > 0 ? string.Join(" · ", parts) : $"Track {id}", Get(p + "selected") == "yes"));
+            tracks.Add(new MpvTrack(id, type, parts.Count > 0 ? string.Join(" · ", parts) : $"Track {id}", Get(p + "selected") == "yes",
+                Get(p + "lang"), Get(p + "codec"), Get(p + "external") == "yes"));
         }
         post(() => OnTracks?.Invoke(tracks));
     }

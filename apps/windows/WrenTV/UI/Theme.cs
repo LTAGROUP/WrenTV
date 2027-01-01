@@ -52,11 +52,21 @@ static class Theme
         B("NavigationViewSelectionIndicatorForeground", Ember);
         B("HyperlinkButtonForeground", EmberLight);
         B("WindowBackground", Base);
-        // The menu and pages share one background, up to the window's top edge.
-        B("NavigationViewDefaultPaneBackground", Base);
-        B("NavigationViewExpandedPaneBackground", Base);
-        B("NavigationViewContentBackground", Base);
-        B("NavigationViewContentGridBorderBrush", Tokens.Line);
+        // Lines to type in: dark, with a cream edge once they have the focus.
+        B("TextControlBackground", Kit.Alpha(Base, 0.6));
+        B("TextControlBackgroundPointerOver", Kit.Alpha(Base, 0.75));
+        B("TextControlBackgroundFocused", Kit.Alpha(Base, 0.75));
+        B("TextControlBorderBrush", Color.FromArgb(0x24, 255, 255, 255));
+        B("TextControlBorderBrushPointerOver", Color.FromArgb(0x38, 255, 255, 255));
+        B("TextControlBorderBrushFocused", Kit.Alpha(Cream, 0.45));
+        B("TextControlForeground", Cream);
+        B("TextControlForegroundPointerOver", Cream);
+        B("TextControlForegroundFocused", Cream);
+        B("TextControlPlaceholderForeground", Tokens.Muted);
+        B("TextControlPlaceholderForegroundPointerOver", Tokens.Muted);
+        B("TextControlPlaceholderForegroundFocused", Tokens.Muted);
+        dark["TextControlBorderThemeThickness"] = dark["TextControlBorderThemeThicknessFocused"] = new Thickness(1);
+        r["TextControlBorderThemeThickness"] = r["TextControlBorderThemeThicknessFocused"] = new Thickness(1);
         r.ThemeDictionaries["Dark"] = dark;
     }
 
@@ -112,49 +122,6 @@ static class Ui
         return p;
     }
 
-    public static object Label(string glyph, string text) =>
-        Row(8, Icon(glyph, 14), new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
-
-    public static Button Button(string text, Action onClick, string? glyph = null, bool accent = false)
-    {
-        var b = new Button { Content = glyph == null ? text : Label(glyph, text), Padding = new Thickness(16, 8, 16, 8), CornerRadius = new CornerRadius(8) };
-        if (accent) b.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
-        b.Click += (_, _) => onClick();
-        return b;
-    }
-
-    public static Button IconButton(string glyph, string tip, Action onClick, double size = 16)
-    {
-        var b = new Button
-        {
-            Content = Icon(glyph, size),
-            Padding = new Thickness(10),
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(8),
-        };
-        ToolTipService.SetToolTip(b, tip);
-        b.Click += (_, _) => onClick();
-        return b;
-    }
-
-    /// A filter or tab pill: light when chosen, faint otherwise.
-    public static Button Chip(string text, bool selected, Action onClick, string? glyph = null)
-    {
-        var b = new Button
-        {
-            Content = glyph == null ? text : Label(glyph, text),
-            Padding = new Thickness(14, 5, 14, 6),
-            CornerRadius = new CornerRadius(16),
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        Paint(b, selected ? Tokens.Text : Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF), selected ? Tokens.Ink : Tokens.Text);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(b, selected ? "Selected" : "");
-        b.Click += (_, _) => onClick();
-        return b;
-    }
-
     /// The same colours whether the button is resting, hovered or pressed.
     static void Paint(Button b, Color back, Color fore)
     {
@@ -163,52 +130,6 @@ static class Ui
             b.Resources["ButtonBackground" + state] = new SolidColorBrush(back) { Opacity = state == "" ? 1 : 0.88 };
             b.Resources["ButtonForeground" + state] = new SolidColorBrush(fore);
         }
-    }
-
-    /// A chip that opens a list to choose from.
-    public static DropDownButton ChipMenu(string glyph, IEnumerable<(string Key, string Name)> options, string selected, Action<string> pick)
-    {
-        var menu = new MenuFlyout();
-        var list = options.ToList();
-        foreach (var (key, name) in list)
-        {
-            var m = new ToggleMenuFlyoutItem { Text = name, IsChecked = key == selected };
-            m.Click += (_, _) => pick(key);
-            menu.Items.Add(m);
-        }
-        return new DropDownButton
-        {
-            Content = Label(glyph, list.FirstOrDefault(o => o.Key == selected).Name ?? list.FirstOrDefault().Name ?? ""),
-            Flyout = menu,
-            CornerRadius = new CornerRadius(16),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(14, 5, 14, 6),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-    }
-
-    /// Two views of one page, as a single switch: the same in every Wren TV app.
-    public static Border Switch(string selected, Action<string> pick, params (string Key, string Name, string Glyph)[] parts)
-    {
-        var row = Row(4);
-        foreach (var (key, name, glyph) in parts)
-        {
-            var on = key == selected;
-            var b = new Button
-            {
-                Content = Label(glyph, name), Width = 132, Height = 36, CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(0),
-                FontWeight = FontWeights.SemiBold,
-            };
-            Paint(b, on ? Tokens.Ember : Color.FromArgb(0, 0, 0, 0), on ? Color.FromArgb(255, 255, 255, 255) : Tokens.Muted);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(b, on ? "Selected" : "");
-            b.Click += (_, _) => { if (!on) pick(key); };
-            row.Children.Add(b);
-        }
-        return new Border
-        {
-            Child = row, Padding = new Thickness(4), CornerRadius = new CornerRadius(22), HorizontalAlignment = HorizontalAlignment.Left,
-            Background = new SolidColorBrush(Tokens.Raised), BorderBrush = new SolidColorBrush(Tokens.LineStrong), BorderThickness = new Thickness(1),
-        };
     }
 
     /// A remote image that fills its box, decoded at about the size shown.
@@ -222,6 +143,26 @@ static class Ui
             img.Source = bmp;
         }
         return img;
+    }
+
+    /// Runs once a picture is there to show. The control's own word for it is
+    /// lost when its page is left while it loads, and the picture would never
+    /// fade in; so the bitmap is listened to as well, and asked on coming back.
+    public static void There(Image img, Action f)
+    {
+        var done = false;
+        void Now() { if (done) return; done = true; f(); }
+        img.ImageOpened += (_, _) => Now();
+        if (img.Source is not BitmapImage bmp) return;
+        bmp.ImageOpened += (_, _) => Now();
+        var before = false;
+        img.Loaded += (_, _) =>
+        {
+            if (done) return;
+            if (bmp.PixelWidth > 0) Now();
+            else if (before) { img.Source = null; img.Source = bmp; }
+            before = true;
+        };
     }
 
     public static Image Asset(string name, double height)
@@ -240,24 +181,13 @@ static class Ui
         Child = content,
     };
 
-    public static Border Card(UIElement content, double padding = 20) => new()
+    /// A small quality or rating tag ("4K", "DOLBY VISION").
+    public static Border Badge(string text)
     {
-        Background = Theme.CardBrush,
-        BorderBrush = Theme.CardBorder,
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(12),
-        Padding = new Thickness(padding),
-        Child = content,
-    };
-
-    public static Border Badge(string text) => new()
-    {
-        BorderBrush = Theme.TertiaryText,
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(4),
-        Padding = new Thickness(6, 1, 6, 2),
-        Child = Text(text, 11, FontWeights.SemiBold, Theme.SecondaryText),
-    };
+        var t = Text(text.ToUpperInvariant(), 10, FontWeights.Bold, Kit.White(0.9));
+        t.CharacterSpacing = 40;
+        return new() { Background = Kit.White(0.16), CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 2, 6, 3), VerticalAlignment = VerticalAlignment.Center, Child = t };
+    }
 
     public static ProgressBar Progress(double fraction) => new()
     {
@@ -271,29 +201,6 @@ static class Ui
         Background = new SolidColorBrush(Color.FromArgb(0x50, 0, 0, 0)),
     };
 
-    public static UIElement Spinner(string? message = null)
-    {
-        var p = Column(14, new ProgressRing { IsActive = true, Width = 40, Height = 40 });
-        if (message != null) p.Children.Add(Secondary(message, 14, 3));
-        p.HorizontalAlignment = HorizontalAlignment.Center;
-        p.VerticalAlignment = VerticalAlignment.Center;
-        p.Margin = new Thickness(40);
-        foreach (var c in p.Children) ((FrameworkElement)c).HorizontalAlignment = HorizontalAlignment.Center;
-        return p;
-    }
-
-    public static UIElement Empty(string glyph, string title, string message)
-    {
-        var p = Column(10, Icon(glyph, 40, Theme.TertiaryText), Text(title, 20, FontWeights.SemiBold), Secondary(message, 14, 4));
-        p.HorizontalAlignment = HorizontalAlignment.Center;
-        p.VerticalAlignment = VerticalAlignment.Center;
-        p.Margin = new Thickness(60);
-        p.MaxWidth = 460;
-        foreach (var c in p.Children) ((FrameworkElement)c).HorizontalAlignment = HorizontalAlignment.Center;
-        ((TextBlock)p.Children[2]).TextAlignment = TextAlignment.Center;
-        return p;
-    }
-
     public static InfoBar Error(string message) => new()
     {
         Severity = InfoBarSeverity.Error,
@@ -301,20 +208,6 @@ static class Ui
         IsOpen = true,
         IsClosable = true,
     };
-
-    public static async Task<bool> Confirm(XamlRoot root, string title, string message, string action)
-    {
-        var d = new ContentDialog
-        {
-            XamlRoot = root,
-            Title = title,
-            Content = message,
-            PrimaryButtonText = action,
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-        };
-        return await d.ShowAsync() == ContentDialogResult.Primary;
-    }
 
     public static void Open(Uri url) => _ = Windows.System.Launcher.LaunchUriAsync(url);
 }
@@ -335,6 +228,21 @@ static class Format
         var left = (int)Math.Max(0, (p.Duration - p.Position) / 60);
         return left >= 60 ? $"{left / 60}h {left % 60}m left" : $"{left}m left";
     }
+
+    /// The same, or null with next to nothing left or nothing known.
+    public static string? Left(WatchState? p) => p is { Duration: > 0 } && p.Duration - p.Position > 60 ? TimeLeft(p) : null;
+
+    /// A day that hasn't come yet: "Tomorrow", "Dec 31", "Mar 5, 2027". Null for the rest.
+    public static string? ComingDay(string? day)
+    {
+        if (!DateTime.TryParseExact(day, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) || d < DateTime.Today) return null;
+        if (d == DateTime.Today) return "Today";
+        if (d == DateTime.Today.AddDays(1)) return "Tomorrow";
+        return d.ToString(d.Year == DateTime.Today.Year ? "MMM d" : "MMM d, yyyy");
+    }
+
+    /// When a film that isn't out at home yet will be.
+    public static string ComingLine(string? day) => ComingDay(day) is { } d ? $"At home {d}" : "Coming soon";
 
     public static string Size(long bytes)
     {
@@ -359,6 +267,6 @@ static class Format
 
     public static PlayTarget Target(Item i, bool fromStart = false, string? fileId = null) =>
         i.Kind == "episode"
-            ? new PlayTarget(i.Id, i.ShowTitle ?? i.Title, $"{i.EpisodeLabel} — {i.Title}", fromStart, fileId)
+            ? new PlayTarget(i.Id, i.ShowTitle ?? i.Title, $"{i.EpisodeLabel} · {i.Title}", fromStart, fileId)
             : new PlayTarget(i.Id, i.Title, i.Year?.ToString(), fromStart, fileId);
 }

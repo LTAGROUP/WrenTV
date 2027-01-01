@@ -1,54 +1,73 @@
+using System.Numerics;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Windows.UI;
 using WrenTV.Core;
 
 namespace WrenTV.UI;
 
 /*
  * Home, Movies, TV Shows, libraries and hubs are built from the server's
- * layout rows, the same rows every Wren TV shows, under a banner of the
- * page's first titles.
+ * layout rows, the same rows every Wren TV shows, under a hero.
  */
 
 /// A page made of the server's layout rows. Servers from before layouts
-/// answer 404 and get fallback instead.
-sealed class RowsPage(string scope, string title, Func<Page> fallback, Func<Page>? browseAll = null) : Page
+/// answer 404 and get fallback instead. all opens everything behind the rows.
+sealed class RowsPage(string scope, string title, Func<Page> fallback, Func<Page>? all = null) : Page
 {
-    protected override bool HasAmbient => true;
-
     /// Rows per request; the rest load as the page scrolls.
     const int PageRows = 6;
+    bool IsHome => scope == "home";
     /// How many rows were showing, so a refresh keeps them and the page doesn't jump.
     int shown;
+    readonly HomeHero slides = new();
+    Page? old;
 
     protected override async Task<UIElement> Build()
     {
-        var api = App.State.Api!;
+        if (old != null) { old.Reload(quiet: true); return Take(old); }
+        var api = State.Api!;
         LayoutResponse layout;
         try { layout = await api.Layout(scope, limit: Math.Max(PageRows, shown)); }
-        catch (WrenTVException e) when (e.Status == 404) { return fallback(); }
+        catch (WrenTVException e) when (e.Status == 404) { old = fallback(); return Take(old); }
         shown = layout.Rows.Count;
-
-        var sections = new List<UIElement>();
-        sections.AddRange(LayoutRows.Make(layout.Rows));
+        var col = new StackPanel { Spacing = 34, Padding = new Thickness(0, 10, 0, 40) };
+        var genres = all == null ? null : layout.Rows.FirstOrDefault(r => r.Id.StartsWith("category:genres:"));
+        var rows = layout.Rows.Where(r => r != genres).ToList();
+        var start = rows.FirstOrDefault()?.Id == "continue" ? 1 : 0;
+        foreach (var e in LayoutRows.Make(rows.Take(start))) col.Children.Add(e);
+        if (all != null) col.Children.Add(Browse(genres?.Hubs ?? [], Posters(layout.Rows)));
+        foreach (var e in LayoutRows.Make(rows.Skip(start))) col.Children.Add(e);
         if (layout.Rows.Count == 0)
-            sections.Add(Ui.Empty("", "Nothing here yet",
-                App.State.IsAdmin ? "Add a library in the server's web console." : "Ask the server owner to share a library."));
-        var scroll = Scroll(sections.ToArray());
-        var col = (StackPanel)scroll.Content;
+            col.Children.Add(Empty(Glyph.Movie, "Nothing here yet", State.IsAdmin ? "Add a library in the server’s web console." : "Ask the server owner to share a library."));
+
+        ScrollViewer scroll;
+        if (IsHome)
+        {
+            var picks = Slides(layout.Rows);
+            slides.Set(picks);
+            Hero = null;
+            if (picks.Count > 0) scroll = UnderHero(slides, col);
+            else { col.Padding = new Thickness(0, Top, 0, 40); scroll = Scroller(col); }
+            top = picks.Count > 0;
+        }
+        else
+        {
+            Hero ??= new Hero(title);
+            Hero.Set(First(layout.Rows) ?? new HeroEntry(scope, title));
+            scroll = UnderHero(Hero, col);
+        }
 
         // The next rows load as the last ones scroll into view.
         var next = layout.NextOffset;
         var have = layout.Rows.Select(r => r.Id).ToHashSet();
-        var spinner = new ProgressRing { IsActive = true, Width = 28, Height = 28, HorizontalAlignment = HorizontalAlignment.Center };
+        var spinner = Kit.Spinner(28);
         if (next != null) col.Children.Add(spinner);
         var loading = false;
         async void More()
         {
-            if (loading || next is not { } offset || scroll.VerticalOffset < scroll.ScrollableHeight - 800) return;
+            if (loading || next is not { } offset || scroll.VerticalOffset < scroll.ScrollableHeight - 900) return;
             loading = true;
             try
             {
@@ -58,524 +77,203 @@ sealed class RowsPage(string scope, string title, Func<Page> fallback, Func<Page
                 foreach (var e in LayoutRows.Make(fresh)) col.Children.Insert(at++, e);
                 shown += fresh.Count;
                 next = more.NextOffset;
-                if (next == null) col.Children.Remove(spinner);
             }
-            catch { next = null; col.Children.Remove(spinner); }
-            finally { loading = false; }
+            catch { next = null; }
+            if (next == null) col.Children.Remove(spinner);
+            loading = false;
+            scroll.UpdateLayout();
             More();
         }
         scroll.ViewChanged += (_, _) => More();
         scroll.Loaded += (_, _) => More();
-
-        var tools = new List<UIElement>();
-        if (browseAll != null) tools.Add(Ui.Chip("Browse all", false, () => App.Shell?.Push(browseAll()), "\uE80A"));
-        tools.Add(Ui.Chip("Edit page", false, () => App.Shell?.Push(new LayoutEditorPage(scope, title)), "\uE713"));
-        var (first, art) = First(layout.Rows);
-        return Cinematic(scope == "home" ? null : title, first ?? new HeroEntry(title), art, tools, scroll);
+        return scroll;
     }
 
-    /// The page's first title, shown until something is pointed at.
-    static (HeroEntry?, string?) First(List<LayoutRow> rows)
+    bool top;
+    protected override double ClearFor => top || Hero != null ? 200 : 8;
+
+    static Page Take(Page p) { (p.Parent as Panel)?.Children.Remove(p); return p; }
+
+    /// Home opens on what's being watched, then what's trending.
+    static List<HeroEntry> Slides(List<LayoutRow> rows)
     {
-        foreach (var r in rows)
+        var list = new List<HeroEntry>();
+        if (rows.FirstOrDefault(r => r.Id == "continue")?.Items?.FirstOrDefault(i => i.BackdropPath != null) is { } c) list.Add(HeroEntry.Of(c));
+        var titled = rows.FirstOrDefault(r => r.Id == "trending") ?? rows.FirstOrDefault(r => r.Titles?.Count > 2);
+        var picks = (titled?.Titles ?? []).Where(t => t.BackdropPath != null).Select(HeroEntry.Of).ToList();
+        if (picks.Count == 0) picks = rows.Where(r => r.Id != "continue").SelectMany(r => r.Items ?? []).Where(i => i.BackdropPath != null).Select(HeroEntry.Of).ToList();
+        foreach (var e in picks) if (list.Count < 6 && list.All(x => x.Title != e.Title)) list.Add(e);
+        return list;
+    }
+
+    /// Until something is pointed at, the hero shows the page's first title.
+    static HeroEntry? First(List<LayoutRow> rows)
+    {
+        foreach (var r in rows.Where(r => r.Id != "continue"))
         {
-            if (r.Items is { Count: > 0 } i) return (HeroEntry.Of(i[0]), i[0].BackdropPath ?? i[0].StillPath);
-            if (r.Titles is { Count: > 0 } t) return (HeroEntry.Of(t[0]), t[0].BackdropPath);
-            if (r.Hubs is { Count: > 0 } h) return (HeroEntry.Of(h[0]), h[0].BackdropPath);
+            if (r.Titles?.FirstOrDefault(t => t.BackdropPath != null) is { } t) return HeroEntry.Of(t);
+            if (r.Items?.FirstOrDefault(i => i.BackdropPath != null) is { } i) return HeroEntry.Of(i);
         }
-        return (null, null);
+        return rows.FirstOrDefault()?.Items?.FirstOrDefault() is { } x ? HeroEntry.Of(x) : null;
     }
-}
 
-/// A hub: a genre, a streaming service or an admin's own, as shelves.
-sealed class HubPage(string id, string name) : Page
-{
-    protected override bool HasAmbient => true;
+    /// A few posters from the page, for the tile that opens everything.
+    static List<string> Posters(List<LayoutRow> rows) => rows.Where(r => r.Id != "continue")
+        .SelectMany(r => (r.Titles ?? []).Select(t => t.PosterPath).Concat((r.Items ?? []).Select(i => i.PosterPath))).OfType<string>().Distinct().Take(5).ToList();
 
-    protected override async Task<UIElement> Build()
+    /// Everything, then each genre.
+    FrameworkElement Browse(List<HubCard> genres, List<string> posters)
     {
-        var page = await App.State.Api!.Hub(id);
-        var hub = page.Hub;
-        if (hub.BackdropPath != null) Backdrop?.Show(hub.BackdropPath);
-        var sections = new List<UIElement>();
-        sections.AddRange(LayoutRows.Make(page.Rows));
-        if (page.Rows.Count == 0) sections.Add(Ui.Empty("", "Nothing here yet", "None of this hub's shelves found any titles."));
-        return Cinematic(hub.KindLabel, HeroEntry.Of(hub) with { Title = hub.Name.Length > 0 ? hub.Name : name }, hub.BackdropPath, [], Scroll(sections.ToArray()));
-    }
-}
-
-/// An actor or crew member over their best-known title's artwork: photo,
-/// details and biography, then rows of what they're in with the role under
-/// each title. Clicking a title opens its page.
-sealed class PersonPage(int id, string name) : Page
-{
-    protected override bool HasAmbient => true;
-    bool bioOpen;
-
-    protected override async Task<UIElement> Build()
-    {
-        var p = await App.State.Api!.Person(id);
-        if (p.BackdropPath != null) Backdrop?.Show(p.BackdropPath);
-        var head = Ui.Column(8);
-        if (!string.IsNullOrEmpty(p.KnownFor))
+        var label = scope switch { "movies" => "All Movies", "shows" => "All TV Shows", _ => $"All of {title}" };
+        UIElement All()
         {
-            var kicker = Ui.Text(p.KnownFor.ToUpperInvariant(), 12, FontWeights.Bold, Theme.EmberBrush);
-            kicker.CharacterSpacing = 80;
-            head.Children.Add(kicker);
+            var fan = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            for (var i = 0; i < posters.Count; i++)
+                fan.Children.Add(new Border { Width = 58, Height = 87, CornerRadius = new CornerRadius(6), Child = Cards.Picture(posters[i], "w185", 120), Margin = new Thickness(0, i % 2 == 1 ? 44 : 0, 0, 0) });
+            // Taller than the tile, which cuts them off.
+            var hold = new Grid { Margin = new Thickness(-20, -40, -20, -40), Children = { fan }, Rotation = -8, CenterPoint = new Vector3(150, 96, 0) };
+            var more = Ui.Icon(Glyph.Right, 13);
+            if (Kit.Moves) more.TranslationTransition = new Vector3Transition();
+            var words = Kit.Columns(6, (Ui.Title(label, 16), true), (more, false));
+            words.VerticalAlignment = VerticalAlignment.Bottom;
+            words.Margin = new Thickness(14, 0, 14, 11);
+            var tile = Cards.Lifted(new Grid { Children = { hold, new Border { Background = Kit.Gradient(Tokens.Background, false, (0, 0.25), (1, 0.9)) }, words } }, 260, 112, 12,
+                on => more.Translation = new Vector3(on ? 3 : 0, 0, 0));
+            var b = Kit.Named(Kit.Button(tile, () => App.Shell?.Push(all!()), Look.Plain), label);
+            b.VerticalAlignment = VerticalAlignment.Top;
+            return b;
         }
-        head.Children.Add(Ui.Title(p.Name.Length > 0 ? p.Name : name, 40));
-        if (p.Facts.Count > 0) head.Children.Add(Ui.Secondary(string.Join("  ·  ", p.Facts), 14, 2));
-        if (!string.IsNullOrWhiteSpace(p.Biography))
-        {
-            var bio = Ui.Text(p.Biography, 14, maxLines: bioOpen ? 0 : 6, wrap: true);
-            head.Children.Add(bio);
-            var more = new HyperlinkButton { Content = bioOpen ? "Less" : "More", Padding = new Thickness(0) };
-            more.Click += (_, _) => { bioOpen = !bioOpen; bio.MaxLines = bioOpen ? 0 : 6; more.Content = bioOpen ? "Less" : "More"; };
-            var links = Ui.Row(16, more);
-            if (p.ImdbId is { } imdb) links.Children.Add(new HyperlinkButton { Content = "IMDb ↗", NavigateUri = new Uri($"https://www.imdb.com/name/{imdb}/"), Padding = new Thickness(0) });
-            links.Children.Add(new HyperlinkButton { Content = "TMDB ↗", NavigateUri = new Uri($"https://www.themoviedb.org/person/{id}"), Padding = new Thickness(0) });
-            head.Children.Add(links);
-        }
-        var photo = new Border
-        {
-            Width = 180, Height = 270, CornerRadius = new CornerRadius(12),
-            Background = new SolidColorBrush(Theme.Surface),
-            Child = p.ProfilePath != null ? Ui.Image(App.State.Api?.ImageUrl(p.ProfilePath, "w500"), 360) : Ui.Icon("\uE77B", 48, Theme.TertiaryText),
-            VerticalAlignment = VerticalAlignment.Top,
-        };
-        var top = new Grid { ColumnSpacing = 28, Margin = new Thickness(Gutter, 100, Gutter, 0), MaxWidth = 1100, HorizontalAlignment = HorizontalAlignment.Left };
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        top.Children.Add(photo);
-        Grid.SetColumn(head, 1);
-        top.Children.Add(head);
-        var sections = new List<UIElement> { top };
-        foreach (var r in p.Rows)
-            sections.Add(Cards.Shelf(r.Title, r.Credits.DistinctBy(t => t.MediaType + t.TmdbId).Select(t => (UIElement)Cards.Title(t)), subtitle: r.Credits.Count.ToString()));
-        if (p.Rows.Count == 0) sections.Add(Ui.Empty("\uE8B2", "No movies or shows listed", "TMDB doesn't list any titles for them yet."));
-        return Scroll(sections.ToArray());
-    }
-}
-
-/// A studio over its artwork: popular, top rated and recent movies, then
-/// popular and top rated shows. Each shelf loads more as it nears its end.
-sealed class StudioPage(int id, string name) : Page
-{
-    protected override bool HasAmbient => true;
-    const int Ahead = 12;
-
-    /// A studio's logo on a light tile, or its name where there's no logo.
-    public static UIElement Logo(Studio s, double width)
-    {
-        FrameworkElement inner = s.LogoPath != null
-            ? Ui.Image(App.State.Api?.ImageUrl(s.LogoPath, "w300"), 300, Stretch.Uniform)
-            : new TextBlock { Text = s.Name, FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromArgb(255, 0x1C, 0x1C, 0x1E)), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10) };
-        if (s.LogoPath != null) inner.Margin = new Thickness(width * 0.14);
-        return new Border
-        {
-            Width = width, Height = width / 2, CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(Color.FromArgb(255, 0xF2, 0xF2, 0xF4)),
-            Child = inner,
-        };
-    }
-
-    protected override async Task<UIElement> Build()
-    {
-        var c = await App.State.Api!.Company(id);
-        if (c.BackdropPath != null) Backdrop?.Show(c.BackdropPath);
-        var head = Ui.Column(8);
-        var kicker = Ui.Text("STUDIO", 12, FontWeights.Bold, Theme.EmberBrush);
-        kicker.CharacterSpacing = 80;
-        head.Children.Add(kicker);
-        head.Children.Add(Ui.Title(c.Name.Length > 0 ? c.Name : name, 40));
-        var facts = new[] { c.Headquarters, c.OriginCountry }.Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
-        if (facts.Count > 0) head.Children.Add(Ui.Secondary(string.Join("  ·  ", facts), 14, 2));
-        if (!string.IsNullOrWhiteSpace(c.Description)) head.Children.Add(Ui.Text(c.Description, 14, wrap: true));
-        var logo = Logo(new Studio { Id = id, Name = c.Name, LogoPath = c.LogoPath }, 240);
-        ((FrameworkElement)logo).VerticalAlignment = VerticalAlignment.Top;
-        var top = new Grid { ColumnSpacing = 28, Margin = new Thickness(Gutter, 100, Gutter, 0), MaxWidth = 1100, HorizontalAlignment = HorizontalAlignment.Left };
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        top.Children.Add(logo);
-        Grid.SetColumn(head, 1);
-        top.Children.Add(head);
-        var sections = new List<UIElement> { top };
-        foreach (var r in c.Rows) sections.Add(Shelf(r));
-        if (c.Rows.Count == 0) sections.Add(Ui.Empty("\uE8B2", "No movies or shows listed", "TMDB doesn't list any titles for this studio yet."));
-        return Scroll(sections.ToArray());
-    }
-
-    /// One shelf, fetching its next page once it's scrolled within a few cards of the end.
-    UIElement Shelf(StudioRow r)
-    {
-        var seen = new HashSet<string>();
-        var items = r.Items.Where(t => seen.Add(t.MediaType + t.TmdbId)).ToList();
-        int page = 1, total = r.TotalPages;
-        var loading = false;
-        StackPanel? row = null;
-        ScrollViewer? sv = null;
-        async void Near()
-        {
-            if (loading || page >= total || row == null || sv == null) return;
-            var per = row.Children.Count == 0 ? 1 : (sv.ExtentWidth / row.Children.Count);
-            var lastVisible = (sv.HorizontalOffset + sv.ViewportWidth) / Math.Max(1, per);
-            if (lastVisible < row.Children.Count - Ahead) return;
-            loading = true;
-            try
-            {
-                var res = await App.State.Api!.Catalog(r.MediaType, r.Sort, null, page + 1, id);
-                foreach (var t in res.Items.Where(t => seen.Add(t.MediaType + t.TmdbId))) row.Children.Add(Cards.Title(t));
-                page = res.Page;
-                total = res.TotalPages;
-            }
-            catch (Exception)
-            {
-                // Tried again when the row next moves.
-            }
-            finally
-            {
-                loading = false;
-            }
-        }
-        return Cards.Shelf(r.Title, items.Select(t => (UIElement)Cards.Title(t)), attach: (rw, s) =>
-        {
-            row = rw;
-            sv = s;
-            s.ViewChanged += (_, _) => Near();
-            s.SizeChanged += (_, _) => Near();
-        });
+        return Cards.Shelf("Browse", new Func<UIElement>[] { All }.Concat(genres.Select(h => (Func<UIElement>)(() => Cards.Hub(h)))));
     }
 }
 
 /// The server's rows, each drawn the way its kind asks.
 static class LayoutRows
 {
-    public static IEnumerable<UIElement> Make(List<LayoutRow> rows)
+    public static IEnumerable<UIElement> Make(IEnumerable<LayoutRow> rows)
     {
-        foreach (var row in rows)
+        foreach (var r in rows)
         {
-            var cards = new List<UIElement>();
-            switch (row.Kind)
+            var cards = new List<Func<UIElement>>();
+            var items = (r.Items ?? []).DistinctBy(i => i.Id);
+            switch (r.Kind)
             {
-                case "landscape":
-                    cards.AddRange((row.Items ?? []).DistinctBy(i => i.Id).Select(i => (UIElement)Cards.Wide(i)));
-                    break;
-                case "hubs":
-                    cards.AddRange((row.Hubs ?? []).DistinctBy(h => h.Id).Select(h => HubTile(h, row.Style == "logos")));
-                    break;
-                case "titles":
-                    cards.AddRange((row.Titles ?? []).DistinctBy(t => t.MediaType + t.TmdbId)
-                        .Select((t, k) => (UIElement)Cards.Title(t, rank: row.Ranked && k < 10 ? k + 1 : null)));
-                    break;
+                case "landscape": cards.AddRange(items.Select(i => (Func<UIElement>)(() => Cards.Wide(i, continuing: r.Id == "continue")))); break;
+                case "hubs": cards.AddRange((r.Hubs ?? []).DistinctBy(h => h.Id).Select(h => (Func<UIElement>)(() => Cards.Hub(h, r.Style == "logos")))); break;
+                case "titles": cards.AddRange((r.Titles ?? []).DistinctBy(t => t.Key).Select((t, n) => (Func<UIElement>)(() => Cards.Title(t, r.Ranked && n < 10 ? n + 1 : null)))); break;
                 default:
-                    cards.AddRange((row.Items ?? []).DistinctBy(i => i.Id).Select(i => (UIElement)Cards.Poster(i)));
-                    cards.AddRange((row.Missing ?? []).DistinctBy(t => t.MediaType + t.TmdbId).Select(t => (UIElement)Cards.Title(t)));
+                    cards.AddRange(items.Select(i => (Func<UIElement>)(() => Cards.Poster(i, onWatchlist: r.Id == "watchlist"))));
+                    cards.AddRange((r.Missing ?? []).DistinctBy(t => t.Key).Select(t => (Func<UIElement>)(() => Cards.Title(t))));
                     break;
             }
             if (cards.Count == 0) continue;
             // A collection's or hub's row leads to the rest of it.
-            Action? all = null;
-            if (row.Collection is { } c)
-            {
-                // The header's "See All" opens it; the card only when the shelf doesn't show everything.
-                all = () => App.Shell?.Push(new CollectionPage(c.Id, c.Name));
-                if (row.More) cards.Add(MoreCard("View All", all));
-            }
-            else if (row.HubId is { } hub)
-            {
-                var title = row.Title;
-                all = () => App.Shell?.Push(new HubPage(hub, title));
-                cards.Add(MoreCard($"Open {title}", all));
-            }
-            yield return Cards.Shelf(row.Title, cards, all, row.Subtitle);
+            if (r.Collection is { } c && r.More) cards.Add(() => Cards.More("View all", () => App.Shell?.Push(new CollectionPage(c))));
+            else if (r.HubId is { } hub) cards.Add(() => Cards.More($"Open {r.Title}", () => App.Shell?.Push(new HubPage(hub, r.Title))));
+            yield return Cards.Shelf(r.Title, cards, r.Subtitle, r.Collection is { } open ? () => App.Shell?.Push(new CollectionPage(open)) : null);
         }
-    }
-
-    static UIElement MoreCard(string label, Action open)
-    {
-        var inner = Ui.Column(10, Ui.Icon("", 22), Ui.Text(label, 14, maxLines: 2, wrap: true));
-        inner.HorizontalAlignment = HorizontalAlignment.Center;
-        inner.VerticalAlignment = VerticalAlignment.Center;
-        foreach (var c in inner.Children) ((FrameworkElement)c).HorizontalAlignment = HorizontalAlignment.Center;
-        ((TextBlock)inner.Children[1]).TextAlignment = TextAlignment.Center;
-        var b = new Button
-        {
-            Content = inner,
-            Width = Cards.PosterWidth, Height = Cards.PosterWidth * 1.5,
-            VerticalAlignment = VerticalAlignment.Top,
-            Background = Theme.CardBrush,
-            BorderBrush = Theme.CardBorder,
-            CornerRadius = new CornerRadius(10),
-        };
-        b.Click += (_, _) => open();
-        return b;
-    }
-
-    /// A streaming service's tile face: its icon, ringed so it stands off any
-    /// colour, over its name on a dark wash of its colour. The same for every
-    /// service, on every app.
-    static UIElement ServiceFace(string name, Color? tint, Uri? logo, double height)
-    {
-        var ink = Color.FromArgb(255, 0x0C, 0x0B, 0x10);
-        var g = new Grid { Background = new SolidColorBrush(tint ?? Color.FromArgb(255, 0x3A, 0x36, 0x40)) };
-        g.Children.Add(new Border
-        {
-            Background = new LinearGradientBrush
-            {
-                StartPoint = new Windows.Foundation.Point(0, 0),
-                EndPoint = new Windows.Foundation.Point(1, 1),
-                GradientStops =
-                {
-                    new GradientStop { Color = Color.FromArgb(0x73, ink.R, ink.G, ink.B), Offset = 0 },
-                    new GradientStop { Color = Color.FromArgb(0xD6, ink.R, ink.G, ink.B), Offset = 1 },
-                },
-            },
-        });
-        g.Children.Add(new Border
-        {
-            Background = new LinearGradientBrush
-            {
-                StartPoint = new Windows.Foundation.Point(0, 0),
-                EndPoint = new Windows.Foundation.Point(0, 1),
-                GradientStops =
-                {
-                    new GradientStop { Color = Color.FromArgb(0x14, 255, 255, 255), Offset = 0 },
-                    new GradientStop { Color = Color.FromArgb(0, 255, 255, 255), Offset = 0.6 },
-                },
-            },
-        });
-        var side = height * 0.46;
-        var icon = new Border
-        {
-            Width = side,
-            Height = side,
-            CornerRadius = new CornerRadius(side * 0.22),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x38, 255, 255, 255)),
-            BorderThickness = new Thickness(1),
-            Child = Ui.Image(logo, 300),
-        };
-        var label = Ui.Text(name, 13, FontWeights.SemiBold, new SolidColorBrush(Color.FromArgb(0xF0, 255, 255, 255)), maxLines: 1);
-        label.HorizontalAlignment = HorizontalAlignment.Center;
-        label.Margin = new Thickness(10, height * 0.07, 10, 0);
-        var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-        stack.Children.Add(icon);
-        stack.Children.Add(label);
-        g.Children.Add(stack);
-        return g;
-    }
-
-    /// A hub's tile: its artwork with the name over it, or a service's icon and name.
-    public static UIElement HubTile(HubCard hub, bool logos)
-    {
-        var api = App.State.Api;
-        var tint = ParseColor(hub.Color);
-        var g = new Grid();
-        if (logos && hub.LogoPath != null)
-            g.Children.Add(ServiceFace(hub.Name, tint, api?.ImageUrl(hub.LogoPath, "w300"), Cards.WideWidth * 9 / 16));
-        else
-        {
-            g.Children.Add(Ui.Image(api?.ImageUrl(hub.BackdropPath, "w780"), 560));
-            var shade = tint ?? Color.FromArgb(255, 0, 0, 0);
-            g.Children.Add(new Border
-            {
-                Background = new LinearGradientBrush
-                {
-                    StartPoint = new Windows.Foundation.Point(0, 0),
-                    EndPoint = new Windows.Foundation.Point(0, 1),
-                    GradientStops =
-                    {
-                        new GradientStop { Color = Color.FromArgb(0, shade.R, shade.G, shade.B), Offset = 0.4 },
-                        new GradientStop { Color = Color.FromArgb(0xD8, shade.R, shade.G, shade.B), Offset = 1 },
-                    },
-                },
-            });
-            var name = Ui.Text(hub.Name, 17, FontWeights.Bold, maxLines: 2);
-            name.VerticalAlignment = VerticalAlignment.Bottom;
-            name.Margin = new Thickness(14);
-            g.Children.Add(name);
-        }
-        var b = new Button
-        {
-            Content = Ui.Frame(g, Cards.WideWidth, Cards.WideWidth * 9 / 16),
-            Padding = new Thickness(0),
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Top,
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            CornerRadius = new CornerRadius(10),
-        };
-        ToolTipService.SetToolTip(b, hub.Name);
-        b.Click += (_, _) => App.Shell?.Push(new HubPage(hub.Id, hub.Name));
-        b.PointerEntered += (_, _) => Ambient.Hover(hub.BackdropPath, () => HeroEntry.Of(hub));
-        return b;
-    }
-
-    static Color? ParseColor(string? hex)
-    {
-        if (hex is not { Length: 7 } || hex[0] != '#' || !uint.TryParse(hex[1..], System.Globalization.NumberStyles.HexNumber, null, out var v)) return null;
-        return Color.FromArgb(255, (byte)(v >> 16), (byte)(v >> 8), (byte)v);
     }
 }
 
-/// The pages whose rows can be chosen.
+/// A hub: a genre, a streaming service or an admin's own, as shelves.
+sealed class HubPage(string id, string name) : Page
+{
+    protected override async Task<UIElement> Build()
+    {
+        var page = await State.Api!.Hub(id);
+        var hub = page.Hub;
+        if (hub.Name.Length == 0) hub.Name = name;
+        var col = new StackPanel { Spacing = 34, Padding = new Thickness(0, 10, 0, 40) };
+        foreach (var e in LayoutRows.Make(page.Rows)) col.Children.Add(e);
+        if (page.Rows.Count == 0) col.Children.Add(Empty(Glyph.Movie, "Nothing here yet", "None of this hub’s shelves found any titles."));
+        Hero ??= new Hero(hub.KindLabel);
+        Hero.Set(HeroEntry.Of(hub));
+        return UnderHero(Hero, col);
+    }
+}
+
+/// The pages whose rows can be chosen, laid out like the other settings.
 sealed class LayoutsPage : Page
 {
     protected override Task<UIElement> Build()
     {
-        var list = Ui.Column(8);
-        void Add(string scope, string label, string glyph)
+        UIElement Row(string title, string glyph, string scope)
         {
-            var b = new Button
-            {
-                Content = Ui.Label(glyph, label),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Left,
-                Padding = new Thickness(16, 12, 16, 12),
-                CornerRadius = new CornerRadius(8),
-            };
-            b.Click += (_, _) => App.Shell?.Push(new LayoutEditorPage(scope, label));
-            list.Children.Add(b);
+            var g = Kit.Columns(12, (Ui.Icon(glyph, 17, new SolidColorBrush(Tokens.Ember)), false), (Ui.Text(title, 14, FontWeights.Medium), true), (Ui.Icon(Glyph.Right, 11, Theme.SecondaryText), false));
+            foreach (var c in g.Children) ((FrameworkElement)c).VerticalAlignment = VerticalAlignment.Center;
+            g.MinHeight = 34;
+            g.Background = Kit.Clear;
+            return Kit.Named(Kit.Wide(Kit.Button(g, () => App.Shell?.Push(new LayoutEditorPage(scope, title)), Look.Plain)), title);
         }
-        Add("home", "Home", "");
-        if (App.State.CanStream)
-        {
-            Add("movies", "Movies", "");
-            Add("shows", "TV Shows", "");
-        }
-        else
-        {
-            foreach (var l in App.State.Libraries) Add("library:" + l.Id, l.Name, l.Glyph);
-        }
-        list.MaxWidth = 640;
-        list.HorizontalAlignment = HorizontalAlignment.Left;
-        return Task.FromResult<UIElement>(Scroll(PageTitle("Layouts", "Choose which rows each page shows, and in what order."), Padded(list)));
+        var pages = new List<UIElement> { Row("Home", Glyph.Home, "home") };
+        if (State.CanStream) { pages.Add(Row("Movies", Glyph.Movie, "movies")); pages.Add(Row("TV Shows", Glyph.Tv, "shows")); }
+        var col = Narrow(780, Kit.Section("Pages", null, "Choose the rows each page shows, and their order. Saved to your account, so it applies on every device.", [.. pages]));
+        if (State.Libraries.Count > 0)
+            col.Children.Add(Kit.Section("Libraries", null, null, [.. State.Libraries.Select(l => Row(l.Name, l.Type == "shows" ? Glyph.Tv : Glyph.Movie, "library:" + l.Id))]));
+        return Task.FromResult<UIElement>(Scroll("Page layouts", col));
     }
 }
 
-/// One page's rows: move, hide, remove, add. The default for everyone is set in the
-/// server's web console.
+/// One page's rows: reorder, hide, remove, add more. The default for everyone
+/// is set in the server's web console.
 sealed class LayoutEditorPage(string scope, string title) : Page
 {
     public override bool ReloadsOnRefresh => false;
-
     LayoutConfig? config;
 
     protected override async Task<UIElement> Build()
     {
-        var api = App.State.Api!;
-        config = await api.LayoutConfig(scope, false);
-        var c = config;
-        var col = Ui.Column(12);
-        col.MaxWidth = 720;
-        col.HorizontalAlignment = HorizontalAlignment.Left;
-
-        for (var i = 0; i < c.Entries.Count; i++)
-        {
-            var n = i;
-            var e = c.Entries[i];
-            var row = new Grid { Padding = new Thickness(16, 10, 8, 10), CornerRadius = new CornerRadius(8), Background = Theme.CardBrush };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var text = Ui.Column(2, Ui.Text(string.IsNullOrEmpty(e.Title) ? e.Ref : e.Title, 15, color: e.Hidden ? Theme.TertiaryText : null));
-            if (!string.IsNullOrEmpty(e.Detail)) text.Children.Add(Ui.Secondary(e.Detail));
-            text.VerticalAlignment = VerticalAlignment.Center;
-            row.Children.Add(text);
-            var tools = Ui.Row(2);
-            var top = Ui.IconButton("", "Move to Top", () => Move(n, 0));
-            var up = Ui.IconButton("", "Move Up", () => Move(n, n - 1));
-            var down = Ui.IconButton("", "Move Down", () => Move(n, n + 1));
-            top.IsEnabled = up.IsEnabled = n > 0;
-            down.IsEnabled = n < c.Entries.Count - 1;
-            tools.Children.Add(top);
-            tools.Children.Add(up);
-            tools.Children.Add(down);
-            tools.Children.Add(Ui.IconButton(e.Hidden ? "" : "", e.Hidden ? "Show" : "Hide", () =>
-            {
-                e.Hidden = !e.Hidden;
-                Save();
-            }));
-            tools.Children.Add(Ui.IconButton("", "Remove", () =>
-            {
-                c.Entries.RemoveAt(n);
-                Save();
-            }));
-            Grid.SetColumn(tools, 1);
-            row.Children.Add(tools);
-            col.Children.Add(row);
-        }
-
+        var api = State.Api!;
+        var c = config ??= await api.LayoutConfig(scope, false);
+        var controls = new List<UIElement>();
         var have = c.Entries.Select(e => e.Key).ToHashSet();
         var options = c.Options.Where(o => !have.Contains(o.Key)).ToList();
         if (options.Count > 0)
         {
-            var menu = new MenuFlyout();
-            foreach (var o in options)
-            {
-                var opt = o;
-                var item = new MenuFlyoutItem { Text = string.Join(" — ", new[] { string.IsNullOrEmpty(o.Title) ? o.Ref : o.Title, o.Detail }.Where(s => !string.IsNullOrEmpty(s))) };
-                item.Click += (_, _) => { c.Entries.Add(opt); Save(); };
-                menu.Items.Add(item);
-            }
-            col.Children.Add(new DropDownButton { Content = Ui.Label("", "Add a row"), Flyout = menu, Padding = new Thickness(14, 8, 14, 8), CornerRadius = new CornerRadius(8) });
+            Button add = null!;
+            add = Kit.Chip("Add a row", false, () => Menu.Toggle(add, () => options.Select(o => (UIElement)Menu.Row(string.IsNullOrEmpty(o.Title) ? o.Ref : o.Title, () => { c.Entries.Add(o); Save(); }, o.Detail)), minWidth: 260), Glyph.Add);
+            controls.Add(add);
         }
-
-        if (!c.Custom)
-            col.Children.Add(Ui.Secondary(c.HasDefault ? "Showing the server's default. Changing anything makes it your own." : "Showing Wren TV's built-in layout.", 13, 2));
-        else
-            col.Children.Add(Ui.Button(c.HasDefault ? "Use the default" : "Use the built-in layout", async () =>
+        if (c.Custom)
+            controls.Add(Kit.Chip("Use the default", false, () => Do.Try(async () =>
             {
-                try { await api.ResetLayout(scope, false); App.State.Bump(); Reload(quiet: true); }
-                catch (Exception ex) { App.Shell?.ShowError(ex.Message); }
-            }));
-
-        return Scroll(PageTitle(title, "Your layout"), Padded(col));
+                await api.ResetLayout(scope, false);
+                config = null;
+                State.Bump();
+                Reload(quiet: true);
+            }), Glyph.Undo));
+        var footer = c.Custom ? "Your own layout, on every device."
+            : c.HasDefault ? "Showing the server’s default. Changing anything makes it your own." : "Showing Wren TV’s built-in layout. Changing anything makes it your own.";
+        var rows = c.Entries.Select(Row).ToArray();
+        return Scroll((string?)null, Header($"{title} layout", null, [.. controls]),
+            Narrow(780, Kit.Section("Rows", c.Entries.Count.ToString(), footer, rows.Length > 0 ? rows : [Ui.Secondary("No rows. Add one to fill the page.")])));
     }
 
-    void Move(int from, int to)
+    UIElement Row(LayoutEntry e, int i)
     {
-        if (config == null || to < 0 || to >= config.Entries.Count) return;
-        var e = config.Entries[from];
-        config.Entries.RemoveAt(from);
-        config.Entries.Insert(to, e);
-        Save();
+        var c = config!;
+        void Move(int to) { c.Entries.RemoveAt(i); c.Entries.Insert(to, e); Save(); }
+        var up = Kit.Round(Glyph.MoveUp, "Move up", () => Move(i - 1), 30);
+        var down = Kit.Round(Glyph.MoveDown, "Move down", () => Move(i + 1), 30);
+        up.IsEnabled = i > 0;
+        down.IsEnabled = i < c.Entries.Count - 1;
+        var row = Kit.Setting(string.IsNullOrEmpty(e.Title) ? e.Ref : e.Title, e.Detail, Ui.Row(6, up, down,
+            Kit.Round(e.Hidden ? Glyph.Hide : Glyph.Eye, e.Hidden ? "Show" : "Hide", () => { e.Hidden = !e.Hidden; Save(); }, 30),
+            Kit.Round(Glyph.Remove, "Remove", () => { c.Entries.RemoveAt(i); Save(); }, 30)));
+        row.Opacity = e.Hidden ? 0.55 : 1;
+        return row;
     }
 
-    async void Save()
+    /// Shown at once; the server catches up behind it.
+    void Save()
     {
-        if (config == null || App.State.Api is not { } api) return;
-        try
-        {
-            await api.SetLayout(scope, false, config.Entries);
-            App.State.Bump();
-        }
-        catch (Exception e) { App.Shell?.ShowError(e.Message); }
+        if (config is not { } c || State.Api is not { } api) return;
+        c.Custom = true;
         Reload(quiet: true);
-    }
-}
-
-/// A title's trailer, played here rather than in the browser.
-sealed class TrailerPage(Trailer trailer, string title) : Page
-{
-    public override bool ReloadsOnRefresh => false;
-
-    protected override Task<UIElement> Build()
-    {
-        var web = new WebView2
+        Do.Try(async () =>
         {
-            Source = new Uri($"https://www.youtube.com/embed/{Uri.EscapeDataString(trailer.YoutubeKey)}?autoplay=1&rel=0&playsinline=1"),
-            DefaultBackgroundColor = Color.FromArgb(255, 0, 0, 0),
-        };
-        // Leaving the page stops the video.
-        web.Unloaded += (_, _) => web.Close();
-        var g = new Grid { Padding = new Thickness(Gutter, 16, Gutter, 32), RowSpacing = 16 };
-        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        var head = Ui.Row(12);
-        head.Children.Add(Ui.Title(string.IsNullOrEmpty(trailer.Name) ? $"{title} — Trailer" : trailer.Name, 24));
-        head.Children.Add(Ui.Button("Open in Browser", () => Ui.Open(trailer.Url), ""));
-        g.Children.Add(head);
-        var frame = new Border { Child = web, CornerRadius = new CornerRadius(10), Background = new SolidColorBrush(Microsoft.UI.Colors.Black) };
-        Grid.SetRow(frame, 1);
-        g.Children.Add(frame);
-        return Task.FromResult<UIElement>(g);
+            try { await api.SetLayout(scope, false, c.Entries); State.Bump(); }
+            catch { config = null; Reload(quiet: true); throw; }
+        });
     }
 }

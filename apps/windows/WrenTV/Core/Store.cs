@@ -9,6 +9,8 @@ namespace WrenTV.Core;
 static class Store
 {
     static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Wren TV");
+    /// Where the app keeps its own files.
+    public static string Folder => Dir;
     static readonly string SettingsFile = Path.Combine(Dir, "settings.json");
     static readonly string SecretsFile = Path.Combine(Dir, "secrets.bin");
     static readonly object Gate = new();
