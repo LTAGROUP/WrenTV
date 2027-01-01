@@ -117,7 +117,7 @@ def pages():
     step('home-down', lambda: wheel(-6)); step('home-end', lambda: wheel(-20))
     step('movies', lambda: click('Movies'), 3)
     def narrow():
-        click('Filter'); time.sleep(.5)
+        click('All of Movies'); time.sleep(3); click('Filter'); time.sleep(.5)
         for some in ('pa', 'per'): keyboard.send_keys(some); time.sleep(1.2)
         if len(cards()) != 1: raise AssertionError(f'filtered: {cards()}')
     step('movies-filter', narrow)
@@ -125,6 +125,7 @@ def pages():
         keyboard.send_keys('{BACKSPACE 5}'); time.sleep(1.5)
         if len(cards()) < 14: raise AssertionError(f'not all back: {cards()}')
     step('movies-all', all_again)
+    step('movies-back', lambda: (key('{ESC}'), find('All of Movies')), 1)
     step('film', lambda: (click('Harbor Lights'), time.sleep(3), in_view('Play')))
     for w, h in ((1920, 700), (1400, 880), (1100, 680)): step(f'film-{w}x{h}', lambda: (size(w, h), in_view('Play')))
     ctypes.windll.user32.ShowWindow(win.handle, 3); time.sleep(1)
