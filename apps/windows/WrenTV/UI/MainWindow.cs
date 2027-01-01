@@ -141,6 +141,7 @@ sealed class MainWindow : Window
             checkedAt = Environment.TickCount64;
             App.OnUi(async () => { await State.RefreshStatus(); if (State.User != null) RefreshMenu(); });
         };
+        State.Plain.Ask = AskPlainHttp;
         Closed += (_, _) => { daily.Stop(); player?.Close(); };
         Rebuild();
     }
@@ -166,6 +167,27 @@ sealed class MainWindow : Window
         // Another dialog is open: it's offered again later.
         catch (Exception e) { Log.Write("update offer: " + e.Message); }
         finally { offering = false; }
+    }
+
+    /// Asks whether to sign in to a server that doesn't use HTTPS.
+    async Task<bool> AskPlainHttp(string host)
+    {
+        // The app may still be opening.
+        for (var i = 0; i < 50 && root.XamlRoot == null; i++) await Task.Delay(100);
+        if (root.XamlRoot is not { } at) return false;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = at,
+            RequestedTheme = ElementTheme.Dark,
+            Title = "This connection isn’t encrypted",
+            Content = Ui.Secondary($"{host} doesn’t use HTTPS. Your sign-in and what you watch could be read by others on the way.", 14, 4),
+            PrimaryButtonText = "Connect Anyway",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        // Another dialog may be open: that's a no, and trying again asks again.
+        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; }
+        catch (Exception e) { Log.Write("plain http question: " + e.Message); return false; }
     }
 
     bool downloading;

@@ -2,7 +2,8 @@ namespace WrenTV.Core;
 
 /// Every address a server publishes, and picking the best one that answers:
 /// secure LAN, plain LAN, the owner's public address, the automatic remote
-/// address, then the address typed in. All are tried at once.
+/// address, then the address typed in. All are tried at once. One that isn't
+/// encrypted away from home is a last resort: it waits for every https one to fail.
 static class AddressPicker
 {
     static readonly TimeSpan PreferWait = TimeSpan.FromMilliseconds(1500);
@@ -20,8 +21,9 @@ static class AddressPicker
     static Uri? Parse(string? s) => s != null && Uri.TryCreate(s, UriKind.Absolute, out var u) ? u : null;
 
     /// The best candidate that answers as this server, or null when none does.
-    public static async Task<Uri?> Best(IReadOnlyList<Uri> candidates, string id)
+    public static async Task<Uri?> Best(IReadOnlyList<Uri> addresses, string id)
     {
+        var candidates = addresses.OrderBy(PlainHttp.Exposed).ToList(); // keeps their order otherwise
         if (candidates.Count == 0) return null;
         using var cts = new CancellationTokenSource();
         var results = new bool?[candidates.Count];
@@ -31,7 +33,9 @@ static class AddressPicker
         while (pending.Count > 0)
         {
             var waitOn = new List<Task>(pending);
-            if (deadline != null) waitOn.Add(deadline);
+            var first = Array.FindIndex(results, r => r == true);
+            var lastResort = first >= 0 && PlainHttp.Exposed(candidates[first]) && candidates.Where((u, k) => u.Scheme == "https" && results[k] == null).Any();
+            if (deadline != null && !lastResort) waitOn.Add(deadline);
             var done = await Task.WhenAny(waitOn);
             if (done == deadline) break; // waited long enough for a better answer
             var (i, ok) = await (Task<(int, bool)>)done;
@@ -46,8 +50,8 @@ static class AddressPicker
             if (ok && deadline == null) deadline = Task.Delay(PreferWait);
         }
         cts.Cancel();
-        var first = Array.FindIndex(results, r => r == true);
-        return first >= 0 ? candidates[first] : null;
+        var best = Array.FindIndex(results, r => r == true);
+        return best >= 0 ? candidates[best] : null;
     }
 
     static async Task<bool> Answers(Uri baseUrl, string id, CancellationToken ct)

@@ -24,7 +24,10 @@ object AddressPicker {
 
     private val probe = Http.client.newBuilder().callTimeout(5, TimeUnit.SECONDS).build()
 
-    /** Candidates, best first: secure LAN, plain LAN, the owner's public address, the remote address, then the address typed in. */
+    /**
+     * Candidates, best first: secure LAN, plain LAN, the owner's public address, the remote address, then the address
+     * typed in. [best] leaves the ones that aren't encrypted away from home for last.
+     */
     fun candidates(entered: HttpUrl?, localUrls: List<String>, publicUrl: String?, remoteUrl: String?): List<HttpUrl> {
         val lan = localUrls.mapNotNull { it.toHttpUrlOrNull() }
         val out = lan.filter { it.isHttps } + lan.filterNot { it.isHttps } +
@@ -33,8 +36,12 @@ object AddressPicker {
         return out.filter { seen.add(key(it)) }
     }
 
-    /** The best candidate that answers as this server, or null when none does. */
-    suspend fun best(candidates: List<HttpUrl>, id: String): HttpUrl? = coroutineScope {
+    /**
+     * The best candidate that answers as this server, or null when none does. An exposed address is a last resort: it
+     * waits for every https one to fail.
+     */
+    suspend fun best(addresses: List<HttpUrl>, id: String): HttpUrl? = coroutineScope {
+        val candidates = addresses.filterNot { it.isExposed } + addresses.filter { it.isExposed }
         if (candidates.isEmpty()) return@coroutineScope null
         val jobs = candidates.map { u -> async(Dispatchers.IO) { answers(u, id) } }
         val results = arrayOfNulls<Boolean>(candidates.size)
@@ -49,7 +56,9 @@ object AddressPicker {
         while (true) {
             val pending = jobs.withIndex().filter { results[it.index] == null }
             if (pending.isEmpty()) break
-            val wait = deadline?.let { it - System.currentTimeMillis() }
+            val first = results.indexOfFirst { it == true }
+            val lastResort = first >= 0 && candidates[first].isExposed && pending.any { candidates[it.index].isHttps }
+            val wait = if (lastResort) null else deadline?.let { it - System.currentTimeMillis() }
             val got = withTimeoutOrNull(wait ?: Long.MAX_VALUE) {
                 select<Pair<Int, Boolean>> { pending.forEach { (i, j) -> j.onAwait { i to it } } }
             } ?: break // waited long enough for a better answer

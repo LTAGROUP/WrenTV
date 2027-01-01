@@ -24,6 +24,8 @@ public sealed partial class AppState
     public string? AccountServersError { get; private set; }
     /// Servers others want to share with this account, until answered.
     public List<ServerInvite> AccountInvites { get; private set; } = [];
+    /// Asks before signing in over a connection that isn't encrypted.
+    internal PlainHttp Plain { get; } = new();
     readonly AccountClient accountClient = new(SupabaseInfo.WrenTV);
 
     /// Sign-in state changed: rebuild the window.
@@ -75,7 +77,9 @@ public sealed partial class AppState
             // The saved address may only work at home: also try every address the server published.
             var baseUrl = url;
             ServerInfo? info = null;
-            try { info = await new WrenTVApi(url).ServerInfo(); } catch { }
+            // One that isn't encrypted comes after those: there may be an https one now.
+            var exposed = PlainHttp.Exposed(url);
+            if (!exposed) try { info = await new WrenTVApi(url).ServerInfo(); } catch { }
             if (info == null && Store.GetString("serverId") is { } id && Store.Get<List<string>>("serverAddresses") is { } known)
             {
                 var found = await AddressPicker.Best(known.Select(k => new Uri(k)).ToList(), id);
@@ -84,6 +88,11 @@ public sealed partial class AppState
                     baseUrl = found;
                     try { info = await new WrenTVApi(found).ServerInfo(); } catch { }
                 }
+            }
+            if (info == null && exposed)
+            {
+                baseUrl = url;
+                try { info = await new WrenTVApi(url).ServerInfo(); } catch { }
             }
             if (info == null)
             {
@@ -95,7 +104,7 @@ public sealed partial class AppState
             // Account servers can also have local accounts, so a saved local token comes first.
             if (Store.GetSecret(url.AbsoluteUri) is { } token)
             {
-                await FinishSignIn(baseUrl, new TokenSource(token), null, url.AbsoluteUri);
+                if (await Plain.Allows(baseUrl, again: false)) await FinishSignIn(baseUrl, new TokenSource(token), null, url.AbsoluteUri);
             }
             else if (info.UsesAccounts)
             {
@@ -269,6 +278,7 @@ public sealed partial class AppState
     public async Task Login(string username, string password, bool createOwner)
     {
         if (ServerUrl is not { } url) return;
+        if (!await Plain.Allows(url, again: true)) throw new WrenTVException(PlainHttp.Refused);
         var anon = new WrenTVApi(url);
         var resp = createOwner ? await anon.SetupOwner(username, password) : await anon.Login(username, password);
         await FinishSignIn(url, new TokenSource(resp.Token), null, url.AbsoluteUri, fresh: true);
@@ -332,6 +342,12 @@ public sealed partial class AppState
         var key = ServerTokenKey(serverId);
         var saved = Store.GetSecret(key);
         var auth = new TokenSource(accountClient, session, saved ?? "");
+        url = await Secured(url, serverId, session);
+        if (!await Plain.Allows(url, again: true))
+        {
+            AccessIssue = PlainHttp.Refused;
+            return;
+        }
         if (saved == null)
         {
             try
@@ -375,6 +391,14 @@ public sealed partial class AppState
             Store.SetSecret(key, null);
             await ServerSignIn(url, serverId, session, retried: true);
         }
+    }
+
+    /// An https address for the same server, when this one is exposed and the
+    /// account knows a better one that answers.
+    async Task<Uri> Secured(Uri url, string serverId, AccountSession session)
+    {
+        if (!PlainHttp.Exposed(url) || await accountClient.Addresses(serverId, session) is not { } row) return url;
+        return await AddressPicker.Best(AddressPicker.Candidates(url, row.LocalUrls ?? [], row.PublicUrl, row.RemoteUrl), serverId) ?? url;
     }
 
     /// Returns true when the server turned the token down and
@@ -498,6 +522,7 @@ public sealed partial class AppState
             var best = await AddressPicker.Best(candidates, id);
             if (best == null || cts.IsCancellationRequested || Api is not { } current) return;
             if (AddressPicker.Key(best) == AddressPicker.Key(current.BaseUrl)) return;
+            if (!await Plain.Allows(best, again: false) || cts.IsCancellationRequested || Api?.Auth != current.Auth) return;
             Api = new WrenTVApi(best, current.Auth);
             Downloads.Connect(Api, Limits);
             Listen();

@@ -324,7 +324,14 @@ final class AppState {
         if !s.contains("://") { s = "http://" + s }
         if URL(string: s)?.port == nil, !s.dropFirst(8).contains(":"), !s.hasPrefix("https://") { s += ":32500" }
         guard let url = URL(string: s) else { throw WrenTVError(message: "Invalid server address") }
-        let info = try await WrenTVAPI(baseURL: url).serverInfo()
+        let info: ServerInfo
+        do {
+            info = try await WrenTVAPI(baseURL: url).serverInfo()
+        } catch let e as URLError where e.code == .appTransportSecurityRequiresSecureConnection {
+            // With NSAllowsLocalNetworking set, the system blocks http:// to
+            // anywhere but the home network, whatever NSAllowsArbitraryLoads says.
+            throw WrenTVError(message: "That address isn’t encrypted. Away from home, a server needs an https:// address. Ask its owner for one.")
+        }
         serverURL = url
         server = info
         accessIssue = nil

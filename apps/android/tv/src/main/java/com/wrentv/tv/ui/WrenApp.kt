@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wrentv.tv.data.AppState
+import com.wrentv.tv.data.PlainHttp
 import com.wrentv.tv.data.WatchNext
 import com.wrentv.tv.data.isKids
 import com.wrentv.tv.update.Updater
@@ -126,6 +127,9 @@ fun WrenApp(state: AppState) {
                 }
                 ProfileLayer(state, notices::show)
                 notices.Host()
+                state.plainHttp.question?.let { q ->
+                    ConfirmPanel(PlainHttp.TITLE, q.message, "Connect anyway", { state.plainHttp.answer(false) }, destructive = true) { state.plainHttp.answer(true) }
+                }
             }
         }
     }

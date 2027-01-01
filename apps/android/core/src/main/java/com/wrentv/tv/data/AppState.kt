@@ -207,6 +207,9 @@ class AppState(private val context: Context) {
     private var eventsJob: Job? = null
     private var picking: Job? = null
 
+    /** Asks before signing in over a connection that isn't encrypted. */
+    val plainHttp = PlainHttp(store)
+
     init {
         // It may be a late answer about whoever was here before, so ask again.
         WrenTVApi.onProfileGone = { scope.launch { if (user != null) refreshStatus() } }
@@ -224,7 +227,8 @@ class AppState(private val context: Context) {
             // The typed address may only work at home: also try every address the server published last time.
             allowLocalNetwork(listOf(url) + store.serverAddresses.mapNotNull { it.toHttpUrlOrNull() })
             var base = url
-            var info = runCatching { WrenTVApi(url).serverInfo() }.getOrNull()
+            // One that isn't encrypted comes after those: there may be an https one now.
+            var info = if (url.isExposed) null else runCatching { WrenTVApi(url).serverInfo() }.getOrNull()
             val id = store.serverId
             if (info == null && id != null) {
                 AddressPicker.best(store.serverAddresses.mapNotNull { it.toHttpUrlOrNull() }, id)?.let { found ->
@@ -232,11 +236,18 @@ class AppState(private val context: Context) {
                     info = runCatching { WrenTVApi(found).serverInfo() }.getOrNull()
                 }
             }
+            if (info == null && url.isExposed) {
+                base = url
+                info = runCatching { WrenTVApi(url).serverInfo() }.getOrNull()
+            }
             // Server offline: list the account's servers, or show the connect screen.
             val i = info ?: return restoreAccount()
             server = i
             // A TV linked from a phone keeps its device token, whatever the auth mode.
-            store.token(key(url))?.let { finishSignIn(base, TokenSource(it), null, key(url)); return }
+            store.token(key(url))?.let {
+                if (plainHttp.allows(base, again = false)) finishSignIn(base, TokenSource(it), null, key(url))
+                return
+            }
             if (i.usesAccounts) {
                 val session = store.session(accounts.storeKey) ?: return
                 serverSignIn(base, store.serverId ?: i.serverId, session)
@@ -424,6 +435,7 @@ class AppState(private val context: Context) {
         store.serverUrl = url.toString()
         // Still signed in, when the app opened while the server couldn't be reached.
         store.token(key(url))?.let {
+            if (!plainHttp.allows(url, again = true)) throw WrenTVException(PlainHttp.REFUSED)
             staying { finishSignIn(url, TokenSource(it), null, key(url)) }
             return info
         }
@@ -437,6 +449,7 @@ class AppState(private val context: Context) {
     /** Local-account servers: username and password stored on the server. */
     suspend fun login(username: String, password: String, createOwner: Boolean) {
         val url = serverUrl ?: return
+        if (!plainHttp.allows(url, again = true)) throw WrenTVException(PlainHttp.REFUSED)
         val anon = WrenTVApi(url)
         val resp = if (createOwner) anon.setupOwner(username, password) else anon.login(username, password)
         // The token is saved once someone has said who's watching.
@@ -461,6 +474,8 @@ class AppState(private val context: Context) {
     /** Starts a sign-in approved from a phone or browser: the TV shows the code and polls. */
     suspend fun startPairing(): PairStart {
         val url = serverUrl ?: throw WrenTVException("Not connected")
+        // The server answers with a sign-in, and the app asks by itself.
+        if (!plainHttp.allows(url, again = false)) throw WrenTVException(PlainHttp.REFUSED)
         return WrenTVApi(url).startPair()
     }
 
@@ -534,7 +549,7 @@ class AppState(private val context: Context) {
      * ticket for this one server and hands that over; the server answers with
      * a token of its own, kept for next time.
      */
-    private suspend fun serverSignIn(url: HttpUrl, serverId: String?, session: AccountSession, retried: Boolean = false) {
+    private suspend fun serverSignIn(at: HttpUrl, serverId: String?, session: AccountSession, retried: Boolean = false) {
         accountEmail = session.email
         val name = server?.name ?: "This server"
         if (serverId.isNullOrEmpty()) {
@@ -544,6 +559,11 @@ class AppState(private val context: Context) {
         val key = serverTokenKey(serverId)
         val saved = store.token(key)
         val auth = TokenSource(accounts, session, store, saved ?: "")
+        val url = secured(at, serverId, auth)
+        if (!plainHttp.allows(url, again = true)) {
+            accessIssue = PlainHttp.REFUSED
+            return
+        }
         if (saved == null) {
             try {
                 val ticket = accounts.serverTicket(serverId, auth.accountToken())
@@ -574,6 +594,14 @@ class AppState(private val context: Context) {
             store.setToken(key, null)
             serverSignIn(url, serverId, session, retried = true)
         }
+    }
+
+    /** An https address for the same server, when this one is exposed and the account knows a better one that answers. */
+    private suspend fun secured(url: HttpUrl, serverId: String, auth: TokenSource): HttpUrl {
+        if (!url.isExposed) return url
+        val token = runCatching { auth.accountToken() }.getOrNull() ?: return url
+        val row = accounts.addresses(serverId, token) ?: return url
+        return AddressPicker.best(AddressPicker.candidates(url, row.local_urls ?: emptyList(), row.public_url, row.remote_url), serverId) ?: url
     }
 
     /** Returns true when the server turned the token down and [keepAccountOn401] left the sign-in alone for the caller to retry. */
@@ -665,6 +693,7 @@ class AppState(private val context: Context) {
             val best = AddressPicker.best(candidates, id) ?: return@launch
             val current = this@AppState.api ?: return@launch
             if (AddressPicker.key(best) == AddressPicker.key(current.baseUrl)) return@launch
+            if (!plainHttp.allows(best, again = false) || this@AppState.api?.auth !== current.auth) return@launch
             val next = WrenTVApi(best, current.auth)
             this@AppState.api = next
             downloads.connect(next, limits)

@@ -47,6 +47,7 @@ import androidx.tv.material3.Text
 import com.wrentv.tv.R
 import com.wrentv.tv.data.DeviceLink
 import com.wrentv.tv.data.PairStart
+import com.wrentv.tv.data.PlainHttp
 import com.wrentv.tv.data.WrenTVException
 import com.wrentv.tv.ui.LocalAppState
 import com.wrentv.tv.ui.ListRow
@@ -389,11 +390,13 @@ private fun PairingCard(modifier: Modifier = Modifier) {
     var attempt by remember { mutableStateOf(0) }
     LaunchedEffect(attempt, state.serverUrl) {
         pair = null
+        unsupported = false
         val p = try {
             state.startPairing()
         } catch (e: WrenTVException) {
-            // Servers from before TV sign-in codes don't have the endpoint.
-            if (e.status == 404 || e.status == 405) unsupported = true
+            // Servers from before TV sign-in codes don't have the endpoint, and
+            // a no to an unencrypted connection rules this way out too.
+            if (e.status == 404 || e.status == 405 || e.message == PlainHttp.REFUSED) unsupported = true
             return@LaunchedEffect
         } catch (e: Exception) {
             delay(5000)

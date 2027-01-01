@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.wrentv.phone.player.LivePlayerScreen
 import com.wrentv.phone.player.PlayerScreen
 import com.wrentv.tv.data.AppState
+import com.wrentv.tv.data.PlainHttp
 import com.wrentv.tv.data.CollectionPager
 import com.wrentv.tv.data.isKids
 import com.wrentv.tv.ui.ProfileLayer
@@ -94,8 +95,20 @@ fun WrenApp(state: AppState) {
                     (state.user == null || nav.tab == Tab.Home && nav.stack().isEmpty() && nav.search.isEmpty()))
                 ProfileLayer(state, notices::show)
                 notices.Host()
+                AskAboutPlainHttp(state.plainHttp)
             }
         }
+    }
+}
+
+/** Asks before signing in over a connection that isn't encrypted. Closing it is a no. */
+@Composable
+private fun AskAboutPlainHttp(plain: PlainHttp) {
+    val q = plain.question ?: return
+    Sheet({ plain.answer(false) }, PlainHttp.TITLE, whole = true) {
+        Words(q.message, 15.sp, Modifier.padding(start = 10.dp, end = 10.dp, bottom = 18.dp), color = Wren.secondary)
+        Capsule("Connect anyway", { plain.answer(true) }, danger = true, wide = true)
+        Capsule("Cancel", { plain.answer(false) }, Modifier.padding(top = 10.dp), wide = true)
     }
 }
 
