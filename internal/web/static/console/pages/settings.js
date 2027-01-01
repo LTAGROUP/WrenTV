@@ -124,6 +124,22 @@ function reach(ra) {
   return ['off', 'Setting up', 'This can take a few minutes.'];
 }
 
+// Whether an address would carry sign-ins across the internet unencrypted:
+// http://, and not somewhere on a home or Tailscale network.
+export function exposedAddress(address) {
+  let u;
+  try { u = new URL(String(address || '').trim()); } catch { return false; }
+  if (u.protocol !== 'http:') return false;
+  const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (h.includes(':')) return !(h === '::1' || /^f[cd]/.test(h) || /^fe[89ab]/.test(h));
+  const ip = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(h);
+  if (ip) {
+    const [a, b] = [Number(ip[1]), Number(ip[2])];
+    return !(a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b < 32) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b < 128));
+  }
+  return h.includes('.') && !/\.(local|localhost|lan|home|internal|home\.arpa|ts\.net)$/.test(h);
+}
+
 function Remote() {
   const info = useApi('/api/server', { every: 15000 });
   const live = useApi('/api/admin/settings', { every: 15000 });
@@ -148,6 +164,7 @@ function Remote() {
           <${Setting} form=${form} name="remoteAccess.publicPort" label="Port you forwarded" hint="Only if you set it up on your router by hand." placeholder="Automatic" />`
     : html`<p class="muted">Remote access isn't available on this server.</p>`}
         <${Setting} form=${form} name="publicUrl" label="Your own address" hint="If you reach this server through your own domain. Webhooks use it too." placeholder="https://media.example.com" />
+        ${exposedAddress(form.value.publicUrl) && html`<${Note} tone="warn">This address isn't encrypted. Away from home, sign-ins and video sent through it could be read on the way. Set up HTTPS and use an https:// address, or leave this empty and turn on “Watch away from home” for a secure one.</${Note}>`}
       </${Panel}>`}</${SettingsForm}>
     <${Panel} title="Account">
       <${Row} state="ok" title="Linked to a Wren TV account" sub=${`You're signed in as ${u.displayName || u.username}${u.role === 'owner' ? ', the owner' : ''}.`} />

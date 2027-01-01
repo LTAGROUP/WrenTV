@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 )
 
 // peerAddr is the address on the other end of the connection.
@@ -101,7 +102,7 @@ func onOwnNetwork(a netip.Addr) bool {
 // requireHTTPS refuses unencrypted connections from outside the local
 // network, where passwords and sign-ins could be read on the way. It applies
 // once the server has remote access, and with it an HTTPS address. A trusted
-// reverse proxy may use HTTP: it handles HTTPS itself.
+// reverse proxy may use HTTP, unless it says its viewer did too.
 func (s *Server) requireHTTPS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS != nil || r.URL.Path == "/api/health" || !s.httpsRequired() {
@@ -109,8 +110,13 @@ func (s *Server) requireHTTPS(next http.Handler) http.Handler {
 			return
 		}
 		if a, ok := peerAddr(r); ok && (onOwnNetwork(a) || s.trustedProxy(a)) {
-			next.ServeHTTP(w, r)
-			return
+			if !s.proxiedHTTP(r, a) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			proxyHTTPWarning.Do(func() {
+				slog.Warn("refused a viewer whose reverse proxy says they connected without HTTPS; set up HTTPS on the proxy, or set remote_access.allow_http", "proxy", a.String())
+			})
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		if u := httpsPage(r, s.Direct.Status().RemoteURL); u != "" {
@@ -120,6 +126,35 @@ func (s *Server) requireHTTPS(next http.Handler) http.Handler {
 		writeErr(w, http.StatusUpgradeRequired,
 			"this server only accepts HTTPS from outside its own network; sign in to the Wren TV app or watch.wrentv.com to use its secure address")
 	})
+}
+
+// proxyHTTPWarning keeps the log to one line: a player retries many times.
+var proxyHTTPWarning sync.Once
+
+// proxiedHTTP says whether a request passed on by the trusted proxy at peer
+// came from outside the local network without HTTPS. A proxy that doesn't say
+// how its viewer connected gets the benefit of the doubt. So does a chain
+// where any proxy saw HTTPS: one behind another (nginx behind Cloudflare's
+// tunnel) only knows about its own plain hop. A viewer who makes these headers
+// up only exposes their own connection.
+func (s *Server) proxiedHTTP(r *http.Request, peer netip.Addr) bool {
+	if !s.trustedProxy(peer) {
+		return false
+	}
+	h := r.Header
+	protos := strings.ToLower(strings.Join(append(h.Values("X-Forwarded-Proto"), h.Values("X-Forwarded-Scheme")...), ","))
+	forwarded := strings.ToLower(strings.ReplaceAll(strings.Join(h.Values("Forwarded"), ","), `"`, ""))
+	if strings.Contains(protos, "https") || strings.Contains(forwarded, "proto=https") ||
+		strings.EqualFold(h.Get("X-Forwarded-Ssl"), "on") ||
+		strings.Contains(strings.ToLower(h.Get("Cf-Visitor")), `"https"`) {
+		return false
+	}
+	if !strings.Contains(protos, "http") && !strings.Contains(forwarded, "proto=http") {
+		return false
+	}
+	viewer, ok := parseHop(s.clientIP(r))
+	// Without the viewer's address this is the proxy's own, which is at home.
+	return ok && !onOwnNetwork(viewer)
 }
 
 func (s *Server) httpsRequired() bool {

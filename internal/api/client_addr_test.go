@@ -127,6 +127,49 @@ func TestRequireHTTPS(t *testing.T) {
 	}
 }
 
+func TestRequireHTTPSBehindProxy(t *testing.T) {
+	const viewer, home = "203.0.113.9", "192.168.1.20"
+	on := &config.Config{}
+	on.RemoteAccess.Enabled = true
+	on.Auth.Supabase.ServerID = "id"
+	allow, listed := *on, *on
+	allow.RemoteAccess.AllowHTTP = true
+	listed.TrustedProxies = []string{"198.51.100.7"}
+	type headers map[string]string
+	for _, c := range []struct {
+		name string
+		cfg  *config.Config
+		peer string
+		h    headers
+		want int
+	}{
+		{"HTTP from away", on, "192.168.1.5:1", headers{"X-Forwarded-For": viewer, "X-Forwarded-Proto": "http"}, 426},
+		{"HTTP from away, same machine", on, "127.0.0.1:1", headers{"X-Forwarded-For": viewer, "X-Forwarded-Proto": "http"}, 426},
+		{"HTTP from away, listed proxy", &listed, "198.51.100.7:1", headers{"X-Forwarded-For": viewer, "X-Forwarded-Proto": "http"}, 426},
+		{"Forwarded header", on, "192.168.1.5:1", headers{"X-Forwarded-For": viewer, "Forwarded": `for=203.0.113.9;proto="http"`}, 426},
+		{"HTTPS from away", on, "192.168.1.5:1", headers{"X-Forwarded-For": viewer, "X-Forwarded-Proto": "https"}, 200},
+		{"HTTPS at the outer proxy", on, "192.168.1.5:1", headers{"X-Forwarded-For": viewer + ", 192.168.1.6", "X-Forwarded-Proto": "https, http"}, 200},
+		{"Cloudflare tunnel, then nginx", on, "192.168.1.5:1", headers{"X-Forwarded-For": viewer + ", 127.0.0.1", "X-Forwarded-Proto": "http", "Cf-Visitor": `{"scheme":"https"}`}, 200},
+		{"proxy doesn't say", on, "192.168.1.5:1", headers{"X-Forwarded-For": viewer}, 200},
+		{"HTTP at home", on, "192.168.1.5:1", headers{"X-Forwarded-For": home, "X-Forwarded-Proto": "http"}, 200},
+		{"no viewer address", on, "192.168.1.5:1", headers{"X-Forwarded-Proto": "http"}, 200},
+		{"allowed by the owner", &allow, "192.168.1.5:1", headers{"X-Forwarded-For": viewer, "X-Forwarded-Proto": "http"}, 200},
+		{"not a listed proxy", &listed, "192.168.1.5:1", headers{"X-Forwarded-For": viewer, "X-Forwarded-Proto": "http"}, 200},
+	} {
+		s := &Server{Cfg: c.cfg, Direct: direct.New(c.cfg, func() []string { return nil }, nil)}
+		r := httptest.NewRequest("POST", "/api/auth/login", nil)
+		r.RemoteAddr = c.peer
+		for k, v := range c.h {
+			r.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		s.requireHTTPS(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })).ServeHTTP(rec, r)
+		if rec.Code != c.want {
+			t.Errorf("%s: %d, want %d", c.name, rec.Code, c.want)
+		}
+	}
+}
+
 func TestHTTPSPage(t *testing.T) {
 	const remote = "https://203-0-113-7.x.wrentv.net:32500"
 	for _, c := range []struct{ method, target, want string }{
