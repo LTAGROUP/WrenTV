@@ -230,6 +230,7 @@ public sealed class PlayerModel
         while (true)
         {
             if (ct.IsCancellationRequested || stopped) return;
+            var asked = Environment.TickCount64;
             try
             {
                 resp = await api.Play(ItemId, new PlayRequest { FileId = FileId, AudioIndex = AudioIndex, FailedFileId = failed, Retry = retry });
@@ -263,7 +264,8 @@ public sealed class PlayerModel
             if (resp.Status != "pending") break;
             if (ct.IsCancellationRequested || stopped) return;
             Set(PhaseKind.Pending, resp.Message ?? "Finding a stream…");
-            if (!await Wait(3, ct)) return;
+            // One the server already held for a while has the next source on its way.
+            if (!await Wait(Math.Max(3 - (Environment.TickCount64 - asked) / 1000.0, 0.3), ct)) return;
         }
         if (stopped || ct.IsCancellationRequested)
         {
@@ -675,6 +677,7 @@ public sealed class PlayerModel
         App.OnUi(async () =>
         {
             var tried = wrong;
+            var checks = 0;
             var got = await Quiet(api.StartAutoSubtitles(id, sid, lang, track, wrong));
             if (ct.IsCancellationRequested) return;
             if (got == null)
@@ -696,16 +699,21 @@ public sealed class PlayerModel
                         break;
                     case "checking":
                         await ShowAuto(got.Track, ct);
-                        if (!ct.IsCancellationRequested) SetNote(new Note("Checking they fit this version…"));
+                        if (!ct.IsCancellationRequested) {
+                            // They're showing, and a check can take minutes, so it isn't mentioned.
+                            checks++;
+                            SetNote(checks <= 2 ? new Note($"{name} subtitles are on", Done: true, Busy: false) : null);
+                        }
                         break;
                     case "retrying":
                         DropSide();
                         if (!wrong) SetNote(new Note("Those don’t line up. Trying another…"));
                         tried = true;
+                        checks = 0;
                         break;
                     case "on":
                         await ShowAuto(got.Track, ct);
-                        if (!ct.IsCancellationRequested) SetNote(new Note($"{name} subtitles are on", Done: true, Busy: false));
+                        if (!ct.IsCancellationRequested) SetNote(checks > 2 ? null : new Note($"{name} subtitles are on", Done: true, Busy: false));
                         break;
                     case "none":
                         DropSide();

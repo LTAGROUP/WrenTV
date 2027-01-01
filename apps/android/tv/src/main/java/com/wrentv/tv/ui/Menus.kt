@@ -115,8 +115,9 @@ fun Menu(m: MenuState, above: Boolean = false, beside: Boolean = false, width: D
         // a list is refreshed.
         val start = remember { MenuStart() }
         var inside by remember { mutableStateOf(false) }
+        val slow = slowScreen()
         LaunchedEffect(inside) {
-            repeat(3) { awaitFrame() }
+            repeat(if (slow) 1 else 3) { awaitFrame() }
             while (!inside) {
                 start.line?.let { runCatching { it.requestFocus() }; delay(50) }
                 if (!inside) runCatching { group.requestFocus() }
@@ -124,7 +125,7 @@ fun Menu(m: MenuState, above: Boolean = false, beside: Boolean = false, width: D
             }
         }
         val scroll = rememberScrollState()
-        LaunchedEffect(Unit) { show.animateTo(1f, tween(180, easing = WrenEasing)) }
+        LaunchedEffect(Unit) { if (slow) show.snapTo(1f) else show.animateTo(1f, tween(180, easing = WrenEasing)) }
         val shape = RoundedCornerShape(16.dp)
         Layout({
             Box(
@@ -200,7 +201,8 @@ fun MenuRow(
             start.line = here
             onDispose { if (start.line === here) start.line = null }
         }
-        LaunchedEffect(Unit) { awaitFrame(); awaitFrame(); runCatching { here.requestFocus() } }
+        val slow = slowScreen()
+        LaunchedEffect(Unit) { repeat(if (slow) 1 else 2) { awaitFrame() }; runCatching { here.requestFocus() } }
     }
     Press(onClick, modifier.fillMaxWidth().focusRequester(here), RoundedCornerShape(10.dp), ring = false, grow = 1f) { focused ->
         val ink = if (focused) Wren.ink else if (danger) Color(0xFFF2655A) else Wren.cream

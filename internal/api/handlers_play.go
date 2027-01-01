@@ -41,6 +41,10 @@ type playRequest struct {
 	// FailedFileID is the version that broke while playing; another plays
 	// if there is one.
 	FailedFileID string `json:"failedFileId"`
+	// AudioProblem is why the player asks for the sound converted, when the
+	// original didn't play there. It is only logged and shown: unlike a
+	// failed play, it isn't held against the file.
+	AudioProblem string `json:"audioProblem"`
 
 	// avoid marks versions this device couldn't play, which are chosen last.
 	avoid func(*db.MediaFile) bool
@@ -480,6 +484,10 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	if limits.preferDirect {
 		dec = preferDirect(dec, info, req.Caps)
 	}
+	if why := clip(strings.TrimSpace(req.AudioProblem), 300); !dec.AudioCopy && aboutAudio(why, info, dec.AudioIndex) {
+		slog.Warn("original sound didn't play on the device", "title", who.title, "client", who.client, "why", why)
+		dec.Reasons = append(dec.Reasons, "the original sound didn't play on this device: "+why)
+	}
 	if limits.noTranscoding && dec.Method == media.MethodTranscode {
 		src.Close()
 		fail(http.StatusForbidden, errDenied, "This would have to be converted for this device, which your account doesn't allow.")
@@ -555,6 +563,17 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		resp.AutoSubtitles = l
 	}
 	writeJSON(w, 200, resp)
+}
+
+// aboutAudio says whether a player's AudioProblem, which starts with a codec,
+// is about the track chosen now: it may be from a version played before.
+func aboutAudio(why string, info *media.Info, track int) bool {
+	for _, a := range info.Audio {
+		if a.TypeIdx == track {
+			return strings.HasPrefix(why, a.Codec+":")
+		}
+	}
+	return false
 }
 
 // attemptTitle names an item for the record, an episode with its show.

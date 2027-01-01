@@ -647,9 +647,9 @@ class Player {
     while (!stale()) {
       if (a.state === 'loading') say(`Loading ${name} subtitles…`);
       else if (a.state === 'searching') { if (!tried) say(track == null ? `Finding ${name} subtitles…` : 'Those didn’t load. Finding the best match online…'); }
-      else if (a.state === 'checking') { show(a.track); say('Checking they fit this version…'); }
       else if (a.state === 'retrying') { drop(); if (!wrong) say('Those don’t line up. Trying another…'); tried = true; }
-      else if (a.state === 'on') { show(a.track); say(`${name} subtitles are on`, { busy: false, ms: 2200 }); }
+      // They show while they're still being checked, which can take minutes, so that isn't mentioned.
+      else if (a.state === 'checking' || a.state === 'on') { show(a.track); say(`${name} subtitles are on`, { busy: false, ms: 2200 }); }
       else if (a.state === 'none') { drop(); say(a.message || 'No subtitles were found.', { busy: false, ms: 5000 }); }
       else say(null);
       if (a.done) break;

@@ -26,6 +26,11 @@ import androidx.compose.ui.unit.Constraints
 import coil3.compose.AsyncImage
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.derivedStateOf
+import com.wrentv.tv.ui.slowScreen
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -157,12 +162,13 @@ fun PlayerScreen(target: PlayTarget) {
     val state = LocalAppState.current
     val nav = LocalNavigator.current
     val context = LocalContext.current
-    val c = remember(target) { PlayerController(context, state.api, state.downloads, target, state.scope) }
+    val c = remember(target) { PlayerController(context, state.api, state.downloads, target, state.scope, matchDisplay = { DisplayMode.match(context, it) }) }
     DisposableEffect(c) {
         c.start()
         onDispose { c.stop() }
     }
-    // Play film at a matching refresh rate; give the TV back its own mode on the way out.
+    // Play film at a matching refresh rate. The controller does this before it plays when
+    // the server says the rate; this covers the rest, like downloads. Give the TV back its own mode on the way out.
     LaunchedEffect(c.frameRate) { DisplayMode.apply(context, c.frameRate) }
     DisposableEffect(Unit) { onDispose { DisplayMode.apply(context, 0f) } }
     DisposableEffect(Unit) {
@@ -320,7 +326,8 @@ fun PlayerScreen(target: PlayTarget) {
         )
 
         val playing = c.phase == PlayerController.Phase.Playing
-        AnimatedVisibility(controls && playing && c.upNext == null, enter = fadeIn(), exit = fadeOut()) { Scrims(shelf) }
+        val appear = if (slowScreen()) EnterTransition.None else fadeIn()
+        AnimatedVisibility(controls && playing && c.upNext == null, enter = appear, exit = fadeOut()) { Scrims(shelf) }
 
         // A line of subtitles, clear of what's under it.
         val room = when { !controls -> if (credits) 236.dp else 40.dp; shelf -> 352.dp; else -> 136.dp }
@@ -350,7 +357,7 @@ fun PlayerScreen(target: PlayTarget) {
             if (next != null) NextCard(next, counts = false, takesFocus = !controls, play = { c.skipCredits() }, stay = { c.dismissCredits() })
         }
 
-        AnimatedVisibility(controls && c.upNext == null && playing, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(controls && c.upNext == null && playing, enter = appear, exit = fadeOut()) {
             Controls(c, menus, playButton, seekBar, episodesButton, shelf, { shelf = it && c.episode != null }, stats, { stats = !stats }) {
                 when (c.skip) {
                     PlayerController.Skip.Recap -> c.skipRecap()
@@ -426,11 +433,7 @@ private fun Controls(
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    val at = c.scrub ?: c.position
-                    Text(formatClock(at), style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"), color = Wren.text)
-                    if (c.duration > 0) Text("−" + formatClock((c.duration - at).coerceAtLeast(0.0)), style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"), color = Wren.text.copy(alpha = 0.6f))
-                }
+                Times(c, Modifier.weight(1f))
                 // Play stays in the middle of the picture, whatever is on either side of it.
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     PlayerButton(Icons.Rounded.Replay10, "Back 10 seconds", { c.seekBy(-10.0) })
@@ -463,12 +466,25 @@ private fun Controls(
     }
 }
 
+/** How far in it is, and how long is left. On its own, and by the second, so the clock doesn't redraw the whole bar. */
+@Composable
+private fun Times(c: PlayerController, modifier: Modifier) {
+    val at by remember(c) { derivedStateOf { formatClock(c.scrub ?: c.position) } }
+    val left by remember(c) { derivedStateOf { if (c.duration > 0) "−" + formatClock((c.duration - (c.scrub ?: c.position)).coerceAtLeast(0.0)) else null } }
+    val style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(at, style = style, color = Wren.text)
+        left?.let { Text(it, style = style, color = Wren.text.copy(alpha = 0.6f)) }
+    }
+}
+
 // Its menus
 
 @Composable
 private fun ChaptersMenu(c: PlayerController, m: MenuState) = Menu(m, above = true, minWidth = 270.dp) {
+    val now by remember(c) { derivedStateOf { c.currentChapter } }
     c.chapters.forEachIndexed { i, ch ->
-        MenuRow(ch.title.ifEmpty { "Chapter ${i + 1}" }, { m.open = false; c.seekTo(ch.start) }, selected = c.currentChapter == ch, trailing = formatClock(ch.start))
+        MenuRow(ch.title.ifEmpty { "Chapter ${i + 1}" }, { m.open = false; c.seekTo(ch.start) }, selected = now == ch, trailing = formatClock(ch.start))
     }
 }
 
@@ -640,7 +656,7 @@ private val EpisodeCardHeight = 160.dp
 @Composable
 internal fun PlayerButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, big: Boolean = false, on: Boolean = false) {
     var focused by remember { mutableStateOf(false) }
-    val tip by animateFloatAsState(if (focused) 1f else 0f, label = "tip")
+    val tip by animateFloatAsState(if (focused) 1f else 0f, if (slowScreen()) snap() else spring(), label = "tip")
     val size = if (big) 54.dp else 44.dp
     Box(Modifier.size(if (big) 64.dp else 44.dp), contentAlignment = Alignment.Center) {
         Press(onClick, modifier.onFocusChanged { focused = it.hasFocus }, label = label, ring = false, grow = 1.06f) { f ->
@@ -673,8 +689,8 @@ private fun SeekBar(c: PlayerController, modifier: Modifier = Modifier) {
     var focused by remember { mutableStateOf(false) }
     val at = c.scrub
     val length = c.duration
-    val fraction = if (length > 0) ((at ?: c.position) / length).toFloat().coerceIn(0f, 1f) else 0f
-    val live by animateFloatAsState(if (focused) 1f else 0f, label = "timeline")
+    fun part(t: Double) = if (length > 0) (t / length).toFloat().coerceIn(0f, 1f) else 0f
+    val live by animateFloatAsState(if (focused) 1f else 0f, if (slowScreen()) snap() else spring(), label = "timeline")
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 48.dp)) {
         val barWidth = maxWidth
         androidx.compose.foundation.Canvas(
@@ -691,6 +707,8 @@ private fun SeekBar(c: PlayerController, modifier: Modifier = Modifier) {
                 }
                 .focusable(),
         ) {
+            // Read while drawing, so time passing only redraws the line.
+            val fraction = part(at ?: c.position)
             val h = (4 + 3 * live).dp.toPx()
             val top = (size.height - h) / 2
             fun x(t: Double) = (t / length).toFloat().coerceIn(0f, 1f) * size.width
@@ -712,7 +730,7 @@ private fun SeekBar(c: PlayerController, modifier: Modifier = Modifier) {
         if (at != null) {
             // Rides above the bar at the scrub point, kept on screen at the ends.
             val w = PreviewWidth
-            val x = (barWidth * fraction - w / 2).coerceIn(0.dp, (barWidth - w).coerceAtLeast(0.dp))
+            val x = (barWidth * part(at) - w / 2).coerceIn(0.dp, (barWidth - w).coerceAtLeast(0.dp))
             // Takes no height: it hangs above the bar.
             Box(Modifier.offset(x = x).height(0.dp).wrapContentHeight(Alignment.Bottom, unbounded = true)) {
                 ScrubPreview(c.thumbUrl(at), at, c.chapters.lastOrNull { it.start <= at + 0.01 }?.title.orEmpty(), Modifier.padding(bottom = 6.dp))

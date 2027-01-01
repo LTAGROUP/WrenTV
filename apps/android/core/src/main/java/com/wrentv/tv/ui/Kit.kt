@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -64,6 +65,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -89,6 +91,14 @@ import kotlinx.coroutines.android.awaitFrame
 
 /** The app's movement: quick to start, soft to land. */
 val WrenEasing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
+
+/**
+ * The TV is showing so few pictures a second (24, in a film) that a short
+ * movement is only a few jumps, and each one keeps the remote waiting. What
+ * answers the remote goes straight to where it ends up there.
+ */
+@Composable
+fun slowScreen(): Boolean = Client.isTv && (LocalView.current.display?.refreshRate ?: 60f) < 40f
 
 @Composable
 fun Words(
@@ -129,7 +139,7 @@ fun Press(
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.96f else if (focused && Client.isTv) grow else 1f, tween(170, easing = WrenEasing), label = "press")
+    val scale by animateFloatAsState(if (pressed) 0.96f else if (focused && Client.isTv) grow else 1f, if (slowScreen()) snap() else tween(170, easing = WrenEasing), label = "press")
     Box(
         modifier
             .scale(scale)

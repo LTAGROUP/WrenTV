@@ -294,6 +294,7 @@ final class PlayerModel {
         var busy = 0, away = 0
         while true {
             if Task.isCancelled || stopped { return }
+            let asked = ContinuousClock.now
             do {
                 resp = try await api.play(itemId, PlayRequest(fileId: fileId, audioIndex: audioIndex, caps: .current(), retry: retry, failedFileId: failed))
                 retry = nil
@@ -320,7 +321,8 @@ final class PlayerModel {
             // A streamed title is still being found: keep the user here and retry.
             if resp.status == "pending" {
                 phase = .pending(resp.message ?? "Finding a stream…")
-                try? await Task.sleep(for: .seconds(3))
+                // One the server already held for a while has the next source on its way.
+                try? await Task.sleep(for: max(.seconds(3) - (ContinuousClock.now - asked), .milliseconds(300)))
                 continue
             }
             break
@@ -797,6 +799,7 @@ final class PlayerModel {
         if wrong { subtitleNote = SubtitleNote(text: "Finding a better match…") }
         autoTask = Task { [weak self, api] in
             var misses = 0
+            var checks = 0
             var tried = wrong
             var got = try? await api.startAutoSubtitles(id, session: sid, language: lang, track: track, wrong: wrong)
             if got == nil {
@@ -815,14 +818,17 @@ final class PlayerModel {
                     if !tried { self.subtitleNote = SubtitleNote(text: track == nil ? "Finding \(name) subtitles…" : "Those didn’t load. Finding the best match online…") }
                 case "checking":
                     if let t = a.track, self.autoShown != t.index { await self.showAuto(t) }
-                    self.subtitleNote = SubtitleNote(text: "Checking they fit this version…")
+                    // They're showing, and a check can take minutes, so it isn't mentioned.
+                    checks += 1
+                    self.subtitleNote = checks <= 2 ? SubtitleNote(text: "\(name) subtitles are on", done: true, busy: false) : nil
                 case "retrying":
                     self.dropSide()
                     if !wrong { self.subtitleNote = SubtitleNote(text: "Those don’t line up. Trying another…") }
                     tried = true
+                    checks = 0
                 case "on":
                     if let t = a.track, self.autoShown != t.index { await self.showAuto(t) }
-                    self.subtitleNote = SubtitleNote(text: "\(name) subtitles are on", done: true, busy: false)
+                    self.subtitleNote = checks > 2 ? nil : SubtitleNote(text: "\(name) subtitles are on", done: true, busy: false)
                 case "none":
                     self.dropSide()
                     self.subtitleNote = SubtitleNote(text: a.message ?? "No subtitles were found.", busy: false)

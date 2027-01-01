@@ -82,6 +82,17 @@ data class SubtitleChoice(
 /** Seconds before an unmarked episode ends that the next-episode popup appears. */
 private const val UP_NEXT_LEAD = 30.0
 
+/** How long HDMI sound is given to come back: first a pause, then this many checks this far apart. */
+private const val AUDIO_SETTLE_MS = 1_500L
+private const val AUDIO_CHECKS = 14
+private const val AUDIO_CHECK_MS = 250L
+
+/** How many looks, a second apart, say that subtitles are on while they're still being checked. */
+private const val NOTE_CHECKS = 2
+
+/** Sound a TV box usually sends on undecoded, which needs the other end of the HDMI cable to be there. */
+private val HDMI_AUDIO = setOf("ac3", "eac3", "dts", "truehd")
+
 /**
  * Plays one title: asks the server how (direct file or HLS), drives
  * ExoPlayer, reports progress, offers intro and credit skips and moves on to
@@ -94,6 +105,8 @@ class PlayerController(
     target: PlayTarget,
     /** Outlives the screen, so the last progress report and session stop get sent. */
     private val appScope: CoroutineScope,
+    /** Matches the TV's refresh rate to a frame rate before anything plays, and says whether it had to switch. */
+    private val matchDisplay: (suspend (Float) -> Boolean)? = null,
 ) {
     sealed interface Phase {
         data object Loading : Phase
@@ -215,6 +228,9 @@ class PlayerController(
     private val viewer = downloads.viewer
     /** Audio codecs the server sent that didn't play here; they're converted to AAC instead. */
     private val failedAudio = mutableSetOf<String>()
+    /** Audio codecs already given their second try on this file (see [retryAudio]), and why the last one was given up. */
+    private val retriedAudio = mutableSetOf<String>()
+    private var audioProblem: String? = null
     /** Video codecs this device's decoders took on and then failed at (HEVC in 10-bit, often). */
     private val failedVideo = mutableSetOf<String>()
     /** Something the server had already converted didn't play either: it converts everything. */
@@ -312,7 +328,7 @@ class PlayerController(
                 // The TV took the format but its audio output didn't (passthrough that isn't really there).
                 val audioOutput = error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
-                if (audioOutput && fallBackFromAudio()) return
+                if (audioOutput && (retryAudio(reason(error)) || fallBackFromAudio(reason(error)))) return
                 if (fallBackFromDecoder(error)) return
                 failed(describe(error), error.message)
             }
@@ -385,9 +401,10 @@ class PlayerController(
         var away = 0
         while (true) {
             if (stopped) return
+            val askedAt = now()
             resp = try {
                 api.play(itemId, PlayRequest(fileId = fileId, audioIndex = audioIndex, caps = DeviceCaps.current(context, failedAudio, failedVideo, convertAll),
-                    retry = retry, failedFileId = failed)).also { retry = false; failed = null }
+                    retry = retry, failedFileId = failed, audioProblem = audioProblem)).also { retry = false; failed = null }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 val status = (e as? WrenTVException)?.status
@@ -411,7 +428,8 @@ class PlayerController(
             // A streamed title is still being found: wait here and ask again.
             if (resp.status == "pending") {
                 phase = Phase.Pending(resp.message ?: "Finding a stream…")
-                delay(3000)
+                // One the server already held for a while has the next source on its way.
+                delay((3_000 - (now() - askedAt)).coerceAtLeast(300))
                 continue
             }
             break
@@ -443,6 +461,12 @@ class PlayerController(
         markers = resp.markers ?: Markers()
         thumbs = resp.thumbs
         methodLabel = describe(resp)
+
+        // Switch the TV before the sound starts, not as it does.
+        val fps = resp.info?.video?.firstOrNull()?.frameRate?.toFloat() ?: 0f
+        if (fps > 0 && matchDisplay?.invoke(DisplayMode.normalize(fps)) == true) {
+            resp.decision?.audioCodec?.takeIf { it in HDMI_AUDIO }?.let { awaitAudio(it) }
+        }
 
         val item = MediaItem.Builder().setUri(api.absolute(path))
         if (resp.method != "direct") item.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -547,6 +571,7 @@ class PlayerController(
         autoJob = scope.launch {
             var tried = wrong
             var misses = 0
+            var checks = 0
             var a = ask { api.startAutoSubtitles(id, sid, lang, track, wrong) }
             if (a == null) {
                 // A server from before this: whatever the player shows stays.
@@ -564,16 +589,19 @@ class PlayerController(
                     }
                     "checking" -> {
                         now.track?.let(::showAuto)
-                        subtitleNote = SubtitleNote("Checking they fit this version…")
+                        // They're showing, and a check can take minutes, so it isn't mentioned.
+                        checks++
+                        subtitleNote = if (checks <= NOTE_CHECKS) SubtitleNote("$name subtitles are on", done = true, busy = false) else null
                     }
                     "retrying" -> {
                         dropSubtitle()
                         if (!wrong) subtitleNote = SubtitleNote("Those don’t line up. Trying another…")
                         tried = true
+                        checks = 0
                     }
                     "on" -> {
                         now.track?.let(::showAuto)
-                        subtitleNote = SubtitleNote("$name subtitles are on", done = true, busy = false)
+                        subtitleNote = if (checks > NOTE_CHECKS) null else SubtitleNote("$name subtitles are on", done = true, busy = false)
                     }
                     "none" -> {
                         dropSubtitle()
@@ -667,6 +695,7 @@ class PlayerController(
         audioIndex = null
         subtitleShift = 0.0
         failedVideo.clear()
+        retriedAudio.clear()
         convertAll = false
         val found = !subtitleIsAuto && (subtitleKey?.drop(1)?.toIntOrNull() ?: 0) >= ONLINE_SUBTITLE_INDEX
         // Off stays off, and one picked from online stays on.
@@ -940,7 +969,7 @@ class PlayerController(
         unfrozeAt = now
         unfreezes++
         android.util.Log.w("WrenAudio", "clock frozen at $spot ms (passthrough $passthrough), try $unfreezes")
-        if (unfreezes == 1) player.seekTo(spot) else if (!fallBackFromAudio()) restart()
+        if (unfreezes == 1) player.seekTo(spot) else if (!fallBackFromAudio("the audio clock froze twice")) restart()
     }
 
     fun seekTo(seconds: Double) {
@@ -1120,14 +1149,68 @@ class PlayerController(
         // Until the video shows up the tracks aren't known yet.
         if (tracks.groups.none { it.type == C.TRACK_TYPE_VIDEO }) return
         if (tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.isSupported }) return
-        fallBackFromAudio()
+        val why = "the audio output doesn't list this format"
+        if (!retryAudio(why)) fallBackFromAudio(why)
     }
 
-    private fun fallBackFromAudio(): Boolean {
-        val decision = response?.decision ?: return false
-        val codec = decision.audioCodec ?: return false
-        if ((decision.audioIndex ?: -1) < 0 || codec == "aac" || codec in failedAudio) return false
+    /** The codec being sent, if the server could convert it instead. */
+    private fun convertibleAudio(): String? {
+        val decision = response?.decision ?: return null
+        return decision.audioCodec?.takeIf { (decision.audioIndex ?: -1) >= 0 && it != "aac" && it !in failedAudio }
+    }
+
+    /**
+     * Waits for the audio output to take [codec]: HDMI sound goes away for a
+     * moment when the TV changes its refresh rate or turns HDR on. False when
+     * it still doesn't after a few seconds.
+     */
+    private suspend fun awaitAudio(codec: String): Boolean {
+        // What's reported can lag behind the switch, so the first answers don't count.
+        delay(AUDIO_SETTLE_MS)
+        repeat(AUDIO_CHECKS) {
+            if (codec in DeviceCaps.current(context).nativeAudio) return true
+            delay(AUDIO_CHECK_MS)
+        }
+        return false
+    }
+
+    /**
+     * The same stream once more, after the audio output has had time to come
+     * back. HDR turns on with the first picture, which can't be waited for
+     * beforehand, and takes the sound away just as it starts.
+     */
+    private fun retryAudio(why: String): Boolean {
+        if (isOffline || phase != Phase.Playing) return false
+        val codec = convertibleAudio() ?: return false
+        if (!retriedAudio.add(codec)) return false
+        android.util.Log.w("WrenAudio", "$codec didn't play ($why); trying once more")
+        dropRecovery()
+        val id = itemId
+        val sid = sessionId
+        val pos = spot
+        // Stopping keeps the media and the chosen tracks for preparing again.
+        player.stop()
+        phase = Phase.Loading
+        recoveryJob = scope.launch {
+            val back = awaitAudio(codec)
+            if (stopped || id != itemId || sid != sessionId) return@launch
+            if (!back) {
+                fallBackFromAudio("$why, and the output didn't come back")
+                return@launch
+            }
+            startedAt = pos
+            player.seekTo((pos * 1000).toLong())
+            player.prepare()
+            phase = Phase.Playing
+        }
+        return true
+    }
+
+    private fun fallBackFromAudio(why: String): Boolean {
+        val codec = convertibleAudio() ?: return false
         failedAudio += codec
+        audioProblem = "$codec: $why" + if (codec in retriedAudio) " (tried twice)" else ""
+        android.util.Log.w("WrenAudio", "asking for AAC; $audioProblem")
         restart()
         return true
     }
@@ -1142,7 +1225,7 @@ class PlayerController(
         val e = error as? ExoPlaybackException ?: return false
         if (e.type != ExoPlaybackException.TYPE_RENDERER || error.errorCode !in DECODER_ERRORS) return false
         val mime = e.rendererFormat?.sampleMimeType
-        if (MimeTypes.isAudio(mime) && fallBackFromAudio()) return true
+        if (MimeTypes.isAudio(mime) && fallBackFromAudio(reason(error))) return true
         if (response?.decision?.method == "transcode") return false
         val video = DeviceCaps.videoCodec(mime)
         // The server converts to H.264, so ruling that out says nothing new.
@@ -1157,6 +1240,10 @@ class PlayerController(
         restart()
         return true
     }
+
+    /** What went wrong in the player's own words, with the cause, which says more. */
+    private fun reason(error: PlaybackException): String =
+        listOfNotNull(error.errorCodeName, error.cause?.let { it.message ?: it.javaClass.simpleName }).joinToString(": ")
 
     /** ExoPlayer's own messages mean nothing to someone on the couch; the details are in the log. */
     private fun describe(error: PlaybackException): String = when (error.errorCode) {
@@ -1351,6 +1438,7 @@ class PlayerController(
         fromStart = false
         fileId = null
         versions = emptyList()
+        retriedAudio.clear()
         audioIndex = null
         subtitleChosen = false
         subtitleKey = null

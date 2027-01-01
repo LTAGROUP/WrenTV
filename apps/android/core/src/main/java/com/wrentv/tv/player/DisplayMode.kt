@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.view.Display
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -32,6 +34,22 @@ object DisplayMode {
         if (multiple(current.refreshRate) && current.refreshRate >= best.refreshRate - 0.5f) return null
         return best.takeIf { it.modeId != current.modeId }
     }
+
+    /**
+     * Switches to the mode matching [fps] and waits until the display is in it.
+     * HDMI sound drops out during the switch, and Dolby or DTS started then is
+     * refused. True when there was a switch: the sound may need a moment more.
+     */
+    suspend fun match(context: Context, fps: Float): Boolean {
+        val display = context.findActivity()?.display ?: return false
+        val wanted = (if (fps > 0) pick(display, fps) else null) ?: return false
+        apply(context, fps)
+        // A TV may turn the mode down, so don't wait for it forever.
+        withTimeoutOrNull(SWITCH_LIMIT_MS) { while (display.mode.modeId != wanted.modeId) delay(50) }
+        return true
+    }
+
+    private const val SWITCH_LIMIT_MS = 3_000L
 
     /** Asks for the mode matching [fps]; 0 or less goes back to the system's choice. */
     fun apply(context: Context, fps: Float) {

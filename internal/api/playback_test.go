@@ -636,3 +636,22 @@ func TestUnreachableSourceGivesWayToAnotherVersion(t *testing.T) {
 		t.Fatalf("the unreachable stream: %+v %v", got, err)
 	}
 }
+
+// Why a device couldn't play the original sound is kept with the play, but
+// only when it is about the sound being converted.
+func TestAudioProblemIsRecorded(t *testing.T) {
+	info := &media.Info{Audio: []media.Stream{{Codec: "truehd"}, {Codec: "dts", TypeIdx: 1}}}
+	why := "truehd: ERROR_CODE_AUDIO_TRACK_INIT_FAILED (tried twice)"
+	if !aboutAudio(why, info, 0) || aboutAudio(why, info, 1) || aboutAudio("", info, 0) || aboutAudio(why, info, -1) {
+		t.Fatal("matched the wrong track")
+	}
+
+	o := newPlayHarness(t)
+	it := o.movie("Loud", "")
+	body := map[string]any{"audioProblem": "aac: refused", "caps": map[string]any{"engines": []string{"avplayer"}, "forceTranscode": true,
+		"nativeVideo": []string{"h264"}, "nativeAudio": []string{"ac3"}}}
+	o.want(200, o.viewer, "POST", "/api/items/"+it.ID+"/play", body)
+	if a := o.one(it); !strings.Contains(a.Reasons, "aac: refused") || a.Outcome != outPlaying {
+		t.Fatalf("attempt: %+v", a)
+	}
+}
