@@ -836,6 +836,8 @@ public sealed class VersionsResponse
 {
     public List<MediaVersion>? Versions { get; set; }
     public bool? Looking { get; set; }
+    /// The skippable parts of what's playing, by file: they can be known better than when it started.
+    public Dictionary<string, Markers>? Markers { get; set; }
 }
 
 public sealed class MediaVersion

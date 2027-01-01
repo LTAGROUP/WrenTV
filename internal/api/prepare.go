@@ -170,6 +170,12 @@ func (s *Server) prepareNext(ctx context.Context, it *db.Item, u *db.User, devic
 		select {
 		case <-s.prepare(f, caps):
 		case <-ctx.Done():
+			return
+		}
+		// The others may say where the intro is when this one doesn't, and
+		// their lengths tell whether this one is right.
+		if f.StreamID != "" {
+			s.probeStreams(ctx, files)
 		}
 	})
 }

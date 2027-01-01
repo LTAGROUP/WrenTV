@@ -119,7 +119,8 @@ func versionViews(files []*db.MediaFile) []versionView {
 
 // handleVersions lists an item's versions as the player offers them. A
 // streamed title's lookup goes on after play starts, so players ask again
-// while "looking" is true, and when their picker opens.
+// while "looking" is true, and when their picker opens. "markers" are the
+// skippable parts of what the viewer is playing, by file.
 func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request) {
 	it, ok := s.itemFor(r)
 	if !ok || (it.Kind != "movie" && it.Kind != "episode") {
@@ -133,8 +134,10 @@ func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request) {
 	}
 	u := principal(r).User
 	files = s.shownVersions(r.Context(), u.ID, deviceID(r, u.AccountKey()), it, files)
-	looking := checking || s.Streaming != nil && s.Streaming.Looking(it.ID)
-	writeJSON(w, 200, map[string]any{"versions": versionViews(files), "looking": looking})
+	markers := s.playingMarkers(r.Context(), u.ID, it)
+	// Asked after that, which can start the reading.
+	looking := checking || s.Streaming != nil && s.Streaming.Looking(it.ID) || readingOthers(it.ID)
+	writeJSON(w, 200, map[string]any{"versions": versionViews(files), "looking": looking, "markers": markers})
 }
 
 // handlePlay picks a file, decides how the client should play it and opens a session.
@@ -621,7 +624,7 @@ func preferDirect(dec media.Decision, info *media.Info, caps media.ClientCaps) m
 }
 
 // markersFor combines chapter-named markers with fingerprint results, then
-// community timestamps for whatever is still missing; earlier sources win
+// the chapters of the item's other streams, then community timestamps for whatever is still missing; earlier sources win
 // where several exist.
 func (s *Server) markersFor(ctx context.Context, it *db.Item, f *db.MediaFile, info *media.Info) media.Markers {
 	m := media.MarkersFromChapters(info.Chapters, info.Duration)
@@ -640,6 +643,29 @@ func (s *Server) markersFor(ctx context.Context, it *db.Item, f *db.MediaFile, i
 		}
 		if used {
 			m.Source = joinSource(m.Source, "fingerprint")
+		}
+	}
+	if complete() {
+		return m
+	}
+	if f.StreamID != "" && it.Kind == "episode" {
+		if files, err := s.playableFiles(ctx, it); err == nil {
+			sm, used := siblingMarkers(files, f.ID, info.Duration), false
+			if m.Recap == nil && sm.Recap != nil {
+				m.Recap, used = sm.Recap, true
+			}
+			if m.Intro == nil && sm.Intro != nil {
+				m.Intro, used = sm.Intro, true
+			}
+			if m.Credits == nil && sm.Credits != nil {
+				m.Credits, used = sm.Credits, true
+			}
+			if used {
+				m.Source = joinSource(m.Source, "other streams")
+			}
+			if m.Intro == nil {
+				s.readOthers(it, files)
+			}
 		}
 	}
 	if complete() {

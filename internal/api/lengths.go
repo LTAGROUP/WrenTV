@@ -76,35 +76,7 @@ func offLength(length, agreed float64) bool {
 // the streams dropped.
 func (s *Server) checkLengths(ctx context.Context, it *db.Item, files []*db.MediaFile, probe bool) map[string]bool {
 	if probe {
-		var wg sync.WaitGroup
-		slots := make(chan struct{}, 3)
-		for _, f := range files {
-			if f.StreamID == "" || fileLength(f) > 0 {
-				continue
-			}
-			st, err := s.DB.GetStream(ctx, f.StreamID)
-			if err != nil || !s.Streaming.Probeable(st) {
-				continue
-			}
-			wg.Add(1)
-			go func(f *db.MediaFile) {
-				defer wg.Done()
-				defer safe.Recover("length probe")
-				slots <- struct{}{}
-				defer func() { <-slots }()
-				pctx, cancel := context.WithTimeout(ctx, time.Minute)
-				defer cancel()
-				src, err := s.openSource(pctx, f)
-				if err != nil {
-					return
-				}
-				defer src.Close()
-				if _, err := s.ensureProbe(pctx, f, src); err != nil {
-					slog.Debug("length probe", "file", f.ID, "err", err)
-				}
-			}(f)
-		}
-		wg.Wait()
+		s.probeStreams(ctx, files)
 	}
 	lengths := make([]float64, len(files))
 	var votes []float64
@@ -129,6 +101,40 @@ func (s *Server) checkLengths(ctx context.Context, it *db.Item, files []*db.Medi
 		}
 	}
 	return dropped
+}
+
+// probeStreams reads what the streams among files that weren't measured yet
+// hold, those that can be read for free.
+func (s *Server) probeStreams(ctx context.Context, files []*db.MediaFile) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 3)
+	for _, f := range files {
+		if f.StreamID == "" || fileLength(f) > 0 {
+			continue
+		}
+		st, err := s.DB.GetStream(ctx, f.StreamID)
+		if err != nil || !s.Streaming.Probeable(st) {
+			continue
+		}
+		wg.Add(1)
+		go func(f *db.MediaFile) {
+			defer wg.Done()
+			defer safe.Recover("length probe")
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			pctx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			src, err := s.openSource(pctx, f)
+			if err != nil {
+				return
+			}
+			defer src.Close()
+			if _, err := s.ensureProbe(pctx, f, src); err != nil {
+				slog.Debug("length probe", "file", f.ID, "err", err)
+			}
+		}(f)
+	}
+	wg.Wait()
 }
 
 func clock(sec float64) string {

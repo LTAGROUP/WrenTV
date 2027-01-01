@@ -365,6 +365,7 @@ final class PlayerModel {
             for _ in 0..<15 {
                 guard let self, !Task.isCancelled, let r = try? await self.api.versions(id), id == self.itemId else { return }
                 if let v = r.versions, !v.isEmpty { self.versions = v }
+                if let f = self.fileId, let m = r.markers?[f] { self.markers = m }
                 if r.looking != true { return }
                 try? await Task.sleep(for: .seconds(20))
             }

@@ -835,6 +835,7 @@ class PlayerController(
                 val r = runCatching { api?.versions(id) }.getOrNull() ?: return@launch
                 if (id != itemId) return@launch
                 if (r.versions.isNotEmpty()) versions = r.versions
+                r.markers?.get(response?.fileId)?.let { markers = it }
                 if (!r.looking) return@launch
                 delay(20_000)
             }

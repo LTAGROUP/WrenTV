@@ -960,6 +960,8 @@ struct OnlineSubtitleSearch: Codable {
 struct VersionsResponse: Codable {
     var versions: [MediaVersion]?
     var looking: Bool?
+    /// The skippable parts of what's playing, by file: they can be known better than when it started.
+    var markers: [String: Markers]?
 }
 
 struct MediaVersion: Codable, Hashable, Identifiable {

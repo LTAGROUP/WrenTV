@@ -503,6 +503,7 @@ public sealed class PlayerModel
             {
                 if (await Quiet(api.Versions(id)) is not { } r || ct.IsCancellationRequested) return;
                 if (r.Versions is { Count: > 0 } v) { Versions = v; Changed?.Invoke(); }
+                if (FileId is { } f && r.Markers?.GetValueOrDefault(f) is { } m) { Markers = m; Changed?.Invoke(); }
                 if (r.Looking != true || !await Wait(20, ct)) return;
             }
         });

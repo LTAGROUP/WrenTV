@@ -36,6 +36,22 @@ type warmups struct {
 
 var warms = warmups{m: map[string]*warmup{}}
 
+// busy reports whether an item is being warmed, its other streams read too.
+func (ws *warmups) busy(itemID string) bool {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	w := ws.m[itemID]
+	if w == nil {
+		return false
+	}
+	select {
+	case <-w.done:
+		return false
+	default:
+		return true
+	}
+}
+
 // forget lets an item be warmed again at once.
 func (ws *warmups) forget(itemID string) {
 	ws.mu.Lock()

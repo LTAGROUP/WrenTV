@@ -319,6 +319,9 @@ class Player {
       const had = new Set((this.res.versions || []).map((v) => v.id));
       for (const v of d.versions || []) if (had.size && !had.has(v.id)) (this.fresh ||= new Set()).add(v.id);
       this.res.versions = d.versions || [];
+      // Where the intro is can be known better than when it started.
+      const m = d.markers?.[this.fileId];
+      if (m) { this.markers = this.res.markers = m; this.drawMarks(); }
       return d.looking;
     } catch { return false; }
   }

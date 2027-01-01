@@ -12,7 +12,7 @@ type Range struct {
 }
 
 // Markers are the skippable parts of a file. Source says where they came
-// from: "chapters", "fingerprint" or "community". Recap ("previously on")
+// from: "chapters", "fingerprint", "other streams" or "community". Recap ("previously on")
 // is separate from the intro, which can come before or after it.
 type Markers struct {
 	Recap   *Range `json:"recap,omitempty"`
