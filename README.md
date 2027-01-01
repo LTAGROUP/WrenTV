@@ -15,7 +15,7 @@ Wren TV accounts for Plex-style sharing and automatic remote access. Open source
 | **Browse everything** | **Live TV** |
 | ![Every TV show, by genre and popularity](docs/screenshots/shows.webp) | ![Live TV with a channel guide](docs/screenshots/live-tv.webp) |
 
-<sub>The Mac app. iPhone and iPad are getting the same design next, then the other apps.</sub>
+<sub>The Mac app. The other apps and the web player have the same design.</sub>
 
 ## Highlights
 
@@ -29,9 +29,9 @@ Wren TV accounts for Plex-style sharing and automatic remote access. Open source
 - **No account required.** Local accounts work with no internet and no outside service. Wren TV accounts are an
   optional extra (sharing by email, signing in a TV with a QR code, remote HTTPS without a domain).
 - **Apps for every screen.** Web, iPhone/iPad, Apple TV, Android, Android TV, macOS and Windows, with offline
-  downloads on phones, tablets and the Mac.
+  downloads on phones, tablets, the Mac and Windows.
 - **Profiles.** Everyone sharing an account gets their own history, watchlist, trackers and downloads, with a monster
-  for a face. Add a PIN, or make a kids' profile with a highest rating. On the Mac now, with iPhone and iPad next.
+  for a face. Add a PIN, or make a kids' profile with a highest rating. In every app and the web player.
 - **Live TV.** Add an M3U playlist, an Xtream login or a Stremio addon for a channel guide, favorites, and what's on now.
 - **Fast scans.** New episodes show up in seconds, and metadata fills in while you browse.
 - **Bring your own accounts.** Connect your own Usenet or debrid account (TorBox, AllDebrid or Real-Debrid) to play
@@ -124,9 +124,9 @@ Unit files: `deploy/systemd/wrentv.service`, `deploy/launchd/com.wrentv.server.p
 |---|---|
 | Web | Built into the server at `http://<server>:32500/watch` |
 | macOS | [WrenTV-macOS.dmg](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-macOS.dmg) (updates itself) |
-| Windows | [WrenTV-Windows-Setup.exe](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-Windows-Setup.exe) |
-| Android | [WrenTV-Android.apk](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-Android.apk) |
-| Android TV / Google TV | [WrenTV-AndroidTV.apk](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-AndroidTV.apk) |
+| Windows | [WrenTV-Windows-Setup.exe](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-Windows-Setup.exe) (updates itself from 1.8.5) |
+| Android | [WrenTV-Android.apk](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-Android.apk) (updates itself from 1.8.5) |
+| Android TV / Google TV | [WrenTV-AndroidTV.apk](https://github.com/LTAGROUP/WrenTV/releases/latest/download/WrenTV-AndroidTV.apk) (updates itself from 1.8.5) |
 | iPhone, iPad | [App Store](https://apps.apple.com/app/wren-tv/id6823729653) |
 | Apple TV | [TestFlight beta](https://testflight.apple.com/join/VzW2XUBM) |
 
@@ -153,8 +153,8 @@ Several people can share one account, each with their own profile. Profiles need
 - **Kids' profiles** only show titles up to a rating you choose. Unrated titles, Live TV and Settings are hidden.
 - **Stream and download limits** are shared by everyone on the account.
 
-The Mac app has profiles now, and iPhone and iPad get them in their next App Store update. The other apps always
-open the main profile for now, so PINs and kids' limits don't apply there yet.
+Every app has profiles, and so does the web player. Older versions always open the main profile, so PINs and kids'
+limits don't apply there: update the apps on every device a child uses.
 
 ### First run from the command line
 
@@ -207,6 +207,7 @@ streaming:
   prefetch: true               # find the rest of the season in the background
   lookup_on_open: true         # start finding streams when a details page opens
   mode: stream                 # stream | download (also save what's watched as files)
+  download_while_playing: false # start server downloads while people watch
   movie_library: ""            # where downloads go (library ids)
   show_library: ""
   download_quality: 2160p
@@ -266,6 +267,9 @@ Everyone who may stream (on by default, set per user) then sees two extra librar
 - A file for the same movie or episode in a regular library takes precedence, and the streamed copy is hidden.
 - Download mode (or **Download to server** on a title) saves streamed titles into the libraries you pick, named
   `Title (Year) {tmdb-ID}/…`. A disk quota and a free-space floor stop downloads before the disk fills.
+  Downloads wait until nobody is watching, unless you turn on **Download while people are watching** under **Cache**.
+  Damaged Usenet posts are repaired with their PAR2 files.
+- A source gets 10 seconds to start. If it's slow or gone, another one plays.
 
 Upgrading from a version with torrent support removes the torrent engine and its `/api/torrents` and
 `/api/integration/torrents` endpoints, and deletes torrent-backed items. A Real-Debrid key from the old

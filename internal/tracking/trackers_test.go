@@ -104,7 +104,7 @@ func TestMDBList(t *testing.T) {
 		"POST /oauth/token/":                `{"access_token":"tok","refresh_token":"rt","expires_in":2592000}`,
 		"GET /user":                         `{"user_id":77,"username":"sam"}`,
 		"GET /sync/watched":                 `{"movies":[{"id":949,"tmdb":949,"last_watched_at":"2024-01-02T03:04:05Z"},{"tmdb":5,"last_watched_at":"2024-01-01T00:00:00Z"}],"shows":[{"tmdb":95396,"last_watched_at":"2024-02-01T00:00:00Z","inprogress":true}],"episodes":[{"tmdb":1,"season":1,"episode":2,"show":95396,"last_watched_at":"2024-02-01T00:00:00Z"}],"pagination":{"next_cursor":null}}`,
-		"GET /sync/playback":                `[{"progress":40,"paused_at":"2024-03-01T00:00:00Z","type":"episode","episode":{"season":1,"number":3},"show":{"title":"Severance","ids":{"tmdb":95396}}}]`,
+		"GET /sync/playback":                `[{"progress":"40.00","paused_at":"2024-03-01T00:00:00Z","type":"episode","episode":{"season":1,"number":3},"show":{"title":"Severance","ids":{"tmdb":95396}}}]`,
 		"GET /watchlist/items":              `{"movies":[{"id":949,"rank":1,"title":"Heat","imdb_id":"tt0113277","release_year":1995}],"shows":[]}`,
 		"GET /lists/user":                   `[{"id":12,"name":"Noir","slug":"noir","items":2}]`,
 		"GET /lists/12/items":               `{"movies":[{"id":1,"rank":2,"title":"B"}],"shows":[{"id":2,"rank":1,"title":"A"}]}`,

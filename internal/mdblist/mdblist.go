@@ -263,9 +263,27 @@ func (c *Client) pages(ctx context.Context, access, path string, q url.Values, t
 	return nil
 }
 
+// Percent is a percentage, which MDBList sends as text ("41.50") in some
+// answers and as a number in others.
+type Percent float64
+
+func (p *Percent) UnmarshalJSON(b []byte) error {
+	t := strings.TrimSpace(strings.Trim(string(b), `"`))
+	if t == "" || t == "null" {
+		*p = 0
+		return nil
+	}
+	f, err := strconv.ParseFloat(t, 64)
+	if err != nil {
+		return fmt.Errorf("mdblist progress %s: %w", b, err)
+	}
+	*p = Percent(f)
+	return nil
+}
+
 // Playback is a session someone paused partway: progress is a percentage.
 type Playback struct {
-	Progress float64 `json:"progress"`
+	Progress Percent `json:"progress"`
 	PausedAt string  `json:"paused_at"`
 	Updated  string  `json:"updated_at"`
 	Movie    *Media  `json:"movie"`

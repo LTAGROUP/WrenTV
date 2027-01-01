@@ -122,7 +122,7 @@ func (t mdblistTracker) paused(ctx context.Context, call caller) ([]pausedTitle,
 		if at == "" {
 			at = pb.Updated
 		}
-		p := pausedTitle{percent: pb.Progress, at: when(at)}
+		p := pausedTitle{percent: float64(pb.Progress), at: when(at)}
 		show := pb.Show
 		if show == nil && pb.Episode != nil {
 			show = pb.Episode.Show
