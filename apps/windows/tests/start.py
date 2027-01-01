@@ -8,6 +8,8 @@ B = 'http://127.0.0.1:32710'
 MEDIA = os.path.join(W, 'media')
 YEAR = dt.date.today().year
 MOVIES = [('Harbor Lights', -90), ('The Long Field', -2600), ('Paper Moons', -1200), ('Winter Signal', -60), ('A Quiet Arithmetic', -700), ('Last Train to Elm', -30), ('Copperline', -45), ('The Cartographer', -400)]
+# More, so that the watchlist is long enough for its grid.
+MORE = [('Gull Point', -3100), ('The Ninth Bell', -2200), ('Small Hours', -1500), ('Ember and Salt', -950), ('An Honest Map', -820), ('Driftwood', -300)]
 SHOWS = [('Night Ferry', 6), ('Quiet Orbit', 6), ('Salt Road', 4), ('The Glass Orchard', 4)]
 os.makedirs(W, exist_ok=True)
 
@@ -33,10 +35,10 @@ def video(path, seconds, size, everything):
 
 big, small = os.path.join(W, 'big.mkv'), os.path.join(W, 'small.mkv')
 if not os.path.exists(small): video(big, 240, '1920x1080', True); video(small, 240, '1280x720', True)
-for n, days in MOVIES:
+for n, days in MOVIES + MORE:
     name = f'{n} ({(dt.date.today() + dt.timedelta(days=days)).year})'
     d = os.path.join(MEDIA, 'Movies', name); os.makedirs(d, exist_ok=True)
-    shutil.copy(big, os.path.join(d, name + ' - 1080p.mkv'))
+    shutil.copy(small if (n, days) in MORE else big, os.path.join(d, name + ' - 1080p.mkv'))
     if n in ('Harbor Lights', 'Copperline'): shutil.copy(small, os.path.join(d, name + ' - 720p.mkv'))
 for n, eps in SHOWS:
     for s in (1, 2):
@@ -69,7 +71,7 @@ L = c('GET', '/api/libraries', None, t)
 for l in L: tried('POST', f"/api/libraries/{l['id']}/scan", {}, t)
 for _ in range(40):
     time.sleep(1.5); L = c('GET', '/api/libraries', None, t)
-    if all((l.get('itemCount') or 0) >= (8 if l['type'] == 'movies' else 4) for l in L): break
+    if all((l.get('itemCount') or 0) >= (len(MOVIES + MORE) if l['type'] == 'movies' else 4) for l in L): break
 print([(l['name'], l.get('itemCount')) for l in L])
 time.sleep(6)
 I = {i.get('title') or i.get('name'): i for l in L for i in items(c('GET', f"/api/libraries/{l['id']}/items?limit=50", None, t))}
@@ -78,7 +80,8 @@ for n, f in [('Last Train to Elm', .67), ('Copperline', .21)]: tried('POST', f"/
 s = items(c('GET', f"/api/items/{I['Night Ferry']['id']}/children", None, t))
 e = items(c('GET', f"/api/items/{s[0]['id']}/children", None, t))
 tried('POST', f"/api/items/{e[1]['id']}/progress", {'position': 60, 'duration': 240, 'state': 'paused'}, t)
-for n in ['Paper Moons', 'The Cartographer', 'Salt Road', 'Winter Signal']: tried('PUT', f"/api/items/{I[n]['id']}/watchlist", {}, t)
+for n in ['Salt Road'] + [n for n, _ in MORE + MOVIES]: tried('PUT', f"/api/items/{I[n]['id']}/watchlist", {}, t)
+tried('POST', f"/api/items/{I['Driftwood']['id']}/watched", {'watched': True}, t)
 for name, m in [('Rainy Sunday', ['Paper Moons', 'The Long Field', 'A Quiet Arithmetic']), ('By the Water', ['Harbor Lights', 'Winter Signal'])]: tried('POST', '/api/collections', {'name': name, 'itemIds': [I[x]['id'] for x in m]}, t)
 main = c('GET', '/api/me/profiles', None, t)['profiles'][0]
 tried('PATCH', '/api/me/profiles/' + main['id'], {'name': 'Robin', 'avatar': 'fuzz'}, t)

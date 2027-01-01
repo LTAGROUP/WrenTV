@@ -1,6 +1,6 @@
 # Opens the Windows app, clicks through it and takes a picture of each step.
 #   python drive.py <WrenTV.exe> <pictures folder> <part: pages | player | styles | live | rest | update>
-import ctypes, os, subprocess, sys, time, traceback
+import ctypes, os, re, subprocess, sys, time, traceback
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 from PIL import ImageGrab
 from pywinauto import Application, keyboard
@@ -85,16 +85,12 @@ def in_view(name):
     print(f'{name}: {b} in {w}')
     if b is None or b.bottom > w.bottom - 10: raise AssertionError(f'{name} is off the screen: {b} in {w}')
 
-def edges(when, short=False):
+def edges(when):
     '''Full screen leaves nothing of its own around the picture.'''
     im = ImageGrab.grab().convert('RGB'); w, h = im.size
     at = {'left': [im.getpixel((x, h // 3)) for x in range(3)], 'right': [im.getpixel((w - 1 - x, h // 3)) for x in range(3)], 'top': [im.getpixel((w // 3, y)) for y in range(3)], 'bottom': [im.getpixel((w // 3, h - 1 - y)) for y in range(3)]}
     import win32gui
     print(f'{when}: window {win32gui.GetWindowRect(win.handle)} client {win32gui.GetClientRect(win.handle)} from {win32gui.ClientToScreen(win.handle, (0, 0))} style {win32gui.GetWindowLong(win.handle, -16) & 0xffffffff:08x}', at)
-    # One row short on purpose: a film of the screen's shape has lines at its sides then.
-    if short:
-        for k in ('left', 'right', 'bottom'): del at[k]
-        if min(im.getpixel((w // 2 + 200, h - 20))) > 200: raise AssertionError('the taskbar is over the player')
     dark = [k for k, v in at.items() if sum(v[0]) < 30 and sum(v[2]) > 60]
     if dark: raise AssertionError(f'a black line at the {dark}')
 def styles():
@@ -107,7 +103,6 @@ def styles():
     step('back', lambda: click('Subtitle style'), 0); shot('back-later', .7)
     key('{ESC}')
     step('full', lambda: (key('f'), time.sleep(4.5), edges('full')), 0)
-    for i in (2, 3, 4, 5, 1): step(f'full-way-{i}', lambda: (key('{F8}'), wake(), time.sleep(1), edges(f'way {i}', i == 4)), 0)
     key('f'); time.sleep(1.5); size(1900, 780)
     step('wide', lambda: time.sleep(4.5), 0)
     step('wide-fill', lambda: (key('z'), time.sleep(4.5)), 0)
@@ -134,8 +129,37 @@ def pages():
     step('settings-down', lambda: wheel(-10))
     step('search', lambda: (wheel(30), click('Search'), time.sleep(.3), keyboard.send_keys('paper')), 3)
 
+def words(): return [e.element_info.name for e in win.descendants(control_type='Text')]
+def says(t):
+    for _ in range(15):
+        if any(t == w for w in words()): return
+        time.sleep(.3)
+    raise AssertionError(f'{t!r} is not on show: {words()[:25]}')
+def cards(): return [n for n, b in seen(('ListItem',))]
+def watchlist():
+    '''The grid that a long row leads to. 14 movies, one of them watched, 6 under 90 minutes.'''
+    step('watchlist-all', lambda: (click('All Movies'), time.sleep(3), says('13 movies')))
+    step('watchlist-watched', lambda: (click('Hide watched'), says('14 movies')))
+    step('watchlist-length-menu', lambda: click('Any length'), .6)
+    step('watchlist-length', lambda: (click('Under 90 min'), says('6 of 14 movies')))
+    step('watchlist-any', lambda: (click('Under 90 min'), time.sleep(.6), click('Any length'), says('14 movies')))
+    step('watchlist-genres', lambda: click('All genres'), .6)
+    def title():
+        key('{ESC}'); click('Newest added'); time.sleep(.6); click('Title'); time.sleep(1.5)
+        got = [n.split(',')[0] for n in cards()]; bare = lambda n: re.sub('^(the|a|an) ', '', n.lower())
+        print('in order:', got)
+        if len(got) < 5 or got != sorted(got, key=bare): raise AssertionError(f'not in order: {got}')
+    step('watchlist-title', title)
+    step('watchlist-find', lambda: (click('Filter'), keyboard.send_keys('moons'), says('1 of 14 movies')))
+    step('watchlist-none', lambda: (keyboard.send_keys('zz'), says('Nothing matches')))
+    step('watchlist-find-again', lambda: (keyboard.send_keys('{BACKSPACE 7}'), says('14 movies')))
+    step('watchlist-pick', lambda: (click('Pick for me'), time.sleep(3), in_view('Play')))
+    step('watchlist-back', lambda: (key('{ESC}'), says('14 movies')), 1)
+    step('watchlist-page', lambda: (key('{ESC}'), time.sleep(2), find('All Movies')), 1)
+
 def rest():
     for n in ('Calendar', 'Collections', 'Watchlist'): step(n.lower(), lambda n=n: click(n), 3)
+    watchlist()
     step('downloads', lambda: (click('Account'), time.sleep(.6), click('Downloads')), 2)
     step('menu', lambda: (click('Home'), time.sleep(3), click('Copperline', button='right')))
     step('small', lambda: (key('{ESC}'), win.restore(), time.sleep(.5), ctypes.windll.user32.MoveWindow(win.handle, 0, 0, 900, 640, True)), 2)

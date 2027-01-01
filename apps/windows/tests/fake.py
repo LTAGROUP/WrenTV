@@ -14,7 +14,8 @@ def gen(i): return [{'id':a,'name':b} for a,b in (G[i%5],G[(i+2)%5])]
 T=dt.date.today()
 # name, weekday offset, episodes per week, start offset days, season length
 SHOWS=[('Night Ferry',0,1,-21,8),('Quiet Orbit',1,1,1,10),('Salt Road',2,1,-54,9),('The Glass Orchard',3,2,-10,12),('Northbound',4,1,4,6),('Paper Kingdom',5,1,-30,8),('Low Tide',1,1,-20,10),('The Understudy',5,3,-9,24)]
-MOVIES=[('Harbor Lights',-90),('The Long Field',-2600),('Paper Moons',-1200),('Winter Signal',-60),('A Quiet Arithmetic',-700),('Last Train to Elm',-30),('Copperline',-45),('The Cartographer',-400)]
+MOVIES=[('Harbor Lights',-90),('The Long Field',-2600),('Paper Moons',-1200),('Winter Signal',-60),('A Quiet Arithmetic',-700),('Last Train to Elm',-30),('Copperline',-45),('The Cartographer',-400)]\
+  +[('Gull Point',-3100),('The Ninth Bell',-2200),('Small Hours',-1500),('Ember and Salt',-950),('An Honest Map',-820),('Driftwood',-300)]
 EPN=['Pilot','Undertow','The Long Way Round','Static','What the River Kept','Open Water','A Small Fire','Homecoming','Second Sun','The Lighthouse','Crossing','Departures']
 def show(i):
     n=SHOWS[i][0]; return {'id':100+i,'name':n,'original_name':n,'overview':f'{n} follows a small crew whose quiet work turns into something much larger than any of them planned.','first_air_date':str(T-dt.timedelta(days=700)),'poster_path':f'/p{i+8}.jpg','backdrop_path':f'/b{i+8}.jpg','vote_average':7.1+i/10,'popularity':90-i,'vote_count':900,'media_type':'tv','genre_ids':[g['id'] for g in gen(i)],'credits':credits(i),'aggregate_credits':{'cast':[]},'genres':gen(i),'episode_run_time':[48],'status':'Returning Series','seasons':[{'season_number':s,'name':f'Season {s}','overview':'','poster_path':f'/p{i+8}.jpg','air_date':eps(i,s)[0]['air_date']} for s in (1,2)],'last_episode_to_air':{'season_number':2},'next_episode_to_air':{'season_number':2,'air_date':str(T+dt.timedelta(days=2))},'external_ids':{'imdb_id':f'tt90000{i}'},'content_ratings':{'results':[{'iso_3166_1':'US','rating':'TV-14'}]},'images':{'logos':[{'file_path':f'/l{i+8}.png','iso_639_1':'en','vote_average':8,'width':1000,'height':400}]}}
@@ -22,18 +23,19 @@ def eps(i,s):
     _,_,per,off,ln=SHOWS[i]; start=T+dt.timedelta(days=off-(400 if s==1 else 0)); 
     return [{'episode_number':k+1,'season_number':s,'name':EPN[k%12],'overview':'An old debt surfaces, and the crew has one night to settle it before the harbor closes.','air_date':str(start+dt.timedelta(days=7*(k//per)+(k%per))),'still_path':f'/b{(i*3+k*5)%16}.jpg','runtime':48,'vote_average':7.4} for k in range(ln)]
 def movie(i):
-    n,o=MOVIES[i]; d=str(T+dt.timedelta(days=o)); return {'id':500+i,'title':n,'original_title':n,'overview':f'{n} is the story of one decision and the many people who have to live with it.','tagline':'','release_date':d,'runtime':104+i*3,'poster_path':f'/p{i}.jpg','backdrop_path':f'/b{i}.jpg','vote_average':6.8+i/10,'popularity':80-i,'vote_count':800,'media_type':'movie','genre_ids':[g['id'] for g in gen(i)],'imdb_id':f'tt80000{i}','credits':credits(i),'genres':gen(i),'release_dates':{'results':[{'iso_3166_1':'US','release_dates':[{'certification':'PG-13','type':4,'release_date':d+'T00:00:00.000Z'}]}]},'images':{'logos':[{'file_path':f'/l{i}.png','iso_639_1':'en','vote_average':8,'width':1000,'height':400}]}}
+    n,o=MOVIES[i]; a=i if i<8 else i+8; d=str(T+dt.timedelta(days=o)); return {'id':500+i,'title':n,'original_title':n,'overview':f'{n} is the story of one decision and the many people who have to live with it.','tagline':'','release_date':d,'runtime':104+i*3 if i<8 else 66+i,'poster_path':f'/p{a}.jpg','backdrop_path':f'/b{a}.jpg','vote_average':6.8+i%8/10,'popularity':80-i,'vote_count':800,'media_type':'movie','genre_ids':[g['id'] for g in gen(i)],'imdb_id':f'tt80000{i}','credits':credits(i),'genres':gen(i),'release_dates':{'results':[{'iso_3166_1':'US','release_dates':[{'certification':'PG-13','type':4,'release_date':d+'T00:00:00.000Z'}]}]},'images':{'logos':[{'file_path':f'/l{a}.png','iso_639_1':'en','vote_average':8,'width':1000,'height':400}]}}
 def pick(q,L,f):
     q=q.lower(); return [f(i) for i,x in enumerate(L) if q in x[0].lower() or x[0].lower() in q]
 INK=[('#0b1d3a','#e8825a'),('#5a3a12','#f2b45c'),('#1b1440','#7a4a9c'),('#0e2a3c','#a9d3de'),('#2b2f45','#d9a08a'),('#3b1230','#f0744e'),('#6e1f12','#f4a14b'),('#1d3b2f','#d8c98a')]
-ALL=[m[0] for m in MOVIES]+[s[0] for s in SHOWS]
+# The pictures: eight movies, the shows, then the other movies.
+ALL=[m[0] for m in MOVIES[:8]]+[s[0] for s in SHOWS]+[m[0] for m in MOVIES[8:]]
 ART={}
 def font(n):
     try: return ImageFont.truetype('georgiab.ttf',n)
     except OSError: return ImageFont.load_default(n)
 def art(name):
     if name in ART: return ART[name]
-    kind,i=name[0],int(re.sub(r'\D','',name)); title=ALL[i%16]; out=io.BytesIO()
+    kind,i=name[0],int(re.sub(r'\D','',name)); title=ALL[i%len(ALL)]; out=io.BytesIO()
     if kind=='l':
         im=Image.new('RGBA',(1000,240),(0,0,0,0)); ImageDraw.Draw(im).text((500,120),title,font=font(110),fill='#fff6e6',anchor='mm')
         im.crop(im.getbbox()).save(out,'PNG')
@@ -82,7 +84,7 @@ class H(BaseHTTPRequestHandler):
         elif p=='/trending/all/week': r['results']=[show(i) for i in range(8)]+[movie(i) for i in range(8)]
         elif (m:=re.match(r'/tv/(\d+)/season/(\d+)$',p)) and 100<=int(m[1])<108: i=int(m[1])-100;s=int(m[2]); r={'season_number':s,'name':f'Season {s}','overview':'','poster_path':f'/p{i+8}.jpg','air_date':eps(i,s)[0]['air_date'],'episodes':eps(i,s)}
         elif (m:=re.match(r'/tv/(\d+)$',p)) and 100<=int(m[1])<108: r=show(int(m[1])-100)
-        elif (m:=re.match(r'/movie/(\d+)$',p)) and 500<=int(m[1])<508: r=movie(int(m[1])-500)
+        elif (m:=re.match(r'/movie/(\d+)$',p)) and 500<=int(m[1])<500+len(MOVIES): r=movie(int(m[1])-500)
         elif p.startswith('/genre/'): r={'genres':[{'id':a,'name':b} for a,b in G]}
         elif '/tv' in p: r['results']=[show(i) for i in range(8)]
         elif '/movie' in p: r['results']=[movie(i) for i in range(8)]

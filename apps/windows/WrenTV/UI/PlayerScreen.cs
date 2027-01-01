@@ -47,14 +47,6 @@ abstract class PlayerScreen : Cover
     /// Takes the black off a picture of another shape than the screen, by
     /// cutting off what doesn't fit. Kept on this PC.
     protected readonly Button fill;
-    /// For finding what keeps the controls whole in full screen on a real
-    /// graphics card: F8 goes through these. To be taken out once it's known.
-    static readonly string[] Ways = ["1: both 2 and 3", "2: everything drawn again each frame", "3: video through Windows’ own drawing", "4: one row short of the screen", "5: as it was before"];
-    static int way;
-    readonly Border again = new() { Background = Kit.Black(1), Opacity = 0, IsHitTestVisible = false };
-    readonly TextBlock wayName = Ui.Text("", 15);
-    readonly DispatcherTimer wayGone = new() { Interval = TimeSpan.FromSeconds(3) };
-    bool redraws;
 
     static bool fills = Store.GetString("playerFill") == "yes";
     protected static bool Fills => fills;
@@ -78,14 +70,12 @@ abstract class PlayerScreen : Cover
         // Clear of the window's own buttons.
         Top.Margin = new Thickness(28, 24, 170, 0);
         foreach (var e in new UIElement[] { scrim, Top, Bottom }) chrome.Children.Add(e);
-        foreach (var e in new UIElement[] { surface.Panel, clicks, spinner, Middle, status, chrome, Front, again, wayName }) Children.Add(e);
+        foreach (var e in new UIElement[] { surface.Panel, clicks, spinner, Middle, status, chrome, Front }) Children.Add(e);
         spinner.Visibility = Visibility.Collapsed;
-        wayName.HorizontalAlignment = HorizontalAlignment.Center;
-        wayName.VerticalAlignment = VerticalAlignment.Top;
-        wayName.Margin = new Thickness(0, 36, 0, 0);
-        wayName.IsHitTestVisible = false;
-        wayGone.Tick += (_, _) => { wayGone.Stop(); wayName.Text = ""; };
-        UseWay();
+        // Keep this just short of solid. Windows hands solid video to the
+        // graphics card by itself, and in full screen that left parts of the
+        // controls undrawn on a real PC (December 2026).
+        surface.Panel.Opacity = 0.996;
 
         PointerMoved += (_, e) =>
         {
@@ -142,7 +132,6 @@ abstract class PlayerScreen : Cover
         {
             case VirtualKey.F or VirtualKey.F11: ToggleFullScreen(); return true;
             case VirtualKey.Z: ToggleFill(); return true;
-            case VirtualKey.F8: NextWay(); return true;
             case VirtualKey.Escape:
                 if (Press(k)) return true;
                 if (App.Shell!.IsFullScreen) ToggleFullScreen(); else Close();
@@ -150,35 +139,6 @@ abstract class PlayerScreen : Cover
             default: return Press(k);
         }
     }
-
-    void NextWay()
-    {
-        way = (way + 1) % Ways.Length;
-        UseWay();
-        wayName.Text = "Drawing " + Ways[way];
-        wayGone.Stop();
-        wayGone.Start();
-        Log.Write("drawing " + Ways[way]);
-    }
-
-    void UseWay()
-    {
-        App.Shell!.SetShort(way == 3);
-        // Video that is even slightly see-through can't be shown by itself.
-        surface.Panel.Opacity = way is 0 or 2 ? 0.996 : 1;
-        Redraw(way is 0 or 1);
-    }
-
-    void Redraw(bool on)
-    {
-        if (on == redraws) return;
-        redraws = on;
-        if (on) CompositionTarget.Rendering += DrawAgain; else CompositionTarget.Rendering -= DrawAgain;
-        again.Opacity = 0;
-    }
-
-    /// Too faint to see, but it makes all of the page count as changed.
-    void DrawAgain(object? sender, object e) => again.Opacity = !Up ? 0 : again.Opacity == 0.004 ? 0.008 : 0.004;
 
     void ToggleFill()
     {
@@ -204,9 +164,6 @@ abstract class PlayerScreen : Cover
         if (Ended) return;
         Ended = true;
         hide.Stop();
-        wayGone.Stop();
-        Redraw(false);
-        App.Shell!.SetShort(false);
         Overlay.Changed -= Poke;
         if (keySource != null) keySource.PreviewKeyDown -= keys;
         Menu.Close();

@@ -245,15 +245,49 @@ static class Cards
     /// A title from TMDB (trending, more like this), which may be on the server too.
     public static Button Title(TitleView t, int? rank = null) => Clicks(TitleBody(t, PosterWidth, rank), () => Do.Open(t), t.Title);
 
-    /// The card at the end of a row that opens the whole of it.
-    public static Button More(string label, Action open)
+    /// The card in a row that opens the whole of it, over some of its posters.
+    public static Button More(string label, Action open, string? sub = null, List<string>? posters = null)
     {
         var t = Ui.Text(label, 13.5, FontWeights.Medium, maxLines: 3);
         t.TextAlignment = TextAlignment.Center;
-        var words = Ui.Column(10, Ui.Icon(Glyph.Right, 20), t);
+        var lines = Ui.Column(1, t);
+        if (sub != null)
+        {
+            var s = Ui.Text(sub, 12, color: Kit.Cream(0.8));
+            s.HorizontalAlignment = HorizontalAlignment.Center;
+            lines.Children.Add(s);
+        }
+        var words = Ui.Column(10, Ui.Icon(Glyph.Right, 20), lines);
         words.VerticalAlignment = VerticalAlignment.Center;
         words.Margin = new Thickness(12);
-        return Clicks(Lifted(new Grid { Background = Kit.Cream(0.03), Children = { words } }, PosterWidth, PosterWidth * 1.5), open, label);
+        var g = new Grid { Background = Kit.Cream(0.03) };
+        if (posters is { Count: > 0 }) g.Children.Add(Mosaic(posters));
+        g.Children.Add(words);
+        return Clicks(Lifted(g, PosterWidth, PosterWidth * 1.5), open, sub == null ? label : $"{label}, {sub}");
+    }
+
+    /// Four posters from a list, or one when there are fewer, dimmed.
+    static Grid Mosaic(List<string> paths)
+    {
+        var two = paths.Count >= 4 ? 2 : 1;
+        var g = new Grid();
+        for (var i = 0; i < two; i++)
+        {
+            g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        }
+        for (var i = 0; i < two * two; i++)
+        {
+            var p = Picture(paths[i], "w185", 185);
+            Grid.SetRow(p, i / two);
+            Grid.SetColumn(p, i % two);
+            g.Children.Add(p);
+        }
+        var shade = new Border { Background = Kit.Gradient(Tokens.Background, false, (0, 0.58), (1, 0.8)) };
+        Grid.SetRowSpan(shade, two);
+        Grid.SetColumnSpan(shade, two);
+        g.Children.Add(shade);
+        return g;
     }
 
     /// Artwork with its name over it: a genre, a hub.
@@ -600,7 +634,7 @@ static class Cards
         return grid;
     }
 
-    public static GridView Posters(System.Collections.IEnumerable items, UIElement? header = null) => Wall<Item>(items, i => PosterBody(i, 0), Do.Open, header);
+    public static GridView Posters(System.Collections.IEnumerable items, UIElement? header = null, bool onWatchlist = false) => Wall<Item>(items, i => PosterBody(i, 0, onWatchlist), Do.Open, header);
     public static GridView Titles(System.Collections.IEnumerable titles, UIElement? header = null, Action? more = null) => Wall<TitleView>(titles, t => TitleBody(t, 0, null), Do.Open, header, more);
     public static GridView Collections(System.Collections.IEnumerable list, UIElement? header = null) =>
         Wall<WrenCollection>(list, c => CollectionBody(c, 0), c => Main?.Push(new CollectionPage(c)), header, min: 280, max: 0, ratio: 9 / 16.0, gap: 20);

@@ -128,6 +128,12 @@ sealed class BrowsePage(string type) : Page
 sealed class WatchlistPage : Page
 {
     bool? hideWatched;
+    /// The grids under this page have the same choice.
+    public bool HideWatched
+    {
+        get => hideWatched ?? true;
+        set { hideWatched = value; Stale = true; }
+    }
 
     protected override async Task<UIElement> Build()
     {
@@ -138,9 +144,18 @@ sealed class WatchlistPage : Page
         var hide = hideWatched.Value;
         var shown = items.Where(i => !hide || !i.IsWatched).ToList();
         var col = new StackPanel { Spacing = 34, Padding = new Thickness(0, 10, 0, 40) };
-        void Shelf(string title, List<Item> list) { if (list.Count > 0) col.Children.Add(Cards.Shelf(title, list, i => Cards.Poster(i, onWatchlist: true), list.Count.ToString())); }
-        Shelf("Movies", shown.Where(i => i.Kind == "movie").ToList());
-        Shelf("TV Shows", shown.Where(i => i.Kind != "movie").ToList());
+        void Shelf(string title, bool shows)
+        {
+            var list = WatchlistChoices.Of(shown, shows);
+            if (list.Count == 0) return;
+            // A long row starts with the way to all of it.
+            Action? all = WatchlistChoices.LeadsToGrid(list.Count) ? () => App.Shell?.Push(new WatchlistGridPage(this, shows)) : null;
+            var cards = (all == null ? list : list.Take(WatchlistChoices.RowLimit)).Select(i => (Func<UIElement>)(() => Cards.Poster(i, onWatchlist: true)));
+            if (all != null) cards = cards.Prepend(() => Cards.More($"All {title}", all, $"{list.Count:N0}", WatchlistChoices.CardPosters(list)));
+            col.Children.Add(Cards.Shelf(title, cards, $"{list.Count:N0}", all));
+        }
+        Shelf("Movies", shows: false);
+        Shelf("TV Shows", shows: true);
         if (shown.Count == 0)
         {
             var none = items.Count == 0 ? Empty(Glyph.Bookmark, "Your watchlist is empty", "Add movies and shows from their pages to find them here.") : Empty(Glyph.Bookmark, "You’ve watched everything", "Turn off Hide watched to see it all.");
@@ -163,6 +178,92 @@ sealed class WatchlistPage : Page
         toggle.VerticalAlignment = VerticalAlignment.Top;
         toggle.Margin = new Thickness(0, 8, Gutter, 0);
         return UnderHero(Hero, new StackPanel { Children = { new Grid { Children = { col, toggle } } } });
+    }
+}
+
+/// The whole watchlist of movies or shows as a grid, for lists too long for a row.
+sealed class WatchlistGridPage(WatchlistPage from, bool shows) : Page
+{
+    WatchlistChoices choices = new();
+    List<Item> all = [];
+    Task<List<Item>>? asked;
+    bool same;
+    string? picked;
+
+    /// Another choice, from the list that's here already.
+    void Choose(WatchlistChoices now)
+    {
+        choices = now;
+        same = true;
+        Reload(quiet: true);
+    }
+
+    protected override async Task<UIElement> Build()
+    {
+        choices = choices with { HideWatched = from.HideWatched };
+        var list = same && asked is { IsFaulted: false } ? asked : State.Api!.Watchlist();
+        asked = list;
+        same = false;
+        all = WatchlistChoices.Of(await list, shows);
+        var shown = choices.Shown(all);
+
+        var pick = Kit.Chip("Pick for me", false, () =>
+        {
+            if (WatchlistChoices.Pick(shown, picked) is not { } i) return;
+            picked = i.Id;
+            Do.Open(i);
+        }, Glyph.Shuffle);
+        var controls = new List<UIElement>
+        {
+            pick, new Border { Width = 1, Height = 18, Background = Kit.White(0.14), Margin = new Thickness(4, 7, 4, 7) },
+            Kit.Pick(Glyph.Filter, new[] { ("", "All genres") }.Concat(choices.Genres(all).Select(g => (g.Genre, $"{g.Genre}  ({g.Count})"))), choices.Genre ?? "", k => Choose(choices with { Genre = k.Length == 0 ? null : k }), choices.Genre != null),
+        };
+        if (!shows) controls.Add(Kit.Pick(Glyph.Clock, WatchlistChoices.Lengths, choices.Length, k => Choose(choices with { Length = k }), choices.Length.Length > 0));
+        if (all.Any(i => i.IsWatched)) controls.Add(Kit.Chip("Hide watched", choices.HideWatched, () =>
+        {
+            var on = !choices.HideWatched;
+            from.HideWatched = on;
+            Choose(choices);
+            if (State.Api is { } api) Do.Try(() => api.SetHideWatched(on));
+        }));
+        controls.Add(Kit.Pick(Glyph.Sort, WatchlistChoices.Sorts(shows), choices.Sort, k => Choose(choices with { Sort = k })));
+        var find = Kit.Field("Filter", choices.Find, 32);
+        find.Width = 160;
+        controls.Add(find);
+
+        var head = Header(WatchlistChoices.GridTitle(shows), " ", [.. controls]);
+        var count = ((StackPanel)head.Children[0]).Children.OfType<TextBlock>().Last();
+        var none = new Grid();
+        var top = new StackPanel { Padding = new Thickness(0, Top, 0, 0), Children = { head, none } };
+        var grid = Cards.Posters(shown, top, onWatchlist: true);
+        var letters = Letters.Of(grid, () => shown);
+
+        // Typing changes what's shown without building the page again, which would take the keyboard from the field.
+        void Fill()
+        {
+            shown = choices.Shown(all);
+            grid.ItemsSource = shown;
+            count.Text = choices.Count(shown.Count, all, shows);
+            pick.IsEnabled = shown.Count > 0;
+            letters.Visibility = choices.Sort == "title" && shown.Count > 30 ? Visibility.Visible : Visibility.Collapsed;
+            none.Children.Clear();
+            if (shown.Count > 0) return;
+            none.Children.Add(all.Count == 0 ? Empty(Glyph.Bookmark, $"No {(shows ? "shows" : "movies")} on your watchlist", "Add them from their pages to find them here.")
+                : !choices.Open(all).Any() ? Empty(Glyph.Bookmark, "You’ve watched everything", "Turn off Hide watched to see it all.")
+                : Empty(Glyph.Filter, "Nothing matches", "Try fewer filters."));
+        }
+        var typing = 0;
+        find.TextChanged += async (_, _) =>
+        {
+            var n = ++typing;
+            choices = choices with { Find = find.Text };
+            await Task.Delay(200);
+            if (n == typing) Fill();
+        };
+        Fill();
+        Art(shown.FirstOrDefault(i => i.BackdropPath != null)?.BackdropPath);
+        Watch(grid);
+        return new Grid { Children = { grid, letters } };
     }
 }
 
@@ -455,7 +556,7 @@ sealed class LibraryPage(Library library) : Page
         grid ??= Cards.Posters(Kept, head);
         Watched(grid);
         if (sort != "title" || all.Count <= 30) return grid;
-        return new Grid { Children = { grid, Letters() } };
+        return new Grid { Children = { grid, Letters.Of(grid, () => Kept) } };
     }
 
     GridView Watched(GridView g) { Watch(g); return g; }
@@ -466,7 +567,12 @@ sealed class LibraryPage(Library library) : Page
         h.Padding = new Thickness(0, Top, 0, 0);
         return h;
     }
+}
 
+/// A to Z down the edge of a grid that's in order of title; a letter jumps to
+/// its first one.
+static class Letters
+{
     /// The letter a title sorts under: "The Bear" is under B.
     static char Letter(string title)
     {
@@ -475,25 +581,23 @@ sealed class LibraryPage(Library library) : Page
         return t.Length > 0 && t[0] is >= 'A' and <= 'Z' ? t[0] : '#';
     }
 
-    /// A to Z down the edge; a letter jumps to its first title.
-    Border Letters()
+    public static Border Of(GridView grid, Func<List<Item>> shown)
     {
-        var firsts = all.GroupBy(i => Letter(i.Title)).ToDictionary(g => g.Key, g => g.First());
+        var there = shown().Select(i => Letter(i.Title)).ToHashSet();
         var col = Ui.Column(1);
         foreach (var l in "#ABCDEFGHIJKLMNOPQRSTUVWXYZ")
         {
-            var has = firsts.TryGetValue(l, out var item);
+            var has = there.Contains(l);
             var t = Ui.Text(l.ToString(), 10, FontWeights.SemiBold, has ? Theme.SecondaryText : Kit.Cream(0.2));
             t.HorizontalAlignment = HorizontalAlignment.Center;
             var box = new Border { Width = 20, Height = 16, CornerRadius = new CornerRadius(4), Child = t, Background = Kit.Clear };
             var b = Kit.Named(Kit.Button(box, async () =>
             {
-                if (grid is not { } g || item == null) return;
-                if (filter.Length > 0) return;
-                g.ScrollIntoView(item, ScrollIntoViewAlignment.Leading);
+                if (shown().FirstOrDefault(i => Letter(i.Title) == l) is not { } item) return;
+                grid.ScrollIntoView(item, ScrollIntoViewAlignment.Leading);
                 await Task.Delay(60);
                 // Clear of the menu.
-                if (Find<ScrollViewer>(g) is { } s) s.ChangeView(null, Math.Max(0, s.VerticalOffset - TopMenu.Tall - 14), null, true);
+                if (Page.Find<ScrollViewer>(grid) is { } s) s.ChangeView(null, Math.Max(0, s.VerticalOffset - TopMenu.Tall - 14), null, true);
             }, Look.Plain), $"Go to {l}");
             b.IsEnabled = has;
             b.IsTabStop = false;

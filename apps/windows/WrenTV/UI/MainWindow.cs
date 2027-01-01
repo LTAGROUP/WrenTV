@@ -137,7 +137,6 @@ sealed class MainWindow : Window
         // Limits, live TV and the profiles may have changed while it was away.
         Activated += (_, a) =>
         {
-            if (IsFullScreen) OnTop(ShortOfScreen && a.WindowActivationState != WindowActivationState.Deactivated);
             if (a.WindowActivationState == WindowActivationState.Deactivated || State.User == null || Environment.TickCount64 - checkedAt < 30_000) return;
             checkedAt = Environment.TickCount64;
             App.OnUi(async () => { await State.RefreshStatus(); if (State.User != null) RefreshMenu(); });
@@ -227,63 +226,17 @@ sealed class MainWindow : Window
     public void FullScreen(bool on)
     {
         if (on == IsFullScreen) return;
-        if (!on) OnTop(false);
         AppWindow.SetPresenter(on ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
-        if (on) App.OnUi(async () => { for (var i = 0; i < 4 && IsFullScreen; i++) { await Task.Delay(i == 0 ? 50 : 250); if (IsFullScreen) { ToHeight(); ToEdges(); } } });
+        if (on) App.OnUi(async () => { for (var i = 0; i < 4 && IsFullScreen; i++) { await Task.Delay(i == 0 ? 50 : 250); if (IsFullScreen) { ToScreen(); ToEdges(); } } });
     }
 
-    /// Full screen leaves out the screen's last row, one of the ways the player
-    /// tries with F8. A window that covers a screen exactly can skip Windows'
-    /// own drawing and go straight to the graphics card.
-    public bool ShortOfScreen { get; private set; }
-
-    public void SetShort(bool on)
-    {
-        if (on == ShortOfScreen) return;
-        ShortOfScreen = on;
-        if (!IsFullScreen) return;
-        OnTop(on);
-        ToHeight();
-        ToEdges();
-    }
-
-    void ToHeight()
+    /// All of the screen, whatever shape it is.
+    void ToScreen()
     {
         var screen = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).OuterBounds;
-        var height = screen.Height - (ShortOfScreen ? 1 : 0);
-        if (AppWindow.Position.X == screen.X && AppWindow.Position.Y == screen.Y && AppWindow.Size.Width == screen.Width && AppWindow.Size.Height == height) return;
-        OnTop(ShortOfScreen);
-        SetWindowPos(WinRT.Interop.WindowNative.GetWindowHandle(this), IntPtr.Zero, screen.X, screen.Y, screen.Width, height, 0x0014);
+        if (AppWindow.Position.X == screen.X && AppWindow.Position.Y == screen.Y && AppWindow.Size.Width == screen.Width && AppWindow.Size.Height == screen.Height) return;
+        SetWindowPos(WinRT.Interop.WindowNative.GetWindowHandle(this), IntPtr.Zero, screen.X, screen.Y, screen.Width, screen.Height, 0x0014);
         Log.Write($"full screen: {AppWindow.Size.Width}x{AppWindow.Size.Height} at {AppWindow.Position.X},{AppWindow.Position.Y} on {screen.Width}x{screen.Height}");
-    }
-
-    /// The taskbar only makes way by itself for a window that covers the screen.
-    void OnTop(bool on)
-    {
-        if (on == onTop) return;
-        onTop = on;
-        var window = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        SetWindowPos(window, on ? -1 : -2, 0, 0, 0, 0, 0x0013);
-        try
-        {
-            var bar = (ITaskbarList2)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"))!)!;
-            bar.HrInit();
-            bar.MarkFullscreenWindow(window, on);
-        }
-        catch (Exception e) { Log.Write("taskbar: " + e.Message); }
-    }
-
-    bool onTop;
-
-    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("602D4995-B13A-429b-A66E-1935E44F4317"), System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsIUnknown)]
-    interface ITaskbarList2
-    {
-        void HrInit();
-        void AddTab(IntPtr window);
-        void DeleteTab(IntPtr window);
-        void ActivateTab(IntPtr window);
-        void SetActiveAlt(IntPtr window);
-        void MarkFullscreenWindow(IntPtr window, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] bool on);
     }
 
     /// WinUI puts the page a pixel down in a window whose title bar is the
