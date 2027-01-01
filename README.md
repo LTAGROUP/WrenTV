@@ -375,6 +375,10 @@ The layout of the server console, and some of the server's reliability ideas, we
 [Ether](https://github.com/braedonsaunders/ether), a GPL-3.0 media server. Wren TV is a separate project: it isn't
 affiliated with or endorsed by Ether, and doesn't include its code.
 
+Parts of the apps' look, such as the title pages, the network tiles and the profile menu, were inspired by
+[Vela](https://github.com/braedonsaunders/vela), a GPL-3.0 media player from the same developer as Ether. Wren TV isn't
+affiliated with or endorsed by Vela either.
+
 Wren TV uses Trakt but is not endorsed or certified by Trakt.
 
 ## License
