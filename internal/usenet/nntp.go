@@ -298,6 +298,9 @@ type Pool struct {
 	// OnDial, when set, is told how each login went: nil, or why it failed.
 	// Refusals for too many connections aren't faults and aren't reported.
 	OnDial func(server string, err error)
+	// tallies are what each server answered, by post; see prefer.go.
+	tallyMu sync.Mutex
+	tallies map[string]*tally
 }
 
 type server struct {
@@ -392,6 +395,9 @@ func (p *Pool) Forget() {
 		s.release()
 		s.mu.Unlock()
 	}
+	p.tallyMu.Lock()
+	p.tallies = nil
+	p.tallyMu.Unlock()
 }
 
 // wake lets waiting requests look again, such as one that just turned urgent.
@@ -802,7 +808,7 @@ func (p *Pool) Body(ctx context.Context, id string) ([]byte, error) {
 		return nil, errors.New("no news server is set up")
 	}
 	var last error = ErrMissing
-	for _, s := range p.servers {
+	for _, s := range p.order(ctx, bodyMisses) {
 		if s.lacks(id) {
 			continue
 		}
@@ -812,6 +818,7 @@ func (p *Pool) Body(ctx context.Context, id string) ([]byte, error) {
 			return err
 		})
 		if err == nil {
+			p.answered(ctx, s, true, 0)
 			if p.OnFetch != nil {
 				p.OnFetch(s.Host, len(b), ctx.Value(bgKey{}) != nil)
 			}
@@ -819,6 +826,7 @@ func (p *Pool) Body(ctx context.Context, id string) ([]byte, error) {
 		}
 		if errors.Is(err, ErrMissing) {
 			s.miss(id)
+			p.answered(ctx, s, false, 1)
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -857,6 +865,7 @@ func (p *Pool) Stat(ctx context.Context, ids []string) (bool, error) {
 			gone, err := c.stats(unsure)
 			if err == nil {
 				s.miss(gone...)
+				p.answered(ctx, s, len(gone) < len(unsure), len(gone))
 				missing = append(missing, gone...)
 			}
 			return err
@@ -864,8 +873,9 @@ func (p *Pool) Stat(ctx context.Context, ids []string) (bool, error) {
 		slog.Debug("usenet stat", "server", s.Host, "asked", len(ids), "missing", len(missing), "err", err, "took", time.Since(t).Round(time.Millisecond))
 		return missing, err
 	}
-	for i, s := range p.servers {
-		if i == 1 && len(remaining) > 1 && !p.anyHas(ctx, ask, remaining[0]) {
+	servers := p.order(ctx, 1)
+	for i, s := range servers {
+		if i == 1 && len(remaining) > 1 && !anyHas(servers[1:], ask, remaining[0]) {
 			// A taken-down post is gone from every server: one of its
 			// gaps asked about first settles that, before the backups
 			// are asked about all of them.
@@ -892,10 +902,10 @@ func (p *Pool) Stat(ctx context.Context, ids []string) (bool, error) {
 	return false, nil
 }
 
-// anyHas reports whether a server after the first has the article. One
+// anyHas reports whether one of the servers has the article. One
 // that can't be asked counts as having it, so only a sure miss says no.
-func (p *Pool) anyHas(ctx context.Context, ask func(*server, []string) ([]string, error), id string) bool {
-	for _, s := range p.servers[1:] {
+func anyHas(servers []*server, ask func(*server, []string) ([]string, error), id string) bool {
+	for _, s := range servers {
 		missing, err := ask(s, []string{id})
 		if err != nil || len(missing) == 0 {
 			return true

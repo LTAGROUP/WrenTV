@@ -356,6 +356,9 @@ func (f *File) fetchWhole(ctx context.Context, k segKey, fill bool) ([]byte, err
 	if data, ok := f.pool.cache.Get(id); ok {
 		return data, nil
 	}
+	if first := f.nzb.Files[f.lay.Files[0].Index]; len(first.Segments) > 0 {
+		ctx = forPost(ctx, first.Segments[0].ID)
+	}
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
 		t := time.Now()

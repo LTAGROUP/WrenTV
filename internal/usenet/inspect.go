@@ -566,7 +566,7 @@ func statSpread(ctx context.Context, pool *Pool, all []string, samples int) (boo
 	// in a second rather than several.
 	const lanes = 3
 	lctx, cancel := context.WithCancel(ctx)
-	sctx := finishing(lctx)
+	sctx := forPost(finishing(lctx), all[0])
 	defer cancel()
 	var wg sync.WaitGroup
 	results := make([]bool, lanes)
