@@ -1,0 +1,97 @@
+name: Bug report
+description: Something in Wren TV is broken
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. Please check [troubleshooting](https://wrentv.com/docs/help/troubleshooting) and the [open issues](https://github.com/LTAGROUP/WrenTV/issues) first. For help with setup, ask on [Discord](https://discord.gg/ebXB5tAPW9).
+
+        **Everything here is public.** Remove passwords, API keys, claim codes, email addresses and your server's address. Found a security problem? Email admin@wrentv.com instead.
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it happen?
+      multiple: true
+      options:
+        - Server or console
+        - Web player
+        - iPhone or iPad
+        - Apple TV
+        - Android phone or tablet
+        - Android TV or Google TV
+        - Mac
+        - Windows
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include what you expected instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen
+      placeholder: |
+        1. Open a movie
+        2. Press play
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: Does it happen every time?
+      options:
+        - Every time
+        - Sometimes
+        - It happened once
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and system version
+      placeholder: Apple TV 4K, tvOS 27
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      description: For the web player, give the browser and its version.
+      placeholder: 1.8.5
+  - type: input
+    id: server-version
+    attributes:
+      label: Server version
+      placeholder: 1.8.5, or "I don't know"
+    validations:
+      required: true
+  - type: dropdown
+    id: server-runs
+    attributes:
+      label: How does the server run?
+      options:
+        - Docker
+        - Linux, without Docker
+        - macOS
+        - Windows
+        - I don't know (someone else's server)
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: For playback problems, about the file
+      description: The video and audio format, and whether other files play.
+      placeholder: 4K Dolby Vision, TrueHD Atmos. Other 4K files play fine.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: From **Problems → Logs** in the server's console, or `docker logs wrentv`. Remove private details first, and never paste your whole `wrentv.yaml`.
+      render: text
