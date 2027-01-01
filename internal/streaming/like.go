@@ -107,7 +107,7 @@ func (w *wanted) has(r Release) bool {
 	if w == nil {
 		return false
 	}
-	ref := db.SourceRef{Key: ReleaseDigest(r), Name: r.Name, Quality: QualityOf(r.Text)}
+	ref := db.SourceRef{Key: ReleaseDigest(r), Name: r.Name, Quality: releaseQuality(r.Text)}
 	for _, x := range w.same {
 		if SameSource(ref, x) {
 			return true

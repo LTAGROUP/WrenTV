@@ -109,7 +109,7 @@ func (s *Service) explain(rels []Release, quality string, maxSize int64, season 
 	ex, _ := ExcludeMatcher(cfg.ExcludeWords)
 	kept := make([]Release, 0, len(rels))
 	for _, r := range rels {
-		if QualityOf(r.Text) != quality {
+		if releaseQuality(r.Text) != quality {
 			continue
 		}
 		if ex != nil && (ex(r.Name) || ex(r.FileName) || ex(r.Text)) {

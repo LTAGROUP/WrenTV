@@ -13,6 +13,7 @@ var (
 	q2160RE = regexp.MustCompile(`(?i)\b(2160p|4k|uhd)\b`)
 	q1080RE = regexp.MustCompile(`(?i)\b(1080p|fhd)\b`)
 	q720RE  = regexp.MustCompile(`(?i)\b720p\b`)
+	qSDRE   = regexp.MustCompile(`(?i)\b(480|540|576)[pi]\b`)
 	// Releases nobody wants to watch: camcorder/telesync copies, screeners, samples.
 	junkRE = regexp.MustCompile(`(?i)\b(cam|camrip|hdcam|ts|hdts|telesync|tc|telecine|scr|screener|dvdscr|workprint|sample|trailer|tlr|teaser|promo|featurette|prologue|making[ ._-]of|upscaled?|ai[ ._-]upscale[d]?)\b`)
 	// camRE is a copy filmed in a cinema, or a screener. Names often run the
@@ -54,7 +55,26 @@ func foreignPenalty(text string) int {
 	return 0
 }
 
-// QualityOf reads the resolution tag of a release ("2160p", "1080p", "720p" or "").
+// qualitySD stands for standard definition of any height.
+const qualitySD = "480p"
+
+// fallbackQualities are used, best first, when a title has nothing in the
+// qualities the owner selected. 4K isn't among them: leaving it out is usually
+// about what the connection or the screens can take.
+var fallbackQualities = []string{"1080p", "720p", qualitySD}
+
+// releaseQuality is the quality a release is looked up under. Old shows are
+// posted as "DVDRip", "TVRip" or nothing at all, so a name that gives no
+// resolution counts as standard definition.
+func releaseQuality(text string) string {
+	if q := QualityOf(text); q != "" {
+		return q
+	}
+	return qualitySD
+}
+
+// QualityOf reads the resolution tag of a release ("2160p", "1080p", "720p",
+// "480p" for any standard definition, or "" when it has none).
 func QualityOf(text string) string {
 	switch {
 	case q2160RE.MatchString(text):
@@ -63,6 +83,8 @@ func QualityOf(text string) string {
 		return "1080p"
 	case q720RE.MatchString(text):
 		return "720p"
+	case qSDRE.MatchString(text):
+		return qualitySD
 	}
 	return ""
 }
@@ -76,6 +98,8 @@ func HeightOf(quality string) int {
 		return 1080
 	case "720p":
 		return 720
+	case qualitySD:
+		return 480
 	}
 	return 0
 }
@@ -102,6 +126,27 @@ func EpisodeOf(name string) (season, episode int, ok bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+// compactEpisodeRE is S0601 for season 6, episode 1.
+var compactEpisodeRE = regexp.MustCompile(`(?i)\bs(\d{2})(\d{2})\b`)
+
+// episodeIn is EpisodeOf for a file when the season looked for is known. Some
+// packs name their files "Show S0601.avi"; that is only read as an episode
+// when it's of that season, as "S2024" can also be a year.
+func episodeIn(name string, season int) (s, e int, ok bool) {
+	base := path.Base(strings.ReplaceAll(name, `\`, "/"))
+	if s, e, ok = EpisodeOf(base); ok {
+		return s, e, true
+	}
+	if m := compactEpisodeRE.FindStringSubmatch(base); m != nil {
+		s, _ = strconv.Atoi(m[1])
+		e, _ = strconv.Atoi(m[2])
+		if s == season {
+			return s, e, true
+		}
+	}
+	return EpisodeOf(name)
 }
 
 // isJunk checks a release or file name (a .ts extension is a container, not a telesync).
@@ -149,7 +194,7 @@ func isPack(name string, season int) bool {
 
 // minMBPerMin is the least a real copy of a film takes per minute at each
 // quality: well under the smallest encodes, well over fakes and trailers.
-var minMBPerMin = map[string]int64{"2160p": 15, "1080p": 5, "720p": 2}
+var minMBPerMin = map[string]int64{"2160p": 15, "1080p": 5, "720p": 2, qualitySD: 2}
 
 // bigEnough drops a film's releases too small to be the whole film at
 // their quality, such as trailers and fakes. runtime is in minutes; 0 keeps
@@ -171,7 +216,7 @@ func bigEnough(rels []Release, runtime int) []Release {
 const reasonTooShort = "too small to be the whole film"
 
 func tooShort(r Release, runtime int) bool {
-	per := minMBPerMin[QualityOf(r.Text)]
+	per := minMBPerMin[releaseQuality(r.Text)]
 	return runtime > 0 && r.Size > 0 && r.Size < per*int64(runtime)<<20
 }
 
@@ -234,7 +279,7 @@ func gb(n int64) string { return strconv.FormatFloat(float64(n)/(1<<30), 'f', -1
 func explain(rels []Release, quality string, o RankOptions) (list []scored, out []rejected) {
 	maxSize, season := o.MaxSize, o.Season
 	for _, r := range rels {
-		if QualityOf(r.Text) != quality {
+		if releaseQuality(r.Text) != quality {
 			continue
 		}
 		drop := func(reason string) { out = append(out, rejected{r, reason}) }
@@ -318,7 +363,7 @@ func PickFile(files []RemoteFile, fileName string, season, episode int) (RemoteF
 			continue
 		}
 		if season > 0 {
-			s, e, ok := EpisodeOf(f.Name)
+			s, e, ok := episodeIn(f.Name, season)
 			if !ok || s != season || e != episode {
 				continue
 			}
@@ -342,7 +387,7 @@ func pickPostFile(files []RemoteFile, release string, season, episode int) (Remo
 	}
 	var untagged []RemoteFile
 	for _, f := range files {
-		if _, _, ok := EpisodeOf(f.Name); !ok {
+		if _, _, ok := episodeIn(f.Name, season); !ok {
 			untagged = append(untagged, f)
 		}
 	}
@@ -356,7 +401,7 @@ func EpisodeFiles(files []RemoteFile, season int) map[int]RemoteFile {
 		if !isVideoName(f.Name) {
 			continue
 		}
-		if s, e, ok := EpisodeOf(f.Name); ok && s == season {
+		if s, e, ok := episodeIn(f.Name, season); ok && s == season {
 			if old, dup := out[e]; !dup || f.Size > old.Size {
 				out[e] = f
 			}

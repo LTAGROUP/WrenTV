@@ -56,7 +56,7 @@ func (d *DB) GetStream(ctx context.Context, id string) (*Stream, error) {
 }
 
 func (d *DB) StreamsForItem(ctx context.Context, itemID string) ([]*Stream, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+streamCols+` FROM streams WHERE item_id=? ORDER BY quality DESC, rank`, itemID)
+	rows, err := d.QueryContext(ctx, `SELECT `+streamCols+` FROM streams WHERE item_id=? ORDER BY CAST(quality AS INTEGER) DESC, rank`, itemID)
 	if err != nil {
 		return nil, err
 	}

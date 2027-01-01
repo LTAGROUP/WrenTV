@@ -333,10 +333,16 @@ func (s *Service) qualities() []string {
 	return s.withProfileQualities(q)
 }
 
+// selected reports whether a quality is one the owner or a profile asks for.
+func (s *Service) selected(q string) bool { return slices.Contains(s.qualities(), q) }
+
 // perQuality is how many streams each quality keeps.
 func (s *Service) perQuality() int { return max(s.cfg().PerQuality, 1) }
 
 func (s *Service) maxSize(q string) int64 {
+	if _, ok := s.cfg().MaxSizeGB[q]; !ok && !s.selected(q) {
+		q = "1080p" // a fallback has no limit of its own, and a name without a resolution can be anything
+	}
 	return int64(s.cfg().MaxSizeGB[q] * (1 << 30))
 }
 
@@ -571,7 +577,8 @@ func (s *Service) Ensure(ctx context.Context, it *db.Item, wait time.Duration) (
 		return false, ErrDisabled
 	}
 	if sts, _ := s.Fit(ctx, it); len(sts) > 0 {
-		if s.lostOne(ctx, it.ID) && len(sts) < len(s.qualities())*s.perQuality() {
+		// One that has only a fallback is looked for in the selected qualities again.
+		if s.onlyFallback(sts) || s.lostOne(ctx, it.ID) && len(sts) < len(s.qualities())*s.perQuality() {
 			s.topUp(it)
 		}
 		return true, nil
@@ -605,6 +612,11 @@ func (s *Service) Ensure(ctx context.Context, it *db.Item, wait time.Duration) (
 	case <-ctx.Done():
 		return false, nil
 	}
+}
+
+// onlyFallback reports whether none of the streams is in a selected quality.
+func (s *Service) onlyFallback(sts []*db.Stream) bool {
+	return len(sts) > 0 && !slices.ContainsFunc(sts, func(st *db.Stream) bool { return s.selected(st.Quality) })
 }
 
 // lostOne reports whether a stream of a title was dropped since it was last
@@ -995,6 +1007,10 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 	var mu sync.Mutex
 	var readyOnce sync.Once
 	found := len(sts)
+	stored := map[string]int{} // how many streams there are of each quality
+	for q, l := range have {
+		stored[q] = len(l)
+	}
 	var readyAfter time.Duration
 	fire := func() {
 		unlead()
@@ -1007,12 +1023,12 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 			})
 		}
 	}
-	settle := func(q string, got bool) {
+	settle := func(top, got bool) {
 		mu.Lock()
 		any := found > 0
 		mu.Unlock()
 		switch {
-		case q == best && any:
+		case top && any:
 			fire()
 		case got:
 			time.AfterFunc(readyGrace, func() {
@@ -1022,12 +1038,13 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 		}
 	}
 	var wg sync.WaitGroup
-	for _, q := range missing {
+	// look finds one quality's streams; top is the one playback waits for.
+	look := func(q string, top bool) {
 		wg.Add(1)
-		go func(q string) {
+		go func() {
 			defer wg.Done()
 			defer safe.Recover("stream lookup")
-			if q != best {
+			if !top {
 				select {
 				case <-lead:
 				case <-ctx.Done():
@@ -1036,7 +1053,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 			settled := false
 			defer func() {
 				if !settled {
-					settle(q, false)
+					settle(top, false)
 				}
 			}()
 			maxSize := s.maxSize(q)
@@ -1074,7 +1091,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 				skip[releaseKey(r)], skip[sameRelease(r.Name)] = true, true
 				hist.note(r, outChosen, "", 0)
 				hist.mu.Lock()
-				if hist.winner == "" || q == best && !standIn {
+				if hist.winner == "" || top && !standIn {
 					hist.winner = r.Name
 				}
 				hist.mu.Unlock()
@@ -1084,11 +1101,12 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 				}
 				mu.Lock()
 				found++
+				stored[q]++
 				mu.Unlock()
 				s.Hub.Publish(library.Event{Type: "item.updated", LibraryID: it.LibraryID, ItemID: it.ID})
 				if !settled {
 					settled = true
-					settle(q, true)
+					settle(top, true)
 				}
 				if season > 0 {
 					s.fillSeason(ctx, it, q, p) // a season pack covers the other episodes too
@@ -1104,7 +1122,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 			// their own small budget so torrents are still tried when they
 			// fail.
 			var reading []*sync.WaitGroup // the posts being read, by tier
-			solo := urgent && q == best
+			solo := urgent && top
 			slots := make(chan struct{}, max(need, postsAtOnce))
 			var tried []Release
 			var picks []*pick
@@ -1114,7 +1132,7 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 			go func() {
 				defer close(postsDone)
 				defer safe.Recover("usenet posts")
-				if q == best {
+				if top {
 					defer unlead()
 				}
 				defer func() {
@@ -1354,9 +1372,46 @@ func (s *Service) resolve(ctx context.Context, it *db.Item, urgent, more bool, r
 					qmu.Unlock()
 				}
 			}
-		}(q)
+		}()
+	}
+	for _, q := range missing {
+		look(q, q == best)
 	}
 	wg.Wait()
+	// With nothing in the selected qualities, the best of the others is used:
+	// older shows were often never released in HD.
+	for _, q := range fallbackQualities {
+		if s.selected(q) {
+			continue
+		}
+		mu.Lock()
+		better := false
+		for x, n := range stored {
+			better = better || n > 0 && (s.selected(x) || HeightOf(x) > HeightOf(q))
+		}
+		mu.Unlock()
+		if better || ctx.Err() != nil {
+			break
+		}
+		if len(have[q]) >= per && (!more || len(have[q]) >= per*moreFactor) {
+			break
+		}
+		if q == qualitySD && want.early {
+			// Before a film is out at home these are fakes and camera copies.
+			for _, r := range slices.Concat(rels, nzbs) {
+				if releaseQuality(r.Text) == q {
+					why(ctx, r, "standard definition, and the film isn't out at home yet")
+				}
+			}
+			break
+		}
+		s.noteRanked(hist, slices.DeleteFunc(slices.Concat(rels, nzbs), func(r Release) bool { return releaseQuality(r.Text) != q }),
+			[]string{q}, season, pinned)
+		caches = s.checkCached(ctx, rels, []string{q}, season)
+		started = time.Now()
+		look(q, true)
+		wg.Wait()
+	}
 	mu.Lock()
 	tookReady := readyAfter
 	mu.Unlock()
@@ -1398,9 +1453,16 @@ type attempt struct {
 func (s *Service) noteRanked(h *lookupLog, rels []Release, missing []string, season int, pinned *pin) {
 	all := s.qualities()
 	for _, r := range rels {
-		switch q := QualityOf(r.Text); {
-		case q == "":
-			h.note(r, outRejected, "its name gives no resolution", 0)
+		switch q := releaseQuality(r.Text); {
+		case !slices.Contains(all, q) && slices.Contains(fallbackQualities, q):
+			reason := q + " isn't selected, so it's used only when nothing is found in the qualities that are"
+			if q == qualitySD {
+				reason = "standard definition, used only when no HD version is found"
+				if QualityOf(r.Text) == "" {
+					reason = "its name gives no resolution, so it's used only when no HD version is found"
+				}
+			}
+			h.note(r, outKept, reason, 0)
 		case !slices.Contains(all, q):
 			h.note(r, outRejected, q+" isn't one of the qualities looked up", 0)
 		case !slices.Contains(missing, q):
@@ -1613,13 +1675,16 @@ func (s *Service) store(ctx context.Context, it *db.Item, q string, rank int, p 
 		}
 	}
 	h := HeightOf(q)
-	f.Height, f.Width = h, map[int]int{2160: 3840, 1080: 1920, 720: 1280}[h]
+	f.Height, f.Width = h, map[int]int{2160: 3840, 1080: 1920, 720: 1280, 480: 720}[h]
 	return s.DB.PutStream(ctx, st, f)
 }
 
 // fillSeason stores a season pack's other episodes at the same quality,
 // after the choices those episodes already have.
 func (s *Service) fillSeason(ctx context.Context, it *db.Item, q string, p *pick) {
+	if !s.selected(q) {
+		return // the other episodes may have better versions, and are looked up for them first
+	}
 	byEp := EpisodeFiles(p.tor.Files, it.SeasonNumber)
 	if len(byEp) < 2 {
 		return

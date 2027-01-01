@@ -674,7 +674,7 @@ func (s *Service) addPost(ctx context.Context, r Release, season, episode int, m
 	pack := season > 0 && isPack(r.Name, season)
 	if season > 0 {
 		keep = func(name string) bool {
-			s, e, ok := EpisodeOf(name)
+			s, e, ok := episodeIn(name, season)
 			return !ok || (s == season && (e == episode || pack))
 		}
 	}

@@ -60,7 +60,7 @@ func (l *lookupLog) note(r Release, outcome, reason string, score int) {
 	key := ReleaseDigest(r)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	c := db.Candidate{Key: key, Name: r.Name, Source: sourceOf(r), Size: r.Size, Quality: QualityOf(r.Text), Score: score,
+	c := db.Candidate{Key: key, Name: r.Name, Source: sourceOf(r), Size: r.Size, Quality: releaseQuality(r.Text), Score: score,
 		Outcome: outcome, Reason: reason}
 	i, ok := l.at[key]
 	if !ok {
