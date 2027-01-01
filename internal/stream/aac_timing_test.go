@@ -37,14 +37,15 @@ func TestAACKeepsTheSourcesTiming(t *testing.T) {
 			tmp := t.TempDir()
 			src := filepath.Join(tmp, "src.mkv")
 			// A steady tone, so any silence is either the source's or ours. The
-			// video makes the file start at zero whatever the sound does.
-			missing := "anull"
+			// video makes the file start at zero whatever the sound does. Packets
+			// are dropped after encoding: aselect drops nothing in ffmpeg 8.0.1.
+			missing := "null"
 			if c.to > 0 {
-				missing = "aselect='not(gte(t," + ftoa(c.from) + ")*lt(t," + ftoa(c.to) + "))'"
+				missing = "noise=drop=gte(pts*tb\\," + ftoa(c.from) + ")*lt(pts*tb\\," + ftoa(c.to) + ")"
 			}
 			if b, err := exec.Command(ff, "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=24:d="+strconv.Itoa(length),
-				"-f", "lavfi", "-i", "sine=1000:r=48000:d="+strconv.Itoa(length), "-af", missing,
-				"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "ac3", src).CombinedOutput(); err != nil {
+				"-f", "lavfi", "-i", "sine=1000:r=48000:d="+strconv.Itoa(length),
+				"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "ac3", "-bsf:a", missing, src).CombinedOutput(); err != nil {
 				t.Fatalf("source: %v %s", err, b)
 			}
 			in, err := OpenFile(src)
