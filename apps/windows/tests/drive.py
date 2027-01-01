@@ -93,9 +93,12 @@ def edges(when):
     print(f'{when}: window {win32gui.GetWindowRect(win.handle)} client {win32gui.GetClientRect(win.handle)} from {win32gui.ClientToScreen(win.handle, (0, 0))} style {win32gui.GetWindowLong(win.handle, -16) & 0xffffffff:08x}', at)
     dark = [k for k, v in at.items() if sum(v[0]) < 30 and sum(v[2]) > 60]
     if dark: raise AssertionError(f'a black line at the {dark}')
+def film():
+    '''From the full list: the rows are in no fixed order and it may be past the end of one.'''
+    click('All of Movies'); time.sleep(3); click('Harbor Lights'); time.sleep(3)
 def styles():
     '''Changes everything on the subtitle style page, with a picture straight after each and one a little later.'''
-    click('Movies'); time.sleep(3); click('Harbor Lights'); time.sleep(3); click('Play'); time.sleep(7)
+    click('Movies'); time.sleep(3); film(); click('Play'); time.sleep(7)
     step('list', lambda: (wake(), click('Subtitles')), .3)
     step('style', lambda: click('Subtitle style'), 0); shot('style-later', 1)
     for n in ('Extra large', 'Bold', 'Yellow', 'Shadow', 'Screen edge', 'None', 'Picture', 'Tiny', 'Outline', 'Reset'):
@@ -126,7 +129,7 @@ def pages():
         if len(cards()) < 14: raise AssertionError(f'not all back: {cards()}')
     step('movies-all', all_again)
     step('movies-back', lambda: (key('{ESC}'), find('All of Movies')), 1)
-    step('film', lambda: (click('Harbor Lights'), time.sleep(3), in_view('Play')))
+    step('film', lambda: (film(), in_view('Play')))
     for w, h in ((1920, 700), (1400, 880), (1100, 680)): step(f'film-{w}x{h}', lambda: (size(w, h), in_view('Play')))
     ctypes.windll.user32.ShowWindow(win.handle, 3); time.sleep(1)
     step('film-down', lambda: wheel(-10))
@@ -177,7 +180,7 @@ def rest():
     step('kids', lambda: (click('Account'), time.sleep(.6), click('Milo')), 4)
 
 def player():
-    click('Movies'); time.sleep(3); click('Harbor Lights'); time.sleep(3)
+    click('Movies'); time.sleep(3); film()
     step('starting', lambda: click('Play'), .6)
     step('playing', lambda: None, 6)
     step('skip-intro', lambda: (wake(), key('{RIGHT}')), 2)
