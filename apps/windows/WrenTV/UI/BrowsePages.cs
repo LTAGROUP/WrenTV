@@ -235,14 +235,15 @@ sealed class WatchlistGridPage(WatchlistPage from, bool shows) : Page
         var count = ((StackPanel)head.Children[0]).Children.OfType<TextBlock>().Last();
         var none = new Grid();
         var top = new StackPanel { Padding = new Thickness(0, Top, 0, 0), Children = { head, none } };
-        var grid = Cards.Posters(shown, top, onWatchlist: true);
+        var tiles = new ObservableCollection<Item>(shown);
+        var grid = Cards.Posters(tiles, top, onWatchlist: true);
         var letters = Letters.Of(grid, () => shown);
 
         // Typing changes what's shown without building the page again, which would take the keyboard from the field.
         void Fill()
         {
             shown = choices.Shown(all);
-            grid.ItemsSource = shown;
+            Cards.Narrow(tiles, shown);
             count.Text = choices.Count(shown.Count, all, shows);
             pick.IsEnabled = shown.Count > 0;
             letters.Visibility = choices.Sort == "title" && shown.Count > 30 ? Visibility.Visible : Visibility.Collapsed;
@@ -524,6 +525,7 @@ sealed class LibraryPage(Library library) : Page
         controls.Add(Kit.Pick(Glyph.Filter, new[] { ("", "All genres") }.Concat(genres.Select(g => (g.Genre, $"{g.Genre}  ({g.Count})"))), genre ?? "", k => { genre = k.Length == 0 ? null : k; Reload(quiet: true); }, genre != null));
         controls.Add(Kit.Chip("Hide watched", unwatched, () => { unwatched = !unwatched; Reload(quiet: true); }));
         controls.Add(Kit.Pick(Glyph.Sort, CollectionPage.Sorts, sort, k => { sort = k; Store.Set("librarySort", k); Reload(quiet: true); }));
+        var tiles = new ObservableCollection<Item>(Kept);
         var find = Kit.Field("Filter", filter, 32);
         find.Width = 160;
         var typing = 0;
@@ -533,7 +535,7 @@ sealed class LibraryPage(Library library) : Page
             await Task.Delay(250);
             if (n != typing || grid == null) return;
             filter = find.Text.Trim();
-            grid.ItemsSource = Kept;
+            Cards.Narrow(tiles, Kept);
         };
         controls.Add(find);
         var head = Head(Say.Count(all.Count, Shows ? "show" : "movie"), controls);
@@ -550,10 +552,10 @@ sealed class LibraryPage(Library library) : Page
                 var stack = Ui.Column(30, head);
                 foreach (var r in own) stack.Children.Add(CollectionPage.Row(r));
                 stack.Children.Add(Padded(Ui.Title($"All {(Shows ? "Shows" : "Movies")}", 20)));
-                grid = Cards.Posters(Kept, stack);
+                grid = Cards.Posters(tiles, stack);
             }
         }
-        grid ??= Cards.Posters(Kept, head);
+        grid ??= Cards.Posters(tiles, head);
         Watched(grid);
         if (sort != "title" || all.Count <= 30) return grid;
         return new Grid { Children = { grid, Letters.Of(grid, () => Kept) } };

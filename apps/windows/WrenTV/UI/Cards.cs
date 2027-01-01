@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Numerics;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -632,6 +633,16 @@ static class Cards
         };
         grid.ItemClick += (_, a) => { if (a.ClickedItem is T x) open(x); };
         return grid;
+    }
+
+    /// Changes what a grid shows to another part of the same list, in the same
+    /// order. Giving the grid a new list would take the keyboard from a field
+    /// in its header.
+    public static void Narrow(ObservableCollection<Item> shown, List<Item> now)
+    {
+        var keep = now.ToHashSet();
+        for (var i = shown.Count - 1; i >= 0; i--) if (!keep.Contains(shown[i])) shown.RemoveAt(i);
+        for (var i = 0; i < now.Count; i++) if (i >= shown.Count || shown[i] != now[i]) shown.Insert(i, now[i]);
     }
 
     public static GridView Posters(System.Collections.IEnumerable items, UIElement? header = null, bool onWatchlist = false) => Wall<Item>(items, i => PosterBody(i, 0, onWatchlist), Do.Open, header);
