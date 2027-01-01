@@ -90,7 +90,8 @@ final class RemoteInput: NSObject, UIGestureRecognizerDelegate {
     /// It's gone: a film that was watched to the end leaves Continue Watching.
     static func forget(_ id: ObjectIdentifier) {
         if who == id { giveBack = nil; who = nil }
-        guard on == id || (lost?.0 == id && lost!.1.timeIntervalSinceNow > -0.5) else { return }
+        // Not when the remote has moved on: the row it left often goes as the next one settles.
+        guard on == id || (on == nil && lost?.0 == id && lost!.1.timeIntervalSinceNow > -0.5) else { return }
         on = nil
         Task {
             try? await Task.sleep(for: .milliseconds(400))
