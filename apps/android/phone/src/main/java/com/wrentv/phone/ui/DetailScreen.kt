@@ -232,7 +232,7 @@ fun DetailScreen(id: String, seed: Item?) {
     val actions: @Composable () -> Unit = {
         Row(if (m.compact) Modifier.fillMaxWidth() else Modifier, horizontalArrangement = Arrangement.spacedBy(if (m.compact) 0.dp else 10.dp)) {
             if (d?.onWatchlist != null) WatchlistButton(item, d.onWatchlist == true)
-            if (!coming && d != null) ActionButton(Icons.Rounded.Check, if (item.isWatched) "Mark as unwatched" else "Mark as watched", "Watched", on = item.isWatched) { acts.watched(item, !item.isWatched) }
+            if (!coming && d != null) ActionButton(Icons.Rounded.Check, if (item.isFinished) "Mark as unwatched" else "Mark as watched", "Watched", on = item.isFinished) { acts.watched(item, !item.isFinished) }
             extras?.trailer?.let { t -> ActionButton(Icons.Rounded.Theaters, "Trailer", "Trailer") { trailer = t } }
             if (!coming && item.isPlayable && d?.canDownload == true && (!d.files.isNullOrEmpty() || d.streaming == true)) DownloadButton(item, d.show, versionId)
             // A show's Play is for its next episode.

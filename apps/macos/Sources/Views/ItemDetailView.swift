@@ -183,9 +183,9 @@ struct ItemDetailView: View {
             if let t = extras?.trailer { RoundButton("film", t.name.isEmpty ? "Trailer" : "Trailer: \(t.name)") { showTrailer = true } }
             if let listed = detail?.onWatchlist { WatchlistButton(item: item, listed: listed) }
             if detail?.comingSoon != true {
-                RoundButton(item.isWatched ? "checkmark.circle.fill" : "checkmark", item.isWatched ? "Watched" : "Mark as watched", on: item.isWatched) {
+                RoundButton(item.isFinished ? "checkmark.circle.fill" : "checkmark", item.isFinished ? "Watched" : "Mark as watched", on: item.isFinished) {
                     Task {
-                        try? await state.api?.setWatched(item.id, !item.isWatched)
+                        try? await state.api?.setWatched(item.id, !item.isFinished)
                         await load()
                         state.refreshTick += 1
                     }

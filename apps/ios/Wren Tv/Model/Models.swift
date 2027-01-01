@@ -44,6 +44,8 @@ struct Item: Codable, Hashable, Identifiable {
     var isWatched: Bool { progress?.watched ?? false }
     /// Partway through, for the first time or again.
     var inProgress: Bool { (progress?.position ?? 0) > 30 }
+    /// Watched, and not partway through again: a rewatch can be marked as watched too.
+    var isFinished: Bool { isWatched && !inProgress }
 
     /// "S1 · E4" for episodes.
     var episodeLabel: String { "S\(seasonNumber) · E\(episodeNumber)" }

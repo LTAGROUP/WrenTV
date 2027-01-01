@@ -148,7 +148,7 @@ fun ItemMenu(item: Item, onWatchlist: Boolean = false, continuing: Boolean = fal
     MenuRow("Open details", { acts.open(item) }, icon = Icons.Outlined.Info)
     if (item.kind == "episode") item.showId?.let { id -> MenuRow("Go to show", { nav.push(Route.Detail(id)) }, icon = Icons.Rounded.LiveTv) }
     MenuDivider()
-    if (!item.isWatched) MenuRow("Mark as watched", { acts.watched(item, true) }, icon = Icons.Rounded.CheckCircleOutline)
+    if (!item.isFinished) MenuRow("Mark as watched", { acts.watched(item, true) }, icon = Icons.Rounded.CheckCircleOutline)
     // Part way through counts too: unwatching clears where it left off.
     if (item.isWatched || (item.progress?.position ?: 0.0) > 0) MenuRow("Mark as unwatched", { acts.watched(item, false) }, icon = Icons.Rounded.RadioButtonUnchecked)
     if (item.kind == "movie" || item.kind == "show") {

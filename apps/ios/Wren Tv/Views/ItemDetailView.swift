@@ -221,7 +221,7 @@ struct ItemDetailView: View {
         HStack(alignment: .top, spacing: m.compact ? 0 : 10) {
             if let listed = detail?.onWatchlist { WatchlistButton(item: item, listed: listed).actionCell() }
             if !coming, detail != nil {
-                ActionButton(symbol: "checkmark", name: item.isWatched ? "Mark as unwatched" : "Mark as watched", caption: "Watched", on: item.isWatched) { setWatched(!item.isWatched) }
+                ActionButton(symbol: "checkmark", name: item.isFinished ? "Mark as unwatched" : "Mark as watched", caption: "Watched", on: item.isFinished) { setWatched(!item.isFinished) }
                     .actionCell()
             }
             if extras?.trailer != nil {

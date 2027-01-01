@@ -244,7 +244,7 @@ sealed class DetailPage(string id) : Page
         }
         if (!soon)
         {
-            Put(Kit.Round(Glyph.Check, i.IsWatched ? "Watched" : "Mark as watched", () => Do.Watched(i, !i.IsWatched), on: i.IsWatched));
+            Put(Kit.Round(Glyph.Check, i.IsFinished ? "Watched" : "Mark as watched", () => Do.Watched(i, !i.IsFinished), on: i.IsFinished));
             if (i.IsPlayable && d.CanDownload == true && (d.Files is { Count: > 0 } || d.Streaming == true)) Put(new DownloadButton(i, d.Show, () => version.Id));
         }
         if (State.IsAdmin && i.Kind is "movie" or "show" && State.IsAdmin) Put(Kit.Round(Glyph.Add, "Add to collection", () => Do.Collect(i)));

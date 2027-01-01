@@ -678,7 +678,7 @@ static class Menus
             if (i.ParentId is { } season) Row("Go to season", Glyph.Stack, () => Do.Open(season));
         }
         if (!isOpen || i.Kind == "episode") list.Add(Menu.Divider());
-        if (!i.IsWatched) Row("Mark as watched", Glyph.Check, () => Do.Watched(i, true));
+        if (!i.IsFinished) Row("Mark as watched", Glyph.Check, () => Do.Watched(i, true));
         // Part way through counts too: unwatching clears where it left off.
         if (i.IsWatched || i.Progress?.Position > 0) Row("Mark as unwatched", Glyph.Close, () => Do.Watched(i, false));
         if (i.Kind is "movie" or "show")

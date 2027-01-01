@@ -50,6 +50,8 @@ public sealed class Item
     public bool IsWatched => Kind is "show" or "season" ? ChildCount > 0 && UnwatchedCount == 0 : Progress?.Watched ?? false;
     /// Partway through, for the first time or again.
     public bool InProgress => Progress is { Position: > 30 };
+    /// Watched, and not partway through again: a rewatch can be marked as watched too.
+    public bool IsFinished => IsWatched && !InProgress;
     /// "S1 · E4" for episodes.
     public string EpisodeLabel => $"S{SeasonNumber} · E{EpisodeNumber}";
     public string DisplayTitle => Kind == "season" ? (SeasonNumber == 0 ? "Specials" : $"Season {SeasonNumber}") : Title;

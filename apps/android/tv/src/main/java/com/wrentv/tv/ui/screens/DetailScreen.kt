@@ -480,8 +480,8 @@ private fun Actions(
         extras?.trailer?.let { t -> RoundButton(Icons.Rounded.Theaters, "Trailer", { nav.push(Route.Trailer(t.youtubeKey, item.title)) }, Modifier.rememberFocus("act:trailer")) }
         if (detail?.onWatchlist != null) WatchlistButton(item, detail.onWatchlist == true, start = soon && fresh)
         if (!soon) {
-            RoundButton(if (item.isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.Check, if (item.isWatched) "Watched" else "Mark as watched",
-                { acts.watched(item, !item.isWatched) }, Modifier.rememberFocus("act:watched"), on = item.isWatched)
+            RoundButton(if (item.isFinished) Icons.Rounded.CheckCircle else Icons.Rounded.Check, if (item.isFinished) "Watched" else "Mark as watched",
+                { acts.watched(item, !item.isFinished) }, Modifier.rememberFocus("act:watched"), on = item.isFinished)
             if (item.isPlayable && detail?.canDownload == true && (!detail.files.isNullOrEmpty() || detail.streaming == true)) DownloadButton(item) { download(item) }
         }
         if (state.isAdmin && (item.kind == "movie" || item.kind == "show")) RoundButton(Icons.Rounded.Add, "Add to collection", { collect(item) }, Modifier.rememberFocus("act:collect"))

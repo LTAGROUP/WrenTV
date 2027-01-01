@@ -143,7 +143,7 @@ private fun ItemRows(item: Item, m: ItemMenuState) {
         item.parentId?.let { id -> MenuRow("Go to season", then { nav.push(Route.Detail(id)) }, icon = Icons.Rounded.VideoLibrary) }
     }
     MenuDivider()
-    if (!item.isWatched) MenuRow("Mark as watched", then { acts.watched(item, true) }, icon = Icons.Rounded.CheckCircleOutline)
+    if (!item.isFinished) MenuRow("Mark as watched", then { acts.watched(item, true) }, icon = Icons.Rounded.CheckCircleOutline)
     // Part way through counts too: unwatching clears where it left off.
     if (item.isWatched || (item.progress?.position ?: 0.0) > 0) MenuRow("Mark as unwatched", then { acts.watched(item, false) }, icon = Icons.Rounded.RadioButtonUnchecked)
     if (item.kind == "movie" || item.kind == "show") {

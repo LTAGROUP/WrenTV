@@ -136,7 +136,7 @@ struct ItemContextMenu: View {
             if let season = item.parentId { MenuRow("Go to season", symbol: "square.stack") { menus?.go(ItemIDRoute(id: season)) } }
         }
         if !isOpen || item.kind == "episode" { MenuDivider() }
-        if !item.isWatched { MenuRow("Mark as watched", symbol: "checkmark.circle") { set(true) } }
+        if !item.isFinished { MenuRow("Mark as watched", symbol: "checkmark.circle") { set(true) } }
         // Part way through counts too: unwatching clears where it left off.
         if item.isWatched || (item.progress?.position ?? 0) > 0 { MenuRow("Mark as unwatched", symbol: "circle") { set(false) } }
         if item.kind == "movie" || item.kind == "show" {

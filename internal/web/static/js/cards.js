@@ -20,6 +20,8 @@ export const entryFor = (card) => known.get(keyOf(card));
 
 export const isWatched = (it) => (it.kind === 'show' || it.kind === 'season') ? it.childCount > 0 && !it.unwatchedCount : !!it.progress?.watched;
 export const resumeAt = (it) => ((it.kind === 'movie' || it.kind === 'episode') && it.progress && it.progress.position > 30 ? it.progress.position : 0);
+// Watched, and not partway through again: a rewatch can be marked as watched too.
+export const isFinished = (it) => isWatched(it) && !resumeAt(it);
 export const seasonName = (it) => (it.title && !/^season \d+$/i.test(it.title) ? it.title : it.seasonNumber === 0 ? 'Specials' : `Season ${it.seasonNumber}`);
 export const epLabel = (it) => `S${it.seasonNumber} · E${it.episodeNumber}`;
 
@@ -312,7 +314,7 @@ export function itemMenu(it, { listed, row, open, onVersions, anchor } = {}) {
     if (it.parentId) out.push({ label: 'Go to season', icon: 'stack', run: () => go('/item/' + it.parentId) });
   }
   if (!open || it.kind === 'episode') out.push('-');
-  if (!isWatched(it)) out.push({ label: 'Mark as watched', icon: 'checkCircle', run: after(() => setWatched(it, true)) });
+  if (!isFinished(it)) out.push({ label: 'Mark as watched', icon: 'checkCircle', run: after(() => setWatched(it, true)) });
   // Part way through counts too: unwatching clears where it left off.
   if (isWatched(it) || it.progress?.position > 0 || (it.kind !== 'movie' && it.kind !== 'episode' && it.childCount > (it.unwatchedCount || 0))) out.push({ label: 'Mark as unwatched', icon: 'uncheck', run: after(() => setWatched(it, false)) });
   if (top) {

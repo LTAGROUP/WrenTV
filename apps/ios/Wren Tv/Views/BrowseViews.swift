@@ -137,7 +137,7 @@ struct ItemContextMenu: View {
             }
         }
         Section {
-            if !item.isWatched { Button("Mark as watched", systemImage: "checkmark.circle") { set(true) } }
+            if !item.isFinished { Button("Mark as watched", systemImage: "checkmark.circle") { set(true) } }
             // Part way through counts too: unwatching clears where it left off.
             if item.isWatched || (item.progress?.position ?? 0) > 0 { Button("Mark as unwatched", systemImage: "circle") { set(false) } }
             if item.kind == "movie" || item.kind == "show" {

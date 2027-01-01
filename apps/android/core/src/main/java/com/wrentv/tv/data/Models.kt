@@ -43,6 +43,8 @@ data class Item(
     val isWatched: Boolean get() = progress?.watched ?: false
     /** Partway through, for the first time or again. */
     val inProgress: Boolean get() = (progress?.position ?: 0.0) > 30
+    /** Watched, and not partway through again: a rewatch can be marked as watched too. */
+    val isFinished: Boolean get() = isWatched && !inProgress
 
     /** "S1 · E4" for episodes. */
     val episodeLabel: String get() = "S$seasonNumber · E$episodeNumber"
@@ -422,6 +424,7 @@ data class MediaStream(
     val dvProfile: Int? = null,
     val channels: Int? = null,
     val channelLayout: String? = null,
+    val frameRate: Double? = null,
 ) {
     val label: String
         get() = listOfNotNull(languageName(language), title?.takeIf { it.isNotEmpty() }, codecLabel).joinToString(" · ")
@@ -584,6 +587,8 @@ data class PlayRequest(
     val retry: Boolean = false,
     /** The version that broke while playing; the server plays another if it has one. */
     val failedFileId: String? = null,
+    /** Why the sound is asked for converted, when the original didn't play here; for the server's log. */
+    val audioProblem: String? = null,
 )
 
 @Serializable

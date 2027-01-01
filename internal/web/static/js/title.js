@@ -3,7 +3,7 @@ import { api, img, listenEvents } from './api.js';
 import { esc, $, el, toast, fmtRuntime, fmtSize } from './ui.js';
 import { ic, menu, round, phone } from './kit.js';
 import { setTitle, isAdmin, canStream, refresh, forgetPages } from './app.js';
-import { titleCard, shelf, skeletonShelf, lazyImg, measure, remember, isWatched, resumeAt, seasonName, epLabel, timeLeft, comingDay, play,
+import { titleCard, shelf, skeletonShelf, lazyImg, measure, remember, isFinished, resumeAt, seasonName, epLabel, timeLeft, comingDay, play,
   setWatchlist, setWatched, download, addToCollection, findVersions, itemMenu } from './cards.js';
 import { soonPill, resumeBar } from './hero.js';
 
@@ -153,7 +153,7 @@ export async function viewItem(id) {
   };
   const say = (t) => { note = t; $('.note', node).textContent = t || (d.comingSoon ? 'This isn’t out to watch at home yet. Add it to your watchlist to find it when it is.' : ''); };
   const actions = () => {
-    const at = resumeAt(it), next = d.nextEpisode, seen = isWatched(it);
+    const at = resumeAt(it), next = d.nextEpisode, seen = isFinished(it);
     const word = (x) => `${ic.play}${resumeAt(x) ? 'Resume' : 'Play'}${x === it ? '' : ` ${epLabel(x)}`}${resumeAt(x) ? resumeBar(x.progress) : ''}`;
     let h = d.comingSoon ? soonPill(comingDay(d.availableOn)) : playable ? `<button type="button" class="btn primary lg main" data-a="play">${word(it)}</button>`
       : next ? `<button type="button" class="btn primary lg main" data-a="next">${word(next)}</button>` : '';
@@ -212,7 +212,7 @@ export async function viewItem(id) {
         case 'next': return play(d.nextEpisode.id);
         case 'trailer': return openTrailer(trailer);
         case 'list': d.onWatchlist = !d.onWatchlist; draw(); await setWatchlist(it, d.onWatchlist); forgetPages(); return;
-        case 'seen': await setWatched(it, !isWatched(it)); return refresh();
+        case 'seen': await setWatched(it, !isFinished(it)); return refresh();
         case 'save': return download(it, version() || undefined, (t) => (/^Downloading/.test(t) ? (say(''), toast(t)) : say(t)));
         case 'coll': return addToCollection(it, b);
         case 'look': return look();

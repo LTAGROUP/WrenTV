@@ -116,7 +116,7 @@ private struct ItemRows: View {
                 if let id = item.parentId { MenuRow("Go to season", symbol: "rectangle.stack") { router.push(ItemRoute(id: id, title: item.showTitle ?? "")) } }
             }
             MenuDivider()
-            if !item.isWatched { MenuRow("Mark as watched", symbol: "checkmark.circle") { state.mark(item, watched: true) } }
+            if !item.isFinished { MenuRow("Mark as watched", symbol: "checkmark.circle") { state.mark(item, watched: true) } }
             // Part way through counts too: unwatching clears where it left off.
             if item.isWatched || (item.progress?.position ?? 0) > 0 { MenuRow("Mark as unwatched", symbol: "circle") { state.mark(item, watched: false) } }
             if titled {

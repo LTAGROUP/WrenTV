@@ -178,8 +178,8 @@ struct DetailView: View {
                 }
             }
             if !soon {
-                RoundButton(symbol: item.isWatched ? "checkmark.circle.fill" : "checkmark", name: item.isWatched ? "Watched" : "Mark as watched", on: item.isWatched) { state.mark(item, watched: !item.isWatched) }
-                if !item.isWatched, (item.progress?.position ?? 0) > 0 { RoundButton(symbol: "circle.dashed", name: "Mark as unwatched") { state.mark(item, watched: false) } }
+                RoundButton(symbol: item.isFinished ? "checkmark.circle.fill" : "checkmark", name: item.isFinished ? "Watched" : "Mark as watched", on: item.isFinished) { state.mark(item, watched: !item.isFinished) }
+                if !item.isFinished, (item.progress?.position ?? 0) > 0 { RoundButton(symbol: "circle.dashed", name: "Mark as unwatched") { state.mark(item, watched: false) } }
             }
             if state.isAdmin, item.kind == "movie" || item.kind == "show" { RoundButton(symbol: "plus", name: "Add to collection") { state.collecting = item } }
             if soon {
