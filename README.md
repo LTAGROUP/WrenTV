@@ -371,6 +371,10 @@ allow `wrentv.net` there, or viewers at home fall back to the public address.
 
 ## Credits
 
+The layout of the server console, and some of the server's reliability ideas, were inspired by
+[Ether](https://github.com/braedonsaunders/ether), a GPL-3.0 media server. Wren TV is a separate project: it isn't
+affiliated with or endorsed by Ether, and doesn't include its code.
+
 Wren TV uses Trakt but is not endorsed or certified by Trakt.
 
 ## License
